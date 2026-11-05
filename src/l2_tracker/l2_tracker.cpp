@@ -424,6 +424,7 @@ void L2Tracker::update_rewards(std::optional<std::forward_list<uint64_t>> more) 
             core.get_net_config().ETHEREUM_POOL_CONTRACT,
             "0x{:x}"_format(contract::call::Pool_rewardRate),
             [this, r_height, more = std::move(more)](std::optional<nlohmann::json> result) mutable {
+                bool fetched = false;
                 if (!result)
                     log::warning(logcat, "Failed to fetch reward rate for height {}", r_height);
                 else if (!result->is_string())
@@ -443,6 +444,7 @@ void L2Tracker::update_rewards(std::optional<std::forward_list<uint64_t>> more) 
                                 std::lock_guard lock{mutex};
                                 state.reward_rate[r_height] = reward;
                             }
+                            fetched = true;
                             log::debug(
                                     logcat,
                                     "Contract reward rate for L2 heights {}-{} is {}",
@@ -460,6 +462,18 @@ void L2Tracker::update_rewards(std::optional<std::forward_list<uint64_t>> more) 
                                 result->get<std::string_view>(),
                                 std::string_view(rate256_hex.data(), rate256_hex.size()));
                     }
+                }
+
+                // Pulse validators check a block's l2_reward against the rates of the slots at and
+                // below their synced height, so the logs (and with them the synced height) must not
+                // advance past a slot whose rate we don't have: stop here, and the next update
+                // retries it.
+                if (!fetched) {
+                    log::warning(
+                            logcat,
+                            "Not updating L2 logs past height {} until its reward rate is fetched",
+                            r_height);
+                    return update_done(false);
                 }
 
                 log::debug(
