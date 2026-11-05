@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string_view>
 
 #include "common/formattable.h"
@@ -130,6 +131,45 @@ std::optional<timings> get_round_timings(
 // block `top_block_hash`.  All of `msg` but its signature must be set.
 crypto::hash msg_signature_hash(
         cryptonote::hf hf, const crypto::hash& top_block_hash, const message& msg);
+
+// What a pulse validator knows when deciding whether to sign a block template's l2_height and
+// l2_reward.
+struct l2_reward_check {
+    uint64_t block_l2_height;
+    uint64_t block_l2_reward;
+    // The validator's L2 tracker's synced and safe heights.
+    uint64_t synced_height;
+    uint64_t safe_height;
+    // The network's L2_MAX_PRODUCER_LAG_BLOCKS.
+    uint64_t max_lag;
+    // The pool reward rate of the slot holding `block_l2_height`, if the validator has it.
+    std::optional<uint64_t> rate;
+    // The l2_reward range the block is allowed (Blockchain::l2_reward_range).
+    uint64_t min_reward;
+    uint64_t max_reward;
+};
+
+struct l2_reward_verdict {
+    enum class outcome {
+        accept,
+        above_synced,    // l2_height is above the validator's synced height
+        too_far_behind,  // l2_height is more than max_lag below the validator's safe height
+        rate_unknown,    // the validator doesn't have the rate of l2_height's slot
+        mismatch,        // l2_reward isn't `expected`
+    };
+    outcome result;
+    // The lowest l2_height accepted.
+    uint64_t min_l2_height = 0;
+    // The l2_reward the block must have: the rate clamped into the allowed range.  Set when the
+    // rate is known (`accept` and `mismatch`).
+    uint64_t expected = 0;
+};
+
+// Decides whether a pulse validator signs a block, as far as its l2_height and l2_reward go: the
+// l2_height must be no higher than the validator's synced height and no more than `max_lag` below
+// its safe height, and l2_reward must be exactly the rate of the slot holding the block's
+// l2_height, clamped into the allowed range (which is what an honest producer sets).
+l2_reward_verdict check_l2_reward(const l2_reward_check& check);
 
 }  // namespace pulse
 

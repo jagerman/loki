@@ -1249,6 +1249,20 @@ class Blockchain {
      */
     void max_sync_height(uint64_t max_height);
 
+    /**
+     * @brief returns the (consensus-required) minimum and maximum l2_reward values for a block of
+     * the given height.
+     *
+     * The caps are defined by allowing a maximum relative change from the previous block's
+     * l2_reward value, based on the L2_REWARD_MAX_{DE,IN}CREASE_DIVISOR constants.
+     *
+     * @param height the height of the block being checked; the previous block (height-1) must exist
+     * in the blockchain db.
+     *
+     * @returns pair of [min, max] l2_reward values, or [0,0] if this is not a ETH_BLS block height.
+     */
+    std::pair<uint64_t, uint64_t> l2_reward_range(uint64_t height) const;
+
 #ifndef IN_UNIT_TESTS
   private:
 #endif
@@ -1636,20 +1650,6 @@ class Blockchain {
      * @return the block reward that applies for the given height.
      */
     uint64_t eth_consensus_reward(uint64_t height) const;
-
-    /**
-     * @brief returns the (consensus-required) minimum and maximum l2_reward values for a block of
-     * the given height.
-     *
-     * The caps are defined by allowing a maximum relative change from the previous block's
-     * l2_reward value, based on the L2_REWARD_MAX_{DE,IN}CREASE_DIVISOR constants.
-     *
-     * @param height the height of the block being checked; the previous block (height-1) must exist
-     * in the blockchain db.
-     *
-     * @returns pair of [min, max] l2_reward values, or [0,0] if this is not a ETH_BLS block height.
-     */
-    std::pair<uint64_t, uint64_t> l2_reward_range(uint64_t height) const;
 
     /**
      * @brief reverts the blockchain to its previous state following a failed switch

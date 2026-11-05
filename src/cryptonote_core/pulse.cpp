@@ -300,6 +300,10 @@ namespace {
         round_state goto_preparing_for_next_round();
         round_state goto_wait_for_next_block_and_clear_round_data();
 
+        // Whether the block template's l2_height and l2_reward pass check_l2_reward (logging why
+        // not, if not).
+        bool l2_reward_acceptable(const cryptonote::block& block);
+
         crypto::hash last_wait_log_hash = {}, last_timing_log_hash = {};
         round_state wait_for_next_block();
 
@@ -428,6 +432,23 @@ crypto::hash msg_signature_hash(
     }
 
     return result;
+}
+
+l2_reward_verdict check_l2_reward(const l2_reward_check& c) {
+    using outcome = l2_reward_verdict::outcome;
+    l2_reward_verdict v{};
+    v.min_l2_height = c.safe_height - std::min(c.safe_height, c.max_lag);
+    if (c.block_l2_height > c.synced_height)
+        v.result = outcome::above_synced;
+    else if (c.block_l2_height < v.min_l2_height)
+        v.result = outcome::too_far_behind;
+    else if (!c.rate)
+        v.result = outcome::rate_unknown;
+    else {
+        v.expected = std::clamp(*c.rate, c.min_reward, c.max_reward);
+        v.result = c.block_l2_reward == v.expected ? outcome::accept : outcome::mismatch;
+    }
+    return v;
 }
 
 namespace {
@@ -1865,6 +1886,85 @@ namespace {
         return goto_preparing_for_next_round();
     }
 
+    bool pulse_impl::l2_reward_acceptable(const cryptonote::block& block) {
+        const auto& l2 = core.l2_tracker();
+        const auto l2_heights = l2.get_l2_heights();
+        uint64_t min_reward, max_reward;
+        try {
+            std::tie(min_reward, max_reward) = core.blockchain.l2_reward_range(block.get_height());
+        } catch (const std::exception& e) {
+            log::warning(
+                    logcat,
+                    "{}Rejecting block: unable to determine the allowed l2_reward range: {}",
+                    *this,
+                    e.what());
+            return false;
+        }
+
+        const auto rate = l2.get_reward_rate(block.l2_height);
+        const uint64_t max_lag = core.get_net_config().L2_MAX_PRODUCER_LAG_BLOCKS;
+        const uint64_t safe_height = l2.get_safe_height();
+        const auto verdict = check_l2_reward({
+                .block_l2_height = block.l2_height,
+                .block_l2_reward = block.l2_reward,
+                .synced_height = l2_heights.synced,
+                .safe_height = safe_height,
+                .max_lag = max_lag,
+                .rate = rate,
+                .min_reward = min_reward,
+                .max_reward = max_reward,
+        });
+
+        using outcome = l2_reward_verdict::outcome;
+        switch (verdict.result) {
+            case outcome::accept: return true;
+            case outcome::above_synced:
+                log::error(
+                        logcat,
+                        "{}Pulse block template uses L2 height {} which is not synced in the L2 "
+                        "tracker yet. The L2 tracker's current latest/synced height is {}/{}",
+                        *this,
+                        block.l2_height,
+                        l2_heights.latest,
+                        l2_heights.synced);
+                break;
+            case outcome::too_far_behind:
+                log::warning(
+                        logcat,
+                        "{}Rejecting block: its L2 height {} is more than {} blocks below our safe "
+                        "L2 height {} (the lowest accepted is {})",
+                        *this,
+                        block.l2_height,
+                        max_lag,
+                        safe_height,
+                        verdict.min_l2_height);
+                break;
+            case outcome::rate_unknown:
+                log::warning(
+                        logcat,
+                        "{}Rejecting block: the L2 reward rate for its L2 height {} is not "
+                        "available to check its l2_reward {}",
+                        *this,
+                        block.l2_height,
+                        block.l2_reward);
+                break;
+            case outcome::mismatch:
+                log::warning(
+                        logcat,
+                        "{}Rejecting block: l2_reward {} does not match the expected value {} (the "
+                        "reward rate {} at its L2 height {}, clamped into [{}, {}])",
+                        *this,
+                        block.l2_reward,
+                        verdict.expected,
+                        *rate,
+                        block.l2_height,
+                        min_reward,
+                        max_reward);
+                break;
+        }
+        return false;
+    }
+
     round_state pulse_impl::wait_for_block_template() {
         ZoneScoped;
         handle_messages_received_early_for(transient.wait_for_block_template.stage);
@@ -1881,19 +1981,8 @@ namespace {
                 // eth state change transactions by making sure we have them in our pool *and* that
                 // we have the indicated state change in our L2 tracker.
                 if (block.major_version >= cryptonote::feature::ETH_BLS) {
-                    eth::L2Tracker::L2Heights l2_heights = core.l2_tracker().get_l2_heights();
-                    if (l2_heights.synced < block.l2_height) {
-                        log::error(
-                                logcat,
-                                "{}Pulse block template uses L2 height {} which is not synced in "
-                                "the L2 tracker yet. The L2 tracker's current latest/synced height "
-                                "is {}/{}",
-                                *this,
-                                block.l2_height,
-                                l2_heights.latest,
-                                l2_heights.synced);
+                    if (!l2_reward_acceptable(block))
                         return goto_preparing_for_next_round();
-                    }
 
                     if (block.tx_eth_count > block.tx_hashes.size()) {
                         log::warning(

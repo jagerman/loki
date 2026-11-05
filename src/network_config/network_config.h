@@ -193,6 +193,11 @@ struct network_config final {
     // that are too new that other nodes might not know about yet).
     const uint64_t L2_TRACKER_SAFE_BLOCKS;
 
+    // The furthest behind a pulse validator's own safe L2 height (see L2_TRACKER_SAFE_BLOCKS) that
+    // a block's l2_height may be before the validator refuses to sign the block.  Defaults to twice
+    // L2_TRACKER_SAFE_BLOCKS; a network may override it.
+    const uint64_t L2_MAX_PRODUCER_LAG_BLOCKS = 2 * L2_TRACKER_SAFE_BLOCKS;
+
     // Fetch the list of all contract nodes to perform a sync check of contract/oxen chain node
     // lists at every L2 height divisible by this number.
     const uint64_t L2_NODE_LIST_PURGE_BLOCKS;

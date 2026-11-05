@@ -37,8 +37,11 @@
 #include "cryptonote_config.h"
 #include "cryptonote_core/pulse.h"
 #include "oxen_economy.h"
+#include "networks.h"
 
 #include <sodium/crypto_generichash.h>
+
+#include <algorithm>
 
 TEST(service_nodes, staking_requirement)
 {
@@ -621,4 +624,110 @@ TEST(service_nodes, pulse_signatures_check_can_be_skipped)
   // So is a missing signature
   block.signatures.pop_back();
   EXPECT_FALSE(verify(false));
+}
+
+// Every network leaves L2_MAX_PRODUCER_LAG_BLOCKS at its default of twice L2_TRACKER_SAFE_BLOCKS.
+static_assert(std::ranges::all_of(cryptonote::ALL_NETWORKS, [](auto net) {
+  const auto& config = cryptonote::get_config(net);
+  return config.L2_MAX_PRODUCER_LAG_BLOCKS == 2 * config.L2_TRACKER_SAFE_BLOCKS;
+}));
+static_assert(cryptonote::config::mainnet::config.L2_MAX_PRODUCER_LAG_BLOCKS == 560);
+static_assert(cryptonote::config::localdev::config.L2_MAX_PRODUCER_LAG_BLOCKS == 2);
+
+namespace {
+// A block at L2 height 1000 checked by a validator synced to 1010 with a safe height of 1005, a
+// maximum lag of 10 (so l2_heights 995 to 1010 are in bounds), a slot rate of 500 and an allowed
+// l2_reward range of [400, 600].
+pulse::l2_reward_check l2_check_base() {
+  return {
+      .block_l2_height = 1000,
+      .block_l2_reward = 500,
+      .synced_height = 1010,
+      .safe_height = 1005,
+      .max_lag = 10,
+      .rate = 500,
+      .min_reward = 400,
+      .max_reward = 600,
+  };
+}
+using l2_outcome = pulse::l2_reward_verdict::outcome;
+}  // namespace
+
+TEST(pulse, l2_reward_check_heights)
+{
+  auto c = l2_check_base();
+  EXPECT_EQ(pulse::check_l2_reward(c).result, l2_outcome::accept);
+
+  // Above our synced height
+  c.block_l2_height = 1011;
+  EXPECT_EQ(pulse::check_l2_reward(c).result, l2_outcome::above_synced);
+  c.block_l2_height = 1010;
+  EXPECT_EQ(pulse::check_l2_reward(c).result, l2_outcome::accept);
+
+  // Exactly at the lag bound, and one block past it
+  c.block_l2_height = 995;
+  auto v = pulse::check_l2_reward(c);
+  EXPECT_EQ(v.result, l2_outcome::accept);
+  EXPECT_EQ(v.min_l2_height, 995);
+  c.block_l2_height = 994;
+  v = pulse::check_l2_reward(c);
+  EXPECT_EQ(v.result, l2_outcome::too_far_behind);
+  EXPECT_EQ(v.min_l2_height, 995);
+
+  // A safe height below the lag (e.g. a tracker that hasn't got a height yet) bounds nothing
+  // rather than underflowing
+  c.safe_height = 3;
+  c.block_l2_height = 0;
+  v = pulse::check_l2_reward(c);
+  EXPECT_EQ(v.result, l2_outcome::accept);
+  EXPECT_EQ(v.min_l2_height, 0);
+  c.safe_height = 10;
+  EXPECT_EQ(pulse::check_l2_reward(c).result, l2_outcome::accept);
+  c.safe_height = 11;
+  EXPECT_EQ(pulse::check_l2_reward(c).result, l2_outcome::too_far_behind);
+
+  // The height bounds are checked before the reward
+  c = l2_check_base();
+  c.block_l2_height = 2000;
+  c.rate = std::nullopt;
+  c.block_l2_reward = 1;
+  EXPECT_EQ(pulse::check_l2_reward(c).result, l2_outcome::above_synced);
+}
+
+TEST(pulse, l2_reward_check_reward)
+{
+  auto c = l2_check_base();
+  auto v = pulse::check_l2_reward(c);
+  EXPECT_EQ(v.result, l2_outcome::accept);
+  EXPECT_EQ(v.expected, 500);
+
+  c.block_l2_reward = 501;
+  v = pulse::check_l2_reward(c);
+  EXPECT_EQ(v.result, l2_outcome::mismatch);
+  EXPECT_EQ(v.expected, 500);
+  c.block_l2_reward = 499;
+  EXPECT_EQ(pulse::check_l2_reward(c).result, l2_outcome::mismatch);
+
+  // A rate below the range is clamped up to its minimum...
+  c.rate = 100;
+  c.block_l2_reward = 400;
+  v = pulse::check_l2_reward(c);
+  EXPECT_EQ(v.result, l2_outcome::accept);
+  EXPECT_EQ(v.expected, 400);
+  c.block_l2_reward = 100;
+  EXPECT_EQ(pulse::check_l2_reward(c).result, l2_outcome::mismatch);
+
+  // ... and one above it down to its maximum
+  c.rate = 900;
+  c.block_l2_reward = 600;
+  v = pulse::check_l2_reward(c);
+  EXPECT_EQ(v.result, l2_outcome::accept);
+  EXPECT_EQ(v.expected, 600);
+  c.block_l2_reward = 900;
+  EXPECT_EQ(pulse::check_l2_reward(c).result, l2_outcome::mismatch);
+
+  // No rate for the block's slot
+  c = l2_check_base();
+  c.rate = std::nullopt;
+  EXPECT_EQ(pulse::check_l2_reward(c).result, l2_outcome::rate_unknown);
 }
