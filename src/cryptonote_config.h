@@ -284,6 +284,10 @@ namespace feature {
     constexpr auto ETH_BLS = hf::hf21_eth;
     constexpr auto SN_PK_IS_ED25519 = hf::hf21_eth;
     constexpr auto CONCENSUS_DEREG_CHECK = hf::hf23_larger_pulse;
+    // Registration policy (stake amounts, contributor count, operator share, the staking
+    // requirement itself) lives only in the contract: oxend takes a node's staking requirement
+    // from its contributions and no longer tracks the network-wide requirement.
+    constexpr auto CONTRACT_REGISTRATION_POLICY = hf::hf23_larger_pulse;
 }  // namespace feature
 
 enum class network_type : uint8_t {

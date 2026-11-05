@@ -844,6 +844,17 @@ void validate_registration(
                                           ? oxen::MAX_CONTRIBUTORS_HF19
                                           : oxen::MAX_CONTRIBUTORS_V1;
 
+    if (hf_version >= feature::CONTRACT_REGISTRATION_POLICY &&
+        nettype != cryptonote::network_type::FAKECHAIN) {
+        // The contract alone decides what a valid set of stakes is; applying the same rules here
+        // too could only ever reject a node the contract has already staked.
+        if (reg.eth_contributions.empty())
+            throw invalid_registration{"No operator contribution given"};
+        if (!reg.reserved.empty())
+            throw invalid_registration{"Operator contributions through oxen no longer an option"};
+        return;
+    }
+
     std::vector<uint64_t> extracted_amounts;
     if (hf_version >= feature::ETH_BLS && nettype != cryptonote::network_type::FAKECHAIN) {
         if (reg.eth_contributions.empty())
@@ -1872,8 +1883,14 @@ validate_ethereum_registration(
     info.operator_ethereum_address = reg.eth_contributions[0].address;
     info.bls_public_key = reg.bls_pubkey;
     assert(!reg.uses_portions);
+    // From CONTRACT_REGISTRATION_POLICY the contract is responsible for rejecting a fee over 100%;
+    // should one get through anyway, it is treated as 100% rather than leaving the node staked in
+    // the contract but unregistered here.
+    uint64_t fee = hf_version >= feature::CONTRACT_REGISTRATION_POLICY
+                         ? std::min<uint64_t>(reg.fee, cryptonote::STAKING_FEE_BASIS)
+                         : reg.fee;
     info.portions_for_operator =
-            mul128_div64(reg.fee, cryptonote::old::STAKING_PORTIONS, cryptonote::STAKING_FEE_BASIS);
+            mul128_div64(fee, cryptonote::old::STAKING_PORTIONS, cryptonote::STAKING_FEE_BASIS);
     info.registration_height = block_height;
     info.registration_hf_version = hf_version;
     info.active_since_height = block_height;
@@ -2226,6 +2243,25 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
         return result;
     }
 
+    // From CONTRACT_REGISTRATION_POLICY a node's staking requirement is what the contract made it
+    // stake: the contract only accepts contributions summing to exactly its requirement at the time
+    // of registration.  (Using the network-wide requirement here instead would depend on whether a
+    // requirement change happened to be confirmed before or after this registration.)
+    uint64_t staking_requirement = 0;
+    if (confirm.hf_version >= feature::CONTRACT_REGISTRATION_POLICY &&
+        confirm.nettype != cryptonote::network_type::FAKECHAIN) {
+        for (const auto& c : new_sn.contributors)
+            if (__builtin_add_overflow(staking_requirement, c.amount, &staking_requirement)) {
+                log::error(
+                        logcat,
+                        "Service node registration from ethereum for {} has contributions that "
+                        "overflow; registration ignored",
+                        new_sn.sn_pubkey);
+                return result;
+            }
+    } else
+        staking_requirement = get_staking_requirement(confirm.nettype);
+
     try {
         auto [key, service_node_info] = validate_ethereum_registration(
                 new_sn,
@@ -2233,7 +2269,7 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
                 confirm.hf_version,
                 confirm.confirmed_height,
                 confirm.vote_index,
-                get_staking_requirement(confirm.nettype));
+                staking_requirement);
         if (sn_list && !sn_list->m_rescanning) {
             auto& proof = sn_list->proofs[key];
             proof = {};

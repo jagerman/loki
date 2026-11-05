@@ -19,6 +19,13 @@ bool validate_event_tx(
         case txtype::ethereum_service_node_exit_request:
             return validate_event_tx<event::ServiceNodeExitRequest>(hf_version, tx, reason);
         case txtype::ethereum_staking_requirement_updated:
+            if (hf_version >= cryptonote::feature::CONTRACT_REGISTRATION_POLICY) {
+                if (reason)
+                    *reason =
+                            "{} is a staking requirement update, which is no longer accepted from "
+                            "HF{}"_format(tx, static_cast<int>(hf_version));
+                return false;
+            }
             return validate_event_tx<event::StakingRequirementUpdated>(hf_version, tx, reason);
         case txtype::ethereum_purge_missing_service_node:
             return validate_event_tx<event::ServiceNodePurge>(hf_version, tx, reason);

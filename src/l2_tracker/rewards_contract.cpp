@@ -191,7 +191,12 @@ static std::string log_new_service_node_exit_tx(
     return result;
 }
 
-event::StateChangeVariant get_log_event(const uint64_t chain_id, const ethyl::LogEntry& log) {
+event::StateChangeVariant get_log_event(
+        const uint64_t chain_id, const ethyl::LogEntry& log, cryptonote::hf hf_version) {
+    // Until CONTRACT_REGISTRATION_POLICY, nodes reject registrations outside these limits; they
+    // must keep doing so until then, as a node accepting one would vote differently from those
+    // that don't.
+    const bool registration_limits = hf_version < cryptonote::feature::CONTRACT_REGISTRATION_POLICY;
     event::StateChangeVariant result;
     const uint64_t l2_height = log.blockNumber.value_or(0);
     if (l2_height == 0) {
@@ -251,7 +256,7 @@ event::StateChangeVariant get_log_event(const uint64_t chain_id, const ethyl::Lo
 
             // NOTE: Decode fee and that it is within acceptable range
             item.fee = tools::decode_integer_be(fee256);
-            if (item.fee > cryptonote::STAKING_FEE_BASIS)
+            if (registration_limits && item.fee > cryptonote::STAKING_FEE_BASIS)
                 throw std::invalid_argument{
                         "Invalid NewServiceNodeV2 data: fee must be in [0, {}]"_format(
                                 cryptonote::STAKING_FEE_BASIS)};
@@ -259,7 +264,7 @@ event::StateChangeVariant get_log_event(const uint64_t chain_id, const ethyl::Lo
             // NOTE: Verify that the number of contributors in the blob is
             // within maximum range
             uint64_t num_contributors = tools::decode_integer_be(c_len);
-            if (num_contributors > oxen::MAX_CONTRIBUTORS_HF19) {
+            if (registration_limits && num_contributors > oxen::MAX_CONTRIBUTORS_HF19) {
                 throw std::invalid_argument("Invalid NewServiceNodeV2 data: {}\n{}"_format(
                         log_more_contributors_than_allowed(
                                 num_contributors,

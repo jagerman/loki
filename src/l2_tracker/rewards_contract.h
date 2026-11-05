@@ -18,7 +18,11 @@ struct LogEntry;
 
 namespace eth {
 
-event::StateChangeVariant get_log_event(uint64_t chain_id, const ethyl::LogEntry& log);
+// Parses a log from the rewards contract.  `hf_version` is the oxen chain's current hard fork,
+// which decides whether NewServiceNodeV2's fee and contributor count are limited (see
+// feature::CONTRACT_REGISTRATION_POLICY).
+event::StateChangeVariant get_log_event(
+        uint64_t chain_id, const ethyl::LogEntry& log, cryptonote::hf hf_version);
 inline bool is_state_change(const event::StateChangeVariant& v) {
     return v.index() > 0;
 }

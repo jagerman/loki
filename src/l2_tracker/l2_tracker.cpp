@@ -576,6 +576,7 @@ void L2Tracker::update_logs_internal() {
                                     .count());
 
                     auto locks = tools::unique_locks(mutex, core.mempool, core.blockchain);
+                    const auto hf_version = core.blockchain.get_network_version();
 
                     for (const auto& log : *logs) {
                         if (!log.blockNumber) {
@@ -583,7 +584,10 @@ void L2Tracker::update_logs_internal() {
                             continue;
                         }
                         try {
-                            auto tx = get_log_event(state.chain_id, log);
+                            auto tx = get_log_event(state.chain_id, log, hf_version);
+                            if (std::holds_alternative<event::StakingRequirementUpdated>(tx) &&
+                                hf_version >= cryptonote::feature::CONTRACT_REGISTRATION_POLICY)
+                                continue;  // No longer tracked: see CONTRACT_REGISTRATION_POLICY
                             add_to_mempool(tx);
                             if (auto* reg = std::get_if<event::NewServiceNodeV2>(&tx))
                                 state.recent_regs.add(std::move(*reg), *log.blockNumber);
