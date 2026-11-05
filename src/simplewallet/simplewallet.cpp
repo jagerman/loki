@@ -2855,7 +2855,7 @@ Pending or Failed: "failed"|"pending",  "out", Lock, Checkpointed, Time, Amount*
             tr(USAGE_REGISTER_SERVICE_NODE),
             tr("Send <amount> to this wallet's main account and lock it as an operator stake for a "
                "new Service Node. This command is typically generated on the Service Node via the "
-               "`prepare_registration' oxend command. The optional index= and <priority> "
+               "oxend `get_service_node_registration_cmd' RPC. The optional index= and <priority> "
                "parameters work as in the `transfer' command."));
     m_cmd_binder.set_handler(
             "stake",

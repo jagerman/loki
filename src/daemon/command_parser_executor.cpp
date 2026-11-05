@@ -239,32 +239,6 @@ bool command_parser_executor::print_sn_key(const std::vector<std::string>& args)
     return result;
 }
 
-bool command_parser_executor::print_sr(const std::vector<std::string>& args) {
-    if (args.size() != 1) {
-        std::cout << "expected 1 argument, <height>, received: " << args.size() << std::endl;
-        return false;
-    }
-
-    uint64_t height = 0;
-    if (!tools::parse_int(args[0], height)) {
-        std::cout << "wrong block height parameter" << std::endl;
-        return false;
-    }
-
-    bool result = m_executor.print_sr(height);
-    return result;
-}
-
-bool command_parser_executor::prepare_registration(const std::vector<std::string>& args) {
-    bool force_registration = false;
-    for (auto& arg : args) {
-        if (arg == "+force")
-            force_registration = true;
-    }
-
-    return m_executor.prepare_registration(force_registration);
-}
-
 bool command_parser_executor::prepare_eth_registration(const std::vector<std::string>& args) {
     constexpr auto usage = "register <operator address> [https://URL | print]"sv;
 

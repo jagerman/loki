@@ -1757,7 +1757,6 @@ void to_json(nlohmann::json& j, const GET_QUORUM_STATE::quorum_for_height& q);
 /// RPC: service_node/get_service_node_registration_cmd_raw
 ///
 /// Generates a signed service node registration command for use in the operator's Oxen wallet.
-/// This endpoint is primarily for internal use by the `oxend prepare_registration` command.
 ///
 /// Inputs:
 ///
@@ -2193,8 +2192,6 @@ struct GET_SERVICE_NODE_STATUS : NO_ARGS {
 ///   this non-empty at all, and rarer still to see multiple events in it.  Each element contains
 ///   fields:
 ///   - `new_staking_requirement` -- the new staking requirement, in atomic SESH.
-///   - `current_staking_requirement` -- the current oxen chain staking requirement (at the time of
-///     the rpc call), in atomic SESH.
 ///   - common fields (see below)
 ///
 /// - SN info fields, included for events including a BLS public key (basically everything except
@@ -2393,23 +2390,6 @@ struct SESSION_ROUTER_PING : RPC_COMMAND {
         std::string pubkey_ed25519;
         std::string error;
     } request;
-};
-
-/// RPC: service_node/get_staking_requirement
-///
-/// Get the required amount of Oxen to become a Service Node at the queried height.
-/// For devnet and testnet values, ensure the daemon is started with the
-/// `--devnet` or `--testnet` flags respectively.
-///
-/// Inputs: None
-///
-/// Outputs:
-///
-/// - `status` -- generic RPC error code; "OK" means the request was successful.
-/// - `staking_requirement` -- The staking requirement in Oxen, in atomic units.
-/// - `height` -- The current blockchain height for which the staking requirement applies.
-struct GET_STAKING_REQUIREMENT : PUBLIC, NO_ARGS {
-    static constexpr auto names() { return NAMES("get_staking_requirement"); }
 };
 
 /// RPC: blockchain/get_service_node_blacklisted_key_images
@@ -3057,7 +3037,6 @@ using core_rpc_types = tools::type_list<
         GET_SERVICE_NODE_STATUS,
         GET_SERVICE_PRIVKEYS,
         GET_SN_STATE_CHANGES,
-        GET_STAKING_REQUIREMENT,
         GET_TRANSACTIONS,
         GET_TRANSACTION_POOL,
         GET_TRANSACTION_POOL_HASHES,

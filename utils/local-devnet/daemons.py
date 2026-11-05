@@ -249,13 +249,6 @@ class Daemon(RPCDaemon):
     def height(self):
         return self.rpc("/get_height").json()["height"]
 
-    def get_staking_requirement(self):
-        rpc_result = self.json_rpc("get_staking_requirement").json()
-        if rpc_result["result"]["status"] != "OK":
-            raise RPCFailed(rpc_result)
-        result = rpc_result["result"]["staking_requirement"]
-        return result
-
     def txpool_hashes(self):
         return [x['id_hash'] for x in self.rpc("/get_transaction_pool").json()['transactions']]
 

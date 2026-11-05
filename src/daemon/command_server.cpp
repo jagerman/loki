@@ -91,19 +91,6 @@ void command_server::init_commands(cryptonote::rpc::core_rpc_server* rpc_server)
             "Print this daemon's service node key, if it is one and launched in service node "
             "mode.");
     m_command_lookup.set_handler(
-            "print_sr",
-            [this](const auto& x) { return m_parser.print_sr(x); },
-            "print_sr <height>",
-            "Print the staking requirement for the height.");
-    m_command_lookup.set_handler(
-            "prepare_registration",
-            [this](const auto& x) { return m_parser.prepare_registration(x); },
-            "prepare_registration [+force]",
-            "Interactive prompt to prepare a service node registration command. The resulting "
-            "registration command can be run in the command-line wallet to send the registration "
-            "to the blockchain.");
-
-    m_command_lookup.set_handler(
             "register",
             [this](const auto& x) { return m_parser.prepare_eth_registration(x); },
             "register <operator address> [https://URL | print]",

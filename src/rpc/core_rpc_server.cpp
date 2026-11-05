@@ -340,11 +340,6 @@ void core_rpc_server::invoke(GET_INFO& info, rpc_context context) {
                                                  : "v" + std::to_string(OXEN_VERSION[0]) +
                                                            "; Height: " + std::to_string(height);
 
-    uint64_t staking_requirement = m_core.service_node_list.get_staking_requirement();
-    info.response["staking_requirement"] = staking_requirement;
-    info.response["max_contributors"] = oxen::MAX_CONTRIBUTORS_HF19;
-    info.response["min_operator_contribution"] =
-            oxen::MINIMUM_OPERATOR_CONTRIBUTION(staking_requirement);
     info.response["status"] = STATUS_OK;
 }
 //------------------------------------------------------------------------------------------------------------------------------
@@ -3376,7 +3371,6 @@ void core_rpc_server::add_event_details(
         json&& entry,
         const eth::event::StakingRequirementUpdated& stake_upd) {
     entry["new_staking_requirement"] = stake_upd.staking_requirement;
-    entry["current_staking_requirement"] = m_core.service_node_list.get_staking_requirement();
     pending.response["staking_requirement_updates"].push_back(std::move(entry));
 }
 void core_rpc_server::add_event_details(
@@ -3546,14 +3540,6 @@ void core_rpc_server::invoke(SESSION_ROUTER_PING& ping, rpc_context) {
             });
 }
 //------------------------------------------------------------------------------------------------------------------------------
-void core_rpc_server::invoke(GET_STAKING_REQUIREMENT& get, rpc_context) {
-    get.response = {
-            {"height", m_core.blockchain.get_current_blockchain_height()},
-            {"staking_requirement", m_core.service_node_list.get_staking_requirement()},
-            {"status", STATUS_OK}};
-    return;
-}
-
 template <typename T>
 static void check_quantity_limit(T count, T max, const char* container_name = "input") {
     if (count > max)

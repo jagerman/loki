@@ -51,6 +51,10 @@ def coins(*args):
         return type(x)(coins(i) for i in x)
     return round(x * 1000000000)
 
+# Every node the devnet registers through Oxen (i.e. before the ETH transition) uses the fixed
+# localdev requirement of 100 OXEN.
+OXEN_STAKING_REQUIREMENT = coins(100)
+
 
 def wait_for(callback, timeout=10):
     expires = time.time() + timeout
@@ -688,7 +692,7 @@ class SNNetwork:
             vprint("Submitting first round of service node registrations:", flush=True)
             self.mike.refresh()
             for sn in self.sns[0:5]:
-                self.mike.register_sn(sn, self.sns[0].get_staking_requirement())
+                self.mike.register_sn(sn, OXEN_STAKING_REQUIREMENT)
                 vprint(".", end="", flush=True, timestamp=False)
             vprint(timestamp=False)
             if len(self.sns) > 5:
@@ -701,7 +705,7 @@ class SNNetwork:
                 self.mike.transfer(self.bob, coins(150))
                 vprint("Submitting more service node registrations: ", end="", flush=True)
                 for sn in self.sns[5:-1]:
-                    self.mike.register_sn(sn, self.sns[0].get_staking_requirement())
+                    self.mike.register_sn(sn, OXEN_STAKING_REQUIREMENT)
                     vprint(".", end="", flush=True, timestamp=False)
                 vprint(timestamp=False)
                 vprint("Done.")
@@ -718,7 +722,7 @@ class SNNetwork:
 
             # Register the last SN through Bobs wallet (Has not done any others)
             # and also get 9 other wallets to contribute the rest of the node with a 10% operator fee
-            self.bob.register_sn_for_contributions(sn=self.sns[-1], cut=10, amount=coins(28), staking_requirement=self.sns[0].get_staking_requirement())
+            self.bob.register_sn_for_contributions(sn=self.sns[-1], cut=10, amount=coins(28), staking_requirement=OXEN_STAKING_REQUIREMENT)
             self.sync_nodes(self.mine(20), timeout=120) # Height 169
             self.print_wallet_balances()
             for wallet in self.extrawallets:
@@ -754,7 +758,7 @@ class SNNetwork:
 
         # Construct the seed list for initiating the smart contract.
         # Note all SNs up to this point (HF < feature::ETH_BLS) had a 100 OXEN staking requirement
-        oxen_staking_requirement     = self.sns[0].get_staking_requirement()
+        oxen_staking_requirement     = OXEN_STAKING_REQUIREMENT
         seed_node_list      = []
         for sn in self.sns:
             node         = ContractSeedServiceNode(sn.get_service_keys().bls_pubkey, sn.get_service_keys().ed25519_pubkey)

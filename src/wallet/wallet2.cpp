@@ -9224,7 +9224,7 @@ wallet2::register_service_node_result wallet2::create_register_service_node_tx(
         if (local_args.size() < 6)
             return {register_service_node_result_status::insufficient_num_args,
                     std::string{tr("\nPrepare this command in the daemon with the "
-                                   "prepare_registration command")} +
+                                   "get_service_node_registration_cmd RPC")} +
                             tr("\nThis command must be run from the daemon that will be acting as "
                                "a service node")};
     }

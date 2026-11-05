@@ -66,10 +66,6 @@ class command_parser_executor final {
 
     bool print_sn_key(const std::vector<std::string>& args);
 
-    bool print_sr(const std::vector<std::string>& args);
-
-    bool prepare_registration(const std::vector<std::string>& args);
-
     bool prepare_eth_registration(const std::vector<std::string>& args);
 
     bool print_sn(const std::vector<std::string>& args);

@@ -190,7 +190,6 @@ class core_rpc_server {
     void invoke(GET_BANS& get_bans, rpc_context context);
     void invoke(SET_BANS& set_bans, rpc_context context);
     void invoke(GET_CHECKPOINTS& get_checkpoints, rpc_context context);
-    void invoke(GET_STAKING_REQUIREMENT& get_staking_requirement, rpc_context context);
     void invoke(GET_SERVICE_KEYS& get_service_keys, rpc_context context);
     void invoke(GET_SERVICE_PRIVKEYS& get_service_privkeys, rpc_context context);
     void invoke(

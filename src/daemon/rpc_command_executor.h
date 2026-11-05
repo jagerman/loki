@@ -204,10 +204,6 @@ class rpc_command_executor final {
 
     bool print_sn_status(std::vector<std::string> args);
 
-    bool print_sr(uint64_t height);
-
-    bool prepare_registration(bool force_registration = false);
-
     bool prepare_eth_registration(const eth::address& operator_address, std::string_view url);
 
     bool print_sn(const std::vector<std::string>& args, bool self = false);

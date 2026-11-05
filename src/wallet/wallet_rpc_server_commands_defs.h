@@ -1949,9 +1949,9 @@ struct REGISTER_SERVICE_NODE : RESTRICTED {
     static constexpr auto names() { return NAMES("register_service_node"); }
 
     struct request {
-        std::string
-                register_service_node_str;  // String supplied by the prepare_registration command.
-        bool get_tx_key;                    // (Optional) Return the transaction key after sending.
+        std::string register_service_node_str;  // String from oxend's
+                                                // get_service_node_registration_cmd RPC.
+        bool get_tx_key;    // (Optional) Return the transaction key after sending.
         bool do_not_relay;  // (Optional) If true, the newly created transaction will not be relayed
                             // to the oxen network. (Defaults to false)
         bool get_tx_hex;  // Return the transaction as hex string after sending (Defaults to false)
