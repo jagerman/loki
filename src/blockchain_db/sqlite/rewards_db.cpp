@@ -1323,14 +1323,6 @@ void RewardsDB::add_rewards(
         throw std::logic_error{"Invalid SN reward distribution"};
     }
 
-    // Find out how much is due for the operator: fee_portions/PORTIONS * reward
-
-    auto operator_fee = reward_money::from_intermediate(
-            mul128_div64(sn_info.portions_for_operator, milli_amount, old::STAKING_PORTIONS));
-
-    assert(sn_info.portions_for_operator <= old::STAKING_PORTIONS);
-    assert(operator_fee <= distribution_amount);
-
     // NOTE: Localdev does not have a cryptonote->ETH address step, so, old pre-ETH SN nodes
     // don't have an address assigned to it. This breaks tests that expect pre-ETH SN's to
     // receive funds in order to proceed.
@@ -1341,6 +1333,42 @@ void RewardsDB::add_rewards(
     }
 
     constexpr reward_money zero{};
+
+    // A node whose whole reward goes to one address: one with a 100% fee, or with a single
+    // contributor staking the full requirement who also receives the fee.  The calculation below
+    // gives that address exactly `distribution_amount` (the fee, plus a contributor share of
+    // req * (amount - fee) / req), so credit it directly.
+    std::optional<rewards_address> sole_recipient;
+    if (sn_info.portions_for_operator == old::STAKING_PORTIONS) {
+        if (use_eth_address) {
+            assert(sn_info.contributors.size());
+            sole_recipient = sn_info.contributors.size()
+                                   ? sn_info.contributors[0].ethereum_beneficiary
+                                   : sn_info.operator_ethereum_address;
+        } else
+            sole_recipient = sn_info.operator_address;
+    } else if (
+            sn_info.contributors.size() == 1 &&
+            sn_info.contributors[0].amount == sn_info.staking_requirement) {
+        if (use_eth_address)
+            sole_recipient = sn_info.contributors[0].ethereum_beneficiary;
+        else if (sn_info.contributors[0].address == sn_info.operator_address)
+            sole_recipient = sn_info.operator_address;
+    }
+    if (sole_recipient) {
+        if (distribution_amount > zero)
+            payments[*sole_recipient].amount += distribution_amount;
+        return;
+    }
+
+    // Find out how much is due for the operator: fee_portions/PORTIONS * reward
+    static constexpr mul128_div64_by div_staking_portions{old::STAKING_PORTIONS};
+    auto operator_fee = reward_money::from_intermediate(
+            div_staking_portions(sn_info.portions_for_operator, milli_amount));
+
+    assert(sn_info.portions_for_operator <= old::STAKING_PORTIONS);
+    assert(operator_fee <= distribution_amount);
+
     // Pay the operator fee to the operator
     if (operator_fee > zero) {
         if (use_eth_address) {
@@ -1355,15 +1383,18 @@ void RewardsDB::add_rewards(
     }
 
     // Pay the balance to all the contributors (including the operator again)
+    if (sn_info.contributors.empty())
+        return;
     uint64_t milli_post_fee_amt = *(distribution_amount - operator_fee).to_intermediate();
+    const auto& div_requirement =
+            requirement_divisors
+                    .try_emplace(sn_info.staking_requirement, sn_info.staking_requirement)
+                    .first->second;
 
     for (auto& contributor : sn_info.contributors) {
-        // This calculates:
         // (contributor.amount / staking_requirement) * (distribution_amount - operator_fee)
-        // but using 128 bit integer math
-
         auto c_reward = reward_money::from_intermediate(
-                mul128_div64(contributor.amount, milli_post_fee_amt, sn_info.staking_requirement));
+                div_requirement(contributor.amount, milli_post_fee_amt));
 
         if (c_reward > zero) {
             // NOTE: At minimum, when we parsed the contributor if no benficiary is set, it

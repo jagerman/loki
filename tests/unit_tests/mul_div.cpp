@@ -31,6 +31,9 @@
 #include "gtest/gtest.h"
 
 #include "crypto/int-util.h"
+#include "crypto/mul_div.h"
+
+#include <random>
 
 namespace
 {
@@ -186,5 +189,49 @@ namespace
     div128_32(0x2649372534875028, 0xaedbfedc5adbc739, 0x27826534, &hi, &lo);
     ASSERT_EQ(hi, 0x00000000f812c1f8);
     ASSERT_EQ(lo, 0xddf2fdb09bc2e2e9);
+  }
+
+  // For each divisor, checks mul128_div64_by against mul128_div64 at the edges of the allowed
+  // inputs (the largest numerators whose quotient still fits in 64 bits) and on random ones.
+  void check_mul128_div64_by(uint64_t d, std::mt19937_64& rng, int random_count)
+  {
+    const mul128_div64_by div{d};
+    auto check = [&](uint64_t a, uint64_t b) {
+      ASSERT_EQ(div(a, b), mul128_div64(a, b, d)) << a << " * " << b << " / " << d;
+    };
+    check(0, 0);
+    check(0, UINT64_MAX);
+    check(1, 1);
+    check(d, 1);
+    check(d, UINT64_MAX);
+    check(d - 1, UINT64_MAX);
+    check(UINT64_MAX, d);
+    check(UINT64_MAX, d - 1);
+    check(d / 2, UINT64_MAX);
+    for (int i = 0; i < random_count; i++)
+    {
+      // a < d keeps the quotient (< b) within 64 bits
+      uint64_t a = rng() % d;
+      check(a, rng());
+      check(a, rng() >> (rng() % 64));
+    }
+  }
+
+  TEST(mul128_div64_by, matches_mul128_div64)
+  {
+    std::mt19937_64 rng{12345};
+    for (uint64_t d : {UINT64_C(1), UINT64_C(2), UINT64_C(3), UINT64_C(10000),
+                       UINT64_C(0x7fffffffffffffff), UINT64_C(0x8000000000000000),
+                       UINT64_C(0x8000000000000001), UINT64_C(0xfffffffffffffffc) /* STAKING_PORTIONS */,
+                       UINT64_C(0xffffffffffffffff),
+                       UINT64_C(25000000000000) /* a staking requirement */})
+      check_mul128_div64_by(d, rng, 200'000);
+    for (int i = 0; i < 2000; i++)
+    {
+      uint64_t d = rng() >> (rng() % 64);
+      if (d == 0)
+        d = 1;
+      check_mul128_div64_by(d, rng, 500);
+    }
   }
 }

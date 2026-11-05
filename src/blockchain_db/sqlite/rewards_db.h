@@ -27,6 +27,7 @@
 
 #pragma once
 
+#include <crypto/mul_div.h>
 #include <cryptonote_basic/cryptonote_basic_impl.h>  // cryptonote::address_parse_info...
 #include <cryptonote_config.h>
 #include <cryptonote_core/service_node_list.h>  // service_node_list::state_t...
@@ -36,6 +37,7 @@
 #include <shared_mutex>
 #include <sqlitedb/sqlite.hpp>
 #include <string>
+#include <unordered_map>
 
 #include "accrued_history.h"
 
@@ -312,6 +314,10 @@ class RewardsDB {
     std::optional<pending_block> pending;
 
     std::pair<hf, cryptonote::address_parse_info> parsed_governance_addr = {hf::none, {}};
+
+    // add_rewards' divisions by each staking requirement it has seen (in practice, a handful).
+    // Only the block thread (and single-threaded tests) call add_rewards.
+    mutable std::unordered_map<uint64_t, mul128_div64_by> requirement_divisors;
 
     // The first block that accrues rewards.  (Looked up as needed, rather than at construction,
     // because the hard forks of a FAKECHAIN aren't set until the blockchain is initialized.)
