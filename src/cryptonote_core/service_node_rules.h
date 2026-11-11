@@ -39,7 +39,7 @@ inline constexpr size_t PULSE_MIN_ACTIVE_NODES(
 }
 
 // Before HF23, pulse quorums always use 11 validators (for a quorum size of 12, including the block
-// proposer).  Starting at HF23, pulse quorum sizes typically use 20 validators (total size 21), but
+// proposer).  Starting at HF23, pulse quorum sizes typically use 24 validators (total size 25), but
 // can drop as low as 7 validators if there aren't enough active nodes on the network (which happens
 // sometimes on the much smaller testnet/devnet).
 inline constexpr size_t PULSE_QUORUM_NUM_VALIDATORS(cryptonote::hf hf, size_t active_nodes) {
