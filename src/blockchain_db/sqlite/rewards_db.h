@@ -303,16 +303,23 @@ class RewardsDB {
     void add_delayed_payments(
             std::span<const service_nodes::delayed_stake> stakes, uint64_t at_height);
 
+    // The carry of `currency` (the part of its rewards that the reward split hasn't paid out yet)
+    // with the changes so far of the block being added; and a change to it.
+    oxen::uint128 pending_carry(currency_index currency) const;
+    void set_pending_carry(currency_index currency, const oxen::uint128& amount);
+
   private:
     struct pending_block {
         lifetime_changes lifetime;
         oxen_changes oxen;
+        carry_changes carry;
         std::vector<delayed_payment> delayed;
     };
 
-    // In-memory state, which `mutex` guards.  The two histories always hold the same heights.
+    // In-memory state, which `mutex` guards.  The histories always hold the same heights.
     lifetime_history lifetime;
     oxen_history oxen;
+    carry_history carry;
     // The delayed payments still to pay out at some height of the histories.
     std::vector<delayed_payment> delayed;
     mutable std::shared_mutex mutex;

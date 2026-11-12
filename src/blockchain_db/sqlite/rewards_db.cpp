@@ -290,6 +290,15 @@ CREATE TABLE IF NOT EXISTS rewards_snapshots_oxen (
   PRIMARY KEY (height, address)
 ) STRICT, WITHOUT ROWID;
 
+-- Each currency's carry: the part of its rewards that the reward split hasn't paid out yet.  Only a
+-- nonzero carry has a row.
+CREATE TABLE IF NOT EXISTS rewards_carry (
+  height   INTEGER NOT NULL REFERENCES rewards_snapshot_heights(height) ON DELETE CASCADE,
+  currency INTEGER NOT NULL REFERENCES currencies(id) ON DELETE RESTRICT,
+  amount   BLOB NOT NULL,
+  PRIMARY KEY (height, currency)
+) STRICT, WITHOUT ROWID;
+
 -- The stakes returned by exits, which pay out when `payout_height` is reached
 CREATE TABLE IF NOT EXISTS delayed_payments (
   address            INTEGER NOT NULL REFERENCES addresses(id) ON DELETE RESTRICT,
@@ -1108,6 +1117,18 @@ void RewardsDB::load_stored(Connection& conn, uint64_t new_height) {
                 address_from_blob(addr), oxen_row{.amount = amount, .payout_offset = *offset});
     }
 
+    carry_history::rows carry_loaded;
+    for (auto [currency, amount] : conn.prepared_results<int64_t, blob>(
+                 "SELECT currency, amount FROM rewards_carry WHERE height = ?",
+                 as_i64(new_height))) {
+        auto value = stored_amount(amount, "rewards_carry", "amount");
+        if (value == 0)
+            throw std::runtime_error{
+                    "Invalid stored carry of currency {} at height {}: a zero carry has no row"_format(
+                            currency, new_height)};
+        carry_loaded.emplace_back(static_cast<currency_index>(currency), value);
+    }
+
     std::vector<delayed_payment> pending_payments;
     for (auto [addr, currency, amount, liquidation, payout_h, h, block_h, tx_index, contributor] :
          conn.prepared_results<
@@ -1142,6 +1163,7 @@ void RewardsDB::load_stored(Connection& conn, uint64_t new_height) {
     std::unique_lock lock{mutex};
     lifetime.reset(new_height, lifetime_loaded);
     oxen.reset(new_height, oxen_loaded);
+    carry.reset(new_height, carry_loaded);
     delayed = std::move(pending_payments);
     height = new_height;
 }
@@ -1186,6 +1208,7 @@ void RewardsDB::blockchain_detached(uint64_t new_height, SQLite::Transaction* ac
         std::unique_lock lock{mutex};
         lifetime.rewind(new_height);
         oxen.rewind(new_height);
+        carry.rewind(new_height);
         std::erase_if(delayed, [new_height](const auto& d) { return d.height > new_height; });
         height = new_height;
         from = "memory";
@@ -1220,6 +1243,7 @@ void RewardsDB::copy_state_from(const RewardsDB& other) {
     std::unique_lock lock{mutex};
     lifetime = other.lifetime;
     oxen = other.oxen;
+    carry = other.carry;
     delayed = other.delayed;
     height = other.height;
     pending.reset();
@@ -1273,6 +1297,23 @@ oxen_row& RewardsDB::pending_row(const rewards_address& addr, int32_t payout_off
     if (!it->second)
         it->second.emplace().payout_offset = payout_offset;
     return *it->second;
+}
+
+oxen::uint128 RewardsDB::pending_carry(currency_index currency) const {
+    if (pending)
+        if (auto it = pending->carry.find(currency); it != pending->carry.end())
+            return it->second.value_or(oxen::uint128{});
+    return current_row(carry, currency, height).value_or(oxen::uint128{});
+}
+
+void RewardsDB::set_pending_carry(currency_index currency, const oxen::uint128& amount) {
+    if (!pending)
+        pending.emplace();
+    auto& change = pending->carry[currency];
+    if (amount == 0)
+        change.reset();
+    else
+        change = amount;
 }
 
 void RewardsDB::update_pending_rows(const std::function<bool(lifetime_row&)>& f) {
@@ -1930,6 +1971,7 @@ bool RewardsDB::add_block(
         std::unique_lock lock{mutex};
         lifetime.reset(block_height, {});
         oxen.reset(block_height, {});
+        carry.reset(block_height, {});
         delayed.clear();
         height = block_height;
         return true;
@@ -2013,6 +2055,7 @@ void RewardsDB::publish_block(
         std::unique_lock lock{mutex};
         lifetime.advance(block_height, changes.lifetime);
         oxen.advance(block_height, changes.oxen);
+        carry.advance(block_height, changes.carry);
         delayed.insert(delayed.end(), changes.delayed.begin(), changes.delayed.end());
         std::erase_if(delayed, [oldest = lifetime.oldest()](const auto& d) {
             return d.payout_height <= oldest;
@@ -2047,6 +2090,7 @@ void RewardsDB::publish_block(
         std::unique_lock lock{mutex};
         lifetime.rewind(block_height - 1);
         oxen.rewind(block_height - 1);
+        carry.rewind(block_height - 1);
         std::erase_if(delayed, [block_height](const auto& d) { return d.height == block_height; });
         height = block_height - 1;
         throw;
@@ -2153,6 +2197,12 @@ void RewardsDB::write_snapshot(Connection& conn, uint64_t h) {
                 oxen::to_be_minimal(row.lifetime_unlocked_stakes).span(),
                 oxen::to_be_minimal(row.lifetime_liquidated_stakes).span(),
                 oxen::to_be_minimal(row.lifetime_rewards).span());
+    for (const auto& [currency, amount] : carry.snapshot_rows(h))
+        conn.prepared_exec(
+                "INSERT INTO rewards_carry (height, currency, amount) VALUES (?, ?, ?)",
+                as_i64(h),
+                currency,
+                oxen::to_be_minimal(amount).span());
 
     // The retention rules (see RewardsDB, and kept_history)
     const auto& netconf = get_config(nettype);

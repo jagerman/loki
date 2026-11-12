@@ -187,10 +187,14 @@ class accrued_history {
 
 using lifetime_history = accrued_history<lifetime_key, lifetime_row, lifetime_key_less>;
 using oxen_history = accrued_history<rewards_address, oxen_row, rewards_address_less>;
+// Each currency's carry: the part of its rewards not yet paid out (see RewardsDB), which only
+// nonzero ones have a row for.
+using carry_history = accrued_history<currency_index, oxen::uint128, std::less<currency_index>>;
 
 using lifetime_rows = lifetime_history::rows;
 using oxen_rows = oxen_history::rows;
 using lifetime_changes = lifetime_history::changes;
 using oxen_changes = oxen_history::changes;
+using carry_changes = carry_history::changes;
 
 }  // namespace cryptonote

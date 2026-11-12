@@ -30,6 +30,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <map>
+#include <optional>
 #include <tuple>
 
 #include "blockchain_db/sqlite/rewards_db.h"
@@ -186,6 +188,8 @@ TEST(SQLITE, RewardsV1Upgrade)
   EXPECT_EQ(int_property(sql, "rewards_fixup_version"), 2);
   for (auto old : {"rewards_snapshots_v1", "delayed_payments_v1"})
     EXPECT_FALSE(has_table(sql, old)) << old;
+  ASSERT_TRUE(has_table(sql, "rewards_carry"));
+  EXPECT_EQ(conn.prepared_get<int>("SELECT COUNT(*) FROM rewards_carry"), 0);
   EXPECT_FALSE(conn.index_exists("delayed_payments_eth_address_idx"));
   for (auto idx : {"delayed_payments_height_idx", "delayed_payments_payout_height_idx",
                    "delayed_payments_address_idx"})
@@ -322,6 +326,9 @@ TEST(SQLITE, RewardsForeignKeys)
   EXPECT_THROW(conn.prepared_exec(
                    "INSERT INTO delayed_payments VALUES (2, 0, x'01', 20, 10, 1, 0, 0, x'')"),
                std::exception);
+  EXPECT_THROW(conn.prepared_exec("INSERT INTO rewards_carry VALUES (10, 7, x'01')"), std::exception);
+  EXPECT_THROW(conn.prepared_exec("INSERT INTO rewards_carry VALUES (11, 0, x'01')"), std::exception);
+  conn.prepared_exec("INSERT INTO rewards_carry VALUES (10, 1, x'01')");
   conn.prepared_exec("INSERT INTO rewards_snapshots VALUES (10, 1, 0, x'', x'', x'', x'')");
   // A referenced address or currency can't be deleted
   EXPECT_THROW(conn.prepared_exec("DELETE FROM addresses WHERE id = 1"), std::exception);
@@ -329,6 +336,85 @@ TEST(SQLITE, RewardsForeignKeys)
   // Deleting a snapshot height deletes its rows
   conn.prepared_exec("DELETE FROM rewards_snapshot_heights WHERE height = 10");
   EXPECT_EQ(conn.prepared_get<int>("SELECT COUNT(*) FROM rewards_snapshots"), 0);
+  EXPECT_EQ(conn.prepared_get<int>("SELECT COUNT(*) FROM rewards_carry"), 0);
+}
+
+namespace {
+struct carry_rewards : cryptonote::RewardsDB {
+  using RewardsDB::RewardsDB;
+  using RewardsDB::pending_carry;
+  using RewardsDB::publish_block;
+  using RewardsDB::set_pending_carry;
+};
+
+std::map<int64_t, std::string> stored_carries(session::sqlite::Database& sql, int64_t height) {
+  std::map<int64_t, std::string> result;
+  for (auto [currency, amount] : sql.conn().prepared_results<int64_t, std::string>(
+           "SELECT currency, hex(amount) FROM rewards_carry WHERE height = ?", height))
+    result[currency] = amount;
+  return result;
+}
+}  // namespace
+
+// A currency's carry is kept at each height like the accrued rows: only a nonzero one has a row
+// (in memory, and in a snapshot), and a rewind or a load from a snapshot restores it.
+TEST(SQLITE, RewardsCarry)
+{
+  using cryptonote::FOLD_CURRENCY;
+  using cryptonote::SESH_CURRENCY;
+  session::sqlite::Database sql{":memory:"};
+  std::optional<carry_rewards> rewardsDB;
+  rewardsDB.emplace(cryptonote::network_type::FAKECHAIN, sql);
+  const oxen::uint128 big{3u, 7u};  // 3*2^64 + 7
+
+  EXPECT_EQ(rewardsDB->pending_carry(FOLD_CURRENCY), oxen::uint128{});
+  rewardsDB->set_pending_carry(FOLD_CURRENCY, big);
+  rewardsDB->set_pending_carry(SESH_CURRENCY, oxen::uint128{5u});
+  EXPECT_EQ(rewardsDB->pending_carry(FOLD_CURRENCY), big);
+  rewardsDB->publish_block();  // 1
+  EXPECT_EQ(rewardsDB->pending_carry(SESH_CURRENCY), oxen::uint128{5u});
+  rewardsDB->set_pending_carry(SESH_CURRENCY, oxen::uint128{});
+  rewardsDB->publish_block();  // 2
+  EXPECT_EQ(rewardsDB->pending_carry(SESH_CURRENCY), oxen::uint128{});
+  EXPECT_EQ(rewardsDB->pending_carry(FOLD_CURRENCY), big);
+
+  while (rewardsDB->height < 60)
+    rewardsDB->publish_block();
+  EXPECT_EQ(stored_carries(sql, 60), (std::map<int64_t, std::string>{{1, "030000000000000007"}}));
+
+  // A rewind within the in-memory heights
+  rewardsDB->set_pending_carry(SESH_CURRENCY, oxen::uint128{9u});
+  rewardsDB->publish_block();  // 61
+  EXPECT_EQ(rewardsDB->pending_carry(SESH_CURRENCY), oxen::uint128{9u});
+  rewardsDB->blockchain_detached(60);
+  EXPECT_EQ(rewardsDB->pending_carry(SESH_CURRENCY), oxen::uint128{});
+  EXPECT_EQ(rewardsDB->pending_carry(FOLD_CURRENCY), big);
+
+  // Further back than the in-memory heights, from the stored snapshot
+  rewardsDB->set_pending_carry(FOLD_CURRENCY, oxen::uint128{});
+  while (rewardsDB->height < 100)
+    rewardsDB->publish_block();
+  EXPECT_EQ(rewardsDB->pending_carry(FOLD_CURRENCY), oxen::uint128{});
+  ASSERT_TRUE(rewardsDB->can_restore(60));
+  rewardsDB->blockchain_detached(60);
+  EXPECT_EQ(rewardsDB->pending_carry(FOLD_CURRENCY), big);
+
+  // And on opening the database again
+  rewardsDB.emplace(cryptonote::network_type::FAKECHAIN, sql);
+  EXPECT_EQ(rewardsDB->height, 60);
+  EXPECT_EQ(rewardsDB->pending_carry(FOLD_CURRENCY), big);
+  EXPECT_EQ(rewardsDB->pending_carry(SESH_CURRENCY), oxen::uint128{});
+  rewardsDB.reset();
+
+  // A stored zero carry isn't how a zero carry is stored
+  sql.conn().prepared_exec("INSERT INTO rewards_carry VALUES (60, 0, x'')");
+  try {
+    carry_rewards r(cryptonote::network_type::FAKECHAIN, sql);
+    ADD_FAILURE() << "a stored zero carry was accepted";
+  } catch (const std::exception& e) {
+    EXPECT_NE(std::string_view{e.what()}.find("a zero carry has no row"), std::string_view::npos)
+        << e.what();
+  }
 }
 
 // The fixup's checksum at the hard-coded snapshot's height is that of the hard-coded snapshot.
