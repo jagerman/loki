@@ -1,10 +1,13 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <compare>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 
 #include "uint128_detail.h"
@@ -23,6 +26,9 @@
 // - Every 64-bit operand (multiplier, divisor, shift count, mul_frac factor, (hi, lo) half) is a
 //   `detail::u64_operand`, which accepts the same values: unsigned integers of up to 64 bits and
 //   non-negative signed constants.
+// - to_be() / from_be() convert to and from 16 big-endian bytes; to_be_minimal() /
+//   from_be_minimal() to and from the shortest big-endian form (no leading zero bytes, so 0 is
+//   empty), of which each value has exactly one.
 // - common/uint128_format.h makes it formattable with fmt, as its decimal value.
 
 #ifdef __SIZEOF_INT128__
@@ -151,3 +157,48 @@ using uint128 = detail::uint128_portable;
 }  // namespace oxen
 
 #endif
+
+namespace oxen {
+
+namespace detail {
+    // The 128-bit implementations (uint128, and uint128_portable where that isn't it).
+    template <typename T>
+    concept big_endian_u128 = requires(const T& v, std::span<const std::byte, 16> in) {
+        { v.to_be() } -> std::same_as<std::array<std::byte, 16>>;
+        { T::from_be(in) } -> std::same_as<T>;
+    };
+}  // namespace detail
+
+/// A value's big-endian bytes without the leading zero bytes, as to_be_minimal gives them.
+struct be_minimal_bytes {
+    std::array<std::byte, 16> bytes{};  // All 16 big-endian bytes
+    uint8_t size = 0;                   // How many of them, at the end, are significant
+
+    /// The significant bytes (none for 0).  A temporary's lives to the end of the full expression,
+    /// so `to_be_minimal(x).span()` can be passed straight to a function.
+    constexpr std::span<const std::byte> span() const {
+        return std::span<const std::byte>{bytes}.last(size);
+    }
+};
+
+/// `v` as big-endian bytes without leading zero bytes: 0 to 16 of them, none for 0.
+template <detail::big_endian_u128 T>
+constexpr be_minimal_bytes to_be_minimal(const T& v) {
+    be_minimal_bytes out{.bytes = v.to_be()};
+    auto first = std::ranges::find_if(out.bytes, [](std::byte b) { return b != std::byte{0}; });
+    out.size = static_cast<uint8_t>(out.bytes.end() - first);
+    return out;
+}
+
+/// The value that to_be_minimal encodes as `in`, or nullopt if `in` isn't such an encoding: more
+/// than 16 bytes, or a leading zero byte.  Empty is 0.
+template <detail::big_endian_u128 T = uint128>
+constexpr std::optional<T> from_be_minimal(std::span<const std::byte> in) {
+    if (in.size() > 16 || (!in.empty() && in.front() == std::byte{0}))
+        return std::nullopt;
+    std::array<std::byte, 16> full{};
+    std::ranges::copy(in, full.end() - in.size());
+    return T::from_be(full);
+}
+
+}  // namespace oxen

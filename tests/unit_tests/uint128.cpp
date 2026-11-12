@@ -481,6 +481,45 @@ TYPED_TEST(uint128_impl, big_endian) {
     }
 }
 
+TYPED_TEST(uint128_impl, big_endian_minimal) {
+    using T = TypeParam;
+
+    EXPECT_TRUE(oxen::to_be_minimal(T{}).span().empty());
+    EXPECT_EQ(oxen::from_be_minimal<T>({}), T{});
+
+    struct case_t {
+        T value;
+        size_t size;
+    };
+    for (const auto& [v, size] :
+         {case_t{T{1u}, 1},
+          case_t{T{255u}, 1},
+          case_t{T{256u}, 2},
+          case_t{T{MAX64}, 8},
+          case_t{T(1u, 0u), 9},
+          case_t{T(MAX64, MAX64), 16}}) {
+        auto enc = oxen::to_be_minimal(v);
+        auto bytes = enc.span();
+        ASSERT_EQ(bytes.size(), size) << fmt::format("{}", v);
+        EXPECT_NE(bytes.front(), std::byte{0}) << fmt::format("{}", v);
+        const auto full = v.to_be();
+        EXPECT_TRUE(std::ranges::equal(bytes, std::span{full}.last(size))) << fmt::format("{}", v);
+        EXPECT_EQ(oxen::from_be_minimal<T>(bytes), v);
+    }
+    EXPECT_EQ(oxen::to_be_minimal(T{256u}).span()[0], std::byte{1});
+
+    // Each value has only the one encoding: a leading zero byte, or more than 16 bytes, is rejected
+    const std::array<std::byte, 2> leading_zero{std::byte{0}, std::byte{1}};
+    EXPECT_EQ(oxen::from_be_minimal<T>(leading_zero), std::nullopt);
+    std::array<std::byte, 17> too_long{};
+    too_long[0] = std::byte{1};
+    EXPECT_EQ(oxen::from_be_minimal<T>(too_long), std::nullopt);
+
+    static_assert(oxen::to_be_minimal(T(1u, 0u)).size == 9);
+    static_assert(
+            oxen::from_be_minimal<T>(oxen::to_be_minimal(pattern<T>()).span()) == pattern<T>());
+}
+
 TYPED_TEST(uint128_impl, format) {
     using T = TypeParam;
     EXPECT_EQ(fmt::format("{}", T{}), "0");
