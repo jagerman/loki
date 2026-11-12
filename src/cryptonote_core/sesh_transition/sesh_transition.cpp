@@ -6,8 +6,8 @@
 #include <iterator>
 #include <ranges>
 
+#include "common/uint128.h"
 #include "crypto/crypto.h"
-#include "crypto/int-util.h"
 #include "cryptonote_basic/cryptonote_basic.h"
 #include "cryptonote_basic/cryptonote_basic_impl.h"
 #include "detail.h"
@@ -445,9 +445,8 @@ void transition(
     const auto& remap_ed_keys = *context.proper_ed_keys;
     const auto& node_bls_keys = *context.bls_keys;
 
-    auto oxen_to_sesh = [&conv_ratio](const cryptonote::reward_money& oxen) {
-        uint64_t result = mul128_div64(oxen.to_coin(), conv_ratio.first, conv_ratio.second);
-        return result;
+    auto oxen_to_sesh = [&conv_ratio](const cryptonote::reward_money& amount) {
+        return (oxen::uint128{amount.to_coin()} * conv_ratio.first / conv_ratio.second).to_u64();
     };
 
     // We start out by finding the total amount of SESH owed to each ETH address: starting from the

@@ -10,7 +10,7 @@
 
 #include "common/oxen.h"
 #include "common/string_util.h"
-#include "crypto/int-util.h"
+#include "common/uint128.h"
 #include "cryptonote_basic/hardfork.h"
 #include "cryptonote_config.h"
 #include "networks.h"
@@ -161,7 +161,8 @@ uint64_t get_default_staking_requirement(cryptonote::network_type nettype, uint6
 }
 
 uint64_t portions_to_amount(uint64_t portions, uint64_t staking_requirement) {
-    return mul128_div64(staking_requirement, portions, cryptonote::old::STAKING_PORTIONS);
+    return (oxen::uint128{staking_requirement} * portions / cryptonote::old::STAKING_PORTIONS)
+            .to_u64();
 }
 
 bool check_service_node_portions(

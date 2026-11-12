@@ -59,10 +59,10 @@
 #include "common/systemd.h"
 #include "common/threadpool.h"
 #include "common/tracy_shim.h"
+#include "common/uint128.h"
 #include "common/util.h"
 #include "crypto/crypto.h"
 #include "crypto/eth.h"
-#include "crypto/int-util.h"
 #include "cryptonote_basic/cryptonote_basic.h"
 #include "cryptonote_basic/cryptonote_format_utils.h"
 #include "cryptonote_basic/hardfork.h"
@@ -1674,10 +1674,10 @@ bool service_node_list::state_t::is_premature_unlock(
 
     uint64_t small_contributor_unlock_blocks =
             get_config(nettype).BLOCKS_IN(SMALL_CONTRIBUTOR_UNLOCK_TIMER);
-    uint64_t small_contributor_amount_threshold = mul128_div64(
-            get_staking_requirement(nettype),
-            service_nodes::SMALL_CONTRIBUTOR_THRESHOLD::num,
-            service_nodes::SMALL_CONTRIBUTOR_THRESHOLD::den);
+    uint64_t small_contributor_amount_threshold = (oxen::uint128{get_staking_requirement(nettype)} *
+                                                   service_nodes::SMALL_CONTRIBUTOR_THRESHOLD::num /
+                                                   service_nodes::SMALL_CONTRIBUTOR_THRESHOLD::den)
+                                                          .to_u64();
     for (const auto& contributor : node_info.contributors) {
         auto cit = std::find_if(
                 contributor.locked_contributions.begin(),
@@ -1817,8 +1817,9 @@ bool is_registration_tx(
     if (reg.uses_portions)
         info.portions_for_operator = reg.fee;
     else
-        info.portions_for_operator = mul128_div64(
-                reg.fee, cryptonote::old::STAKING_PORTIONS, cryptonote::STAKING_FEE_BASIS);
+        info.portions_for_operator = (oxen::uint128{reg.fee} * cryptonote::old::STAKING_PORTIONS /
+                                      cryptonote::STAKING_FEE_BASIS)
+                                             .to_u64();
 
     info.registration_height = block_height;
     info.registration_hf_version = hf_version;
@@ -1841,8 +1842,9 @@ bool is_registration_tx(
 
         auto& contributor = info.contributors.emplace_back();
         if (reg.uses_portions)
-            contributor.reserved = mul128_div64(
-                    amount, info.staking_requirement, cryptonote::old::STAKING_PORTIONS);
+            contributor.reserved = (oxen::uint128{amount} * info.staking_requirement /
+                                    cryptonote::old::STAKING_PORTIONS)
+                                           .to_u64();
         else
             contributor.reserved = amount;
 
@@ -1890,7 +1892,8 @@ validate_ethereum_registration(
                          ? std::min<uint64_t>(reg.fee, cryptonote::STAKING_FEE_BASIS)
                          : reg.fee;
     info.portions_for_operator =
-            mul128_div64(fee, cryptonote::old::STAKING_PORTIONS, cryptonote::STAKING_FEE_BASIS);
+            (oxen::uint128{fee} * cryptonote::old::STAKING_PORTIONS / cryptonote::STAKING_FEE_BASIS)
+                    .to_u64();
     info.registration_height = block_height;
     info.registration_hf_version = hf_version;
     info.active_since_height = block_height;
@@ -7610,7 +7613,8 @@ payout service_node_payout_portions(const crypto::public_key& key, const service
             cryptonote::old::STAKING_PORTIONS - info.portions_for_operator;
     for (const auto& contributor : info.contributors) {
         uint64_t portion =
-                mul128_div64(contributor.amount, portions_after_fee, info.staking_requirement);
+                (oxen::uint128{contributor.amount} * portions_after_fee / info.staking_requirement)
+                        .to_u64();
 
         if (contributor.address == info.operator_address)
             portion += info.portions_for_operator;

@@ -58,10 +58,10 @@
 #include "common/systemd.h"
 #include "common/threadpool.h"
 #include "common/tracy_shim.h"
+#include "common/uint128.h"
 #include "common/util.h"
 #include "common/varint.h"
 #include "crypto/crypto.h"
-#include "crypto/int-util.h"
 #include "cryptonote_basic/cryptonote_basic_impl.h"
 #include "cryptonote_basic/hardfork.h"
 #include "cryptonote_config.h"
@@ -4914,7 +4914,6 @@ uint64_t Blockchain::get_fee_quantization_mask() {
 //------------------------------------------------------------------
 byte_and_output_fees Blockchain::get_dynamic_base_fee(uint64_t block_reward, hf version) {
     byte_and_output_fees fees{0, 0};
-    uint64_t hi, &lo = fees.first;
 
     if (version >= feature::PER_BYTE_FEE) {
         // fee = block_reward * DYNAMIC_FEE_REFERENCE_TRANSACTION_WEIGHT /
@@ -4933,11 +4932,9 @@ byte_and_output_fees Blockchain::get_dynamic_base_fee(uint64_t block_reward, hf 
         const uint64_t reference_fee = version != feature::INCREASE_FEE
                                              ? DYNAMIC_FEE_REFERENCE_TRANSACTION_WEIGHT
                                              : old::DYNAMIC_FEE_REFERENCE_TRANSACTION_WEIGHT_V12;
-        lo = mul128(block_reward, reference_fee, &hi);
-        div128_32(hi, lo, BLOCK_GRANTED_FULL_REWARD_ZONE, &hi, &lo);
-        div128_32(hi, lo, BLOCK_GRANTED_FULL_REWARD_ZONE, &hi, &lo);
-        assert(hi == 0);
-        lo /= 5;
+        const auto scaled = oxen::uint128{block_reward} * reference_fee /
+                            BLOCK_GRANTED_FULL_REWARD_ZONE / BLOCK_GRANTED_FULL_REWARD_ZONE;
+        fees.first = scaled.to_u64() / 5;
 
         if (version >= hf::hf18)
             fees.second = FEE_PER_OUTPUT_V18;
@@ -4947,25 +4944,14 @@ byte_and_output_fees Blockchain::get_dynamic_base_fee(uint64_t block_reward, hf 
         return fees;
     }
 
-    lo = mul128(old::DYNAMIC_FEE_PER_KB_BASE_FEE_V5, block_reward, &hi);
-    static_assert(
-            old::DYNAMIC_FEE_PER_KB_BASE_BLOCK_REWARD % 1000000 == 0,
-            "DYNAMIC_FEE_PER_KB_BASE_BLOCK_REWARD must be divisible by 1000000");
-    static_assert(
-            old::DYNAMIC_FEE_PER_KB_BASE_BLOCK_REWARD / 1000000 <=
-                    std::numeric_limits<uint32_t>::max(),
-            "DYNAMIC_FEE_PER_KB_BASE_BLOCK_REWARD is too large");
-
-    // divide in two steps, since the divisor must be 32 bits, but
-    // DYNAMIC_FEE_PER_KB_BASE_BLOCK_REWARD isn't
-    div128_32(hi, lo, old::DYNAMIC_FEE_PER_KB_BASE_BLOCK_REWARD / 1000000, &hi, &lo);
-    div128_32(hi, lo, 1000000, &hi, &lo);
-    assert(hi == 0);
+    const uint64_t fee = (oxen::uint128{old::DYNAMIC_FEE_PER_KB_BASE_FEE_V5} * block_reward /
+                          old::DYNAMIC_FEE_PER_KB_BASE_BLOCK_REWARD)
+                                 .to_u64();
 
     // quantize fee up to 8 decimals
     uint64_t mask = get_fee_quantization_mask();
-    uint64_t qlo = (lo + mask - 1) / mask * mask;
-    log::debug(logcat, "lo {}, qlo {}, mask {}", print_money(lo), print_money(qlo), mask);
+    uint64_t qlo = (fee + mask - 1) / mask * mask;
+    log::debug(logcat, "lo {}, qlo {}, mask {}", print_money(fee), print_money(qlo), mask);
 
     fees.first = qlo;
     return fees;

@@ -60,9 +60,9 @@
 #include "common/rules.h"
 #include "common/string_util.h"
 #include "common/threadpool.h"
+#include "common/uint128.h"
 #include "common/util.h"
 #include "crypto/crypto.h"
-#include "crypto/int-util.h"
 #include "cryptonote_basic/cryptonote_basic_impl.h"
 #include "cryptonote_basic/cryptonote_format_utils.h"
 #include "cryptonote_basic/hardfork.h"
@@ -9455,10 +9455,12 @@ wallet2::request_stake_unlock_result wallet2::can_request_stake_unlock(
                 return result;
             }
 
-            uint64_t small_contributor_amount_threshold = mul128_div64(
-                    service_nodes::get_default_staking_requirement(nettype(), curr_height),
-                    service_nodes::SMALL_CONTRIBUTOR_THRESHOLD::num,
-                    service_nodes::SMALL_CONTRIBUTOR_THRESHOLD::den);
+            uint64_t small_contributor_amount_threshold =
+                    (oxen::uint128{service_nodes::get_default_staking_requirement(
+                             nettype(), curr_height)} *
+                     service_nodes::SMALL_CONTRIBUTOR_THRESHOLD::num /
+                     service_nodes::SMALL_CONTRIBUTOR_THRESHOLD::den)
+                            .to_u64();
             uint64_t small_contributor_unlock_blocks =
                     netconf.BLOCKS_IN(service_nodes::SMALL_CONTRIBUTOR_UNLOCK_TIMER);
             if (contribution["amount"] < small_contributor_amount_threshold &&

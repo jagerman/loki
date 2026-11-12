@@ -39,7 +39,7 @@
 #include <fstream>
 
 #include "common/guts.h"
-#include "crypto/int-util.h"
+#include "common/uint128.h"
 #include "common/string_util.h"
 #include "common/varint.h"
 #include "common/median.h"
@@ -484,11 +484,11 @@ oxen_chain_generator::create_registration_tx(const cryptonote::account_base& src
     reg.uses_portions = true;
     reg.hf = time(nullptr) + tools::to_seconds(cryptonote::old::STAKING_AUTHORIZATION_EXPIRATION_WINDOW);
     assert(reg.fee <= cryptonote::STAKING_FEE_BASIS);
-    reg.fee = mul128_div64(reg.fee, cryptonote::old::STAKING_PORTIONS, cryptonote::STAKING_FEE_BASIS);
+    reg.fee = (oxen::uint128{reg.fee} * cryptonote::old::STAKING_PORTIONS / cryptonote::STAKING_FEE_BASIS).to_u64();
     uint64_t total = 0;
     for (auto& [contrib, amount] : reg.reserved) {
       assert(amount <= staking_requirement);
-      amount = mul128_div64(amount, cryptonote::old::STAKING_PORTIONS, staking_requirement);
+      amount = (oxen::uint128{amount} * cryptonote::old::STAKING_PORTIONS / staking_requirement).to_u64();
       total += amount;
     }
 

@@ -37,9 +37,9 @@
 
 #include "blockchain.h"
 #include "common/apply_permutation.h"
+#include "common/uint128.h"
 #include "crypto/crypto.h"
 #include "crypto/hash.h"
-#include "crypto/int-util.h"
 #include "cryptonote_basic/cryptonote_format_utils.h"
 #include "cryptonote_basic/miner.h"
 #include "cryptonote_basic/tx_extra.h"
@@ -241,7 +241,7 @@ uint64_t service_node_reward_formula(uint64_t base_reward, hf hard_fork_version)
 }
 
 uint64_t get_portion_of_reward(uint64_t portions, uint64_t total_service_node_reward) {
-    return mul128_div64(total_service_node_reward, portions, old::STAKING_PORTIONS);
+    return (oxen::uint128{total_service_node_reward} * portions / old::STAKING_PORTIONS).to_u64();
 }
 
 std::vector<uint64_t> distribute_reward_by_portions(
