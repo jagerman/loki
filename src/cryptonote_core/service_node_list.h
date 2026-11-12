@@ -1393,6 +1393,9 @@ class service_node_list {
 
       private:
         mutable std::optional<service_nodes::payout> next_block_leader_cache;
+
+        // The per-block context and stages of update_from_block.
+        struct block_updater;
     };
 
     // Can be set to true (via --dev-allow-local-ips) for debugging a new testnet on a local private

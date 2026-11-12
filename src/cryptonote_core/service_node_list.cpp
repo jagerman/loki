@@ -4018,28 +4018,21 @@ static void apply_fixups(
     }
 }
 
-block_add_result service_node_list::state_t::update_from_block(
-        cryptonote::BlockchainDB const& db,
-        cryptonote::RewardsDB* rewards_db_ptr,
-        cryptonote::network_type nettype,
-        state_set const& state_history,
-        std::unordered_map<crypto::hash, state_t> const* alt_states,
-        const cryptonote::block& block,
-        const std::vector<cryptonote::transaction>& txs,
-        const service_node_keys* my_keys,
-        const pulse_entropy_feeder* pulse_entropy_feed) {
-    ZoneScoped;
-    log::trace(
-            logcat,
-            "Updating state_t{} from block for height {}",
-            sn_list ? "" : " (without sn_list yet)",
-            height + 1);
-    bool need_swarm_update = false;
-    assert(block.get_height() == height + 1);
-    quorums = {};
-    auto hf_version = block.major_version;
+struct service_node_list::state_t::block_updater {
+    state_t& state;
+    const cryptonote::BlockchainDB& db;
+    cryptonote::RewardsDB* rewards_db_ptr;
+    cryptonote::network_type nettype;
+    const state_set& state_history;
+    const std::unordered_map<crypto::hash, state_t>* alt_states;
+    const cryptonote::block& block;
+    const std::vector<cryptonote::transaction>& txs;
+    const service_node_keys* my_keys;
+    const pulse_entropy_feeder* pulse_entropy_feed;
+    cryptonote::hf hf_version;
 
-    apply_fixups(nettype, rewards_db_ptr, *this, block);
+    bool need_swarm_update = false;
+    block_add_result result{};
 
     // NOTE: In the update step there are multiple pieces of information we want
     // to extract from the SN list. Instead of the various steps independently
@@ -4050,169 +4043,201 @@ block_add_result service_node_list::state_t::update_from_block(
         crypto::public_key block_leader;
         size_t payable_node_count;
         size_t active_snode_size;
-    } pre_block_precomputed = {};
+    } pre_block_precomputed{};
 
-    {
-        ZoneScopedN("Pre-block precompute SNL data");
-        pre_block_precomputed.pulse_candidates.reserve(service_nodes_infos.size());
+    crypto::public_key winner_pubkey{};
 
-        // NOTE: Block leader setup
-        service_node_pubkey_info block_leader_info = {};
-        auto oldest_waiting = std::make_tuple(
-                std::numeric_limits<uint64_t>::max(),
-                std::numeric_limits<uint32_t>::max(),
-                crypto::null<crypto::public_key>);
+    std::vector<service_node_pubkey_info> post_block_active_snode_list;
+    std::vector<crypto::public_key> post_block_decomm_snode_list;
 
-        if (hf_version == hf::hf9_service_nodes)
-            pre_block_precomputed.expired_nodes =
-                    get_expired_nodes_for_hf9(db, nettype, block.major_version, block.get_height());
+    void prepare();
+    void precompute_pre_block_data();
+    void select_winner_and_pulse_quorum();
+    void advance_height();
+    void apply_hardfork_transitions();
+    void expire_key_images_and_nodes();
+    void advance_reward_candidate();
+    void tally_l2_votes();
+    void process_transactions();
+    void build_post_block_lists();
+    void update_swarms();
+    void build_quorums();
+};
 
-        // NOTE: Walk the list
-        for (auto it : service_nodes_infos) {
-            const crypto::public_key& key = it.first;
-            const service_node_info* info = it.second.get();
+void service_node_list::state_t::block_updater::prepare() {
+    log::trace(
+            logcat,
+            "Updating state_t{} from block for height {}",
+            state.sn_list ? "" : " (without sn_list yet)",
+            state.height + 1);
+    assert(block.get_height() == state.height + 1);
+    state.quorums = {};
 
-            if (hf_version >= hf::hf10_bulletproofs) {
-                if (is_expired_node_hf10_onwards(
-                            nettype, hf_version, block.get_height(), service_node_pubkey_info(it)))
-                    pre_block_precomputed.expired_nodes.push_back(key);
-            }
+    apply_fixups(nettype, rewards_db_ptr, state, block);
+}
 
-            if (!info->is_active())
-                continue;
+void service_node_list::state_t::block_updater::precompute_pre_block_data() {
+    ZoneScopedN("Pre-block precompute SNL data");
+    pre_block_precomputed.pulse_candidates.reserve(state.service_nodes_infos.size());
 
-            pre_block_precomputed.active_snode_size++;
-            if (hf_version >= hf::hf19_reward_batching) {
-                if (info->is_payable(block.get_height(), nettype))
-                    pre_block_precomputed.payable_node_count++;
-            }
+    // NOTE: Block leader setup
+    service_node_pubkey_info block_leader_info = {};
+    auto oldest_waiting = std::make_tuple(
+            std::numeric_limits<uint64_t>::max(),
+            std::numeric_limits<uint32_t>::max(),
+            crypto::null<crypto::public_key>);
 
-            // NOTE: Find the block leader
-            auto waiting_since = std::make_tuple(
-                    info->last_reward_block_height, info->last_reward_transaction_index, key);
-            if (waiting_since < oldest_waiting) {
-                oldest_waiting = waiting_since;
-                block_leader_info = service_node_pubkey_info(it);
-            }
+    if (hf_version == hf::hf9_service_nodes)
+        pre_block_precomputed.expired_nodes =
+                get_expired_nodes_for_hf9(db, nettype, block.major_version, block.get_height());
 
-            // NOTE: Build the candidate list
-            if (hf_version >= hf::hf16_pulse)
-                pre_block_precomputed.pulse_candidates.push_back(it);
+    // NOTE: Walk the list
+    for (auto it : state.service_nodes_infos) {
+        const crypto::public_key& key = it.first;
+        const service_node_info* info = it.second.get();
+
+        if (hf_version >= hf::hf10_bulletproofs) {
+            if (is_expired_node_hf10_onwards(
+                        nettype, hf_version, block.get_height(), service_node_pubkey_info(it)))
+                pre_block_precomputed.expired_nodes.push_back(key);
         }
 
-        // NOTE: Assign the block leader
-        if (block_leader_info.info) {
-            next_block_leader_cache =
-                    service_node_payout_portions(block_leader_info.pubkey, *block_leader_info.info);
-            pre_block_precomputed.block_leader = block_leader_info.pubkey;
-        } else {
-            next_block_leader_cache = service_nodes::null_payout;
+        if (!info->is_active())
+            continue;
+
+        pre_block_precomputed.active_snode_size++;
+        if (hf_version >= hf::hf19_reward_batching) {
+            if (info->is_payable(block.get_height(), nettype))
+                pre_block_precomputed.payable_node_count++;
         }
 
-        // NOTE: Generate pulse candidates
-        if (hf_version >= hf::hf16_pulse) {
-            ZoneScopedN("Finalize pulse candidates");
-            std::sort(
-                    pre_block_precomputed.pulse_candidates.begin(),
-                    pre_block_precomputed.pulse_candidates.end(),
-                    pulse_candidates_sorter);
+        // NOTE: Find the block leader
+        auto waiting_since = std::make_tuple(
+                info->last_reward_block_height, info->last_reward_transaction_index, key);
+        if (waiting_since < oldest_waiting) {
+            oldest_waiting = waiting_since;
+            block_leader_info = service_node_pubkey_info(it);
+        }
 
-            // NOTE: Remove the block leader if we're in round 0. In all other
-            // rounds everyone's a candidate for participating in Pulse
-            if (block.pulse.round == 0) {
-                for (auto it = pre_block_precomputed.pulse_candidates.begin();
-                     it != pre_block_precomputed.pulse_candidates.end();
-                     it++) {
-                    if (it->first == block_leader_info.pubkey) {
-                        pre_block_precomputed.pulse_candidates.erase(it);
-                        break;
-                    }
+        // NOTE: Build the candidate list
+        if (hf_version >= hf::hf16_pulse)
+            pre_block_precomputed.pulse_candidates.push_back(it);
+    }
+
+    // NOTE: Assign the block leader
+    if (block_leader_info.info) {
+        state.next_block_leader_cache =
+                service_node_payout_portions(block_leader_info.pubkey, *block_leader_info.info);
+        pre_block_precomputed.block_leader = block_leader_info.pubkey;
+    } else {
+        state.next_block_leader_cache = service_nodes::null_payout;
+    }
+
+    // NOTE: Generate pulse candidates
+    if (hf_version >= hf::hf16_pulse) {
+        ZoneScopedN("Finalize pulse candidates");
+        std::sort(
+                pre_block_precomputed.pulse_candidates.begin(),
+                pre_block_precomputed.pulse_candidates.end(),
+                pulse_candidates_sorter);
+
+        // NOTE: Remove the block leader if we're in round 0. In all other
+        // rounds everyone's a candidate for participating in Pulse
+        if (block.pulse.round == 0) {
+            for (auto it = pre_block_precomputed.pulse_candidates.begin();
+                 it != pre_block_precomputed.pulse_candidates.end();
+                 it++) {
+                if (it->first == block_leader_info.pubkey) {
+                    pre_block_precomputed.pulse_candidates.erase(it);
+                    break;
                 }
             }
-        }
-
-        if (mocknet_has_forked(height + 1)) {
-            crypto::public_key pkey = mocknet_get_deterministic_block_leader();
-            next_block_leader_cache =
-                    service_node_payout_portions(pkey, *service_nodes_infos.at(pkey));
-            pre_block_precomputed.block_leader = pkey;
         }
     }
 
-    //
-    // Generate Pulse Quorum and winner before we make any changes to the state because changing the
-    // height, processing state changes, and so on can affect the block leader and pulse quorums.
-    //
-    TracyCZoneN(get_winner_and_gen_pulse_quorum, "Get winner and generate pulse quorum", true);
-    crypto::public_key winner_pubkey = get_next_block_leader().key;
-    if (hf_version >= hf::hf16_pulse) {
-        auto pulse_q_size = PULSE_QUORUM_SIZE(hf_version, pre_block_precomputed.active_snode_size);
-        std::vector<crypto::hash> pulse_entropy_storage;
-        std::span<const crypto::hash> pulse_entropy;
-        if (pulse_entropy_feed && block.pulse.round == 0) {
-            pulse_entropy = pulse_entropy_feed->get_round0_entropy(pulse_q_size);
-            // NOTE: In debug mode, test that the entropy window is correct
+    if (mocknet_has_forked(state.height + 1)) {
+        crypto::public_key pkey = mocknet_get_deterministic_block_leader();
+        state.next_block_leader_cache =
+                service_node_payout_portions(pkey, *state.service_nodes_infos.at(pkey));
+        pre_block_precomputed.block_leader = pkey;
+    }
+}
+
+void service_node_list::state_t::block_updater::select_winner_and_pulse_quorum() {
+    ZoneScopedN("Get winner and generate pulse quorum");
+    winner_pubkey = state.get_next_block_leader().key;
+    if (hf_version < hf::hf16_pulse)
+        return;
+
+    auto pulse_q_size = PULSE_QUORUM_SIZE(hf_version, pre_block_precomputed.active_snode_size);
+    std::vector<crypto::hash> pulse_entropy_storage;
+    std::span<const crypto::hash> pulse_entropy;
+    if (pulse_entropy_feed && block.pulse.round == 0) {
+        pulse_entropy = pulse_entropy_feed->get_round0_entropy(pulse_q_size);
+        // NOTE: In debug mode, test that the entropy window is correct
 #if !defined(NDEBUG)
-            for (static bool once = true; once; once = false) {
-                pulse_entropy_storage = get_pulse_entropy_for_next_block(
-                        db,
-                        hf_version,
-                        block_hash,
-                        block.pulse.round,
-                        pre_block_precomputed.active_snode_size);
-                for (size_t index = 0; index < pulse_entropy.size(); index++) {
-                    assert(pulse_entropy[index] == pulse_entropy_storage[index]);
-                }
-            }
-#endif
-        } else {
+        for (static bool once = true; once; once = false) {
             pulse_entropy_storage = get_pulse_entropy_for_next_block(
                     db,
                     hf_version,
-                    block_hash,
+                    state.block_hash,
                     block.pulse.round,
                     pre_block_precomputed.active_snode_size);
-            pulse_entropy = pulse_entropy_storage;
-        }
-
-        quorum pulse_quorum = generate_pulse_quorum_with_candidates(
-                nettype,
-                winner_pubkey,
-                hf_version,
-                pre_block_precomputed.active_snode_size,
-                pre_block_precomputed.pulse_candidates,
-                pulse_entropy,
-                block.pulse.round,
-                block.get_height());
-
-        if (verify_pulse_quorum_sizes(
-                    pulse_quorum, hf_version, pre_block_precomputed.active_snode_size)) {
-            // NOTE: Send candidate to the back of the list
-            for (size_t quorum_index = 0; quorum_index < pulse_quorum.validators.size();
-                 quorum_index++) {
-                crypto::public_key const& key = pulse_quorum.validators[quorum_index];
-                service_node_info& new_info = duplicate_info(service_nodes_infos[key]);
-                new_info.pulse_sorter.last_height_validating_in_quorum = height + 1;
-                new_info.pulse_sorter.quorum_index = quorum_index;
+            for (size_t index = 0; index < pulse_entropy.size(); index++) {
+                assert(pulse_entropy[index] == pulse_entropy_storage[index]);
             }
-
-            TracyCZoneN(alloc_quorum, "Shared pointer alloc quorum", true);
-            quorums.pulse = std::make_shared<service_nodes::quorum>(std::move(pulse_quorum));
-            TracyCZoneEnd(alloc_quorum);
         }
+#endif
+    } else {
+        pulse_entropy_storage = get_pulse_entropy_for_next_block(
+                db,
+                hf_version,
+                state.block_hash,
+                block.pulse.round,
+                pre_block_precomputed.active_snode_size);
+        pulse_entropy = pulse_entropy_storage;
     }
-    TracyCZoneEnd(get_winner_and_gen_pulse_quorum);
 
-    ++height;
-    block_hash = cryptonote::get_block_hash(block);
+    quorum pulse_quorum = generate_pulse_quorum_with_candidates(
+            nettype,
+            winner_pubkey,
+            hf_version,
+            pre_block_precomputed.active_snode_size,
+            pre_block_precomputed.pulse_candidates,
+            pulse_entropy,
+            block.pulse.round,
+            block.get_height());
 
+    if (verify_pulse_quorum_sizes(
+                pulse_quorum, hf_version, pre_block_precomputed.active_snode_size)) {
+        // NOTE: Send candidate to the back of the list
+        for (size_t quorum_index = 0; quorum_index < pulse_quorum.validators.size();
+             quorum_index++) {
+            crypto::public_key const& key = pulse_quorum.validators[quorum_index];
+            service_node_info& new_info = duplicate_info(state.service_nodes_infos[key]);
+            new_info.pulse_sorter.last_height_validating_in_quorum = state.height + 1;
+            new_info.pulse_sorter.quorum_index = quorum_index;
+        }
+
+        TracyCZoneN(alloc_quorum, "Shared pointer alloc quorum", true);
+        state.quorums.pulse = std::make_shared<service_nodes::quorum>(std::move(pulse_quorum));
+        TracyCZoneEnd(alloc_quorum);
+    }
+}
+
+void service_node_list::state_t::block_updater::advance_height() {
+    ++state.height;
+    state.block_hash = cryptonote::get_block_hash(block);
+}
+
+void service_node_list::state_t::block_updater::apply_hardfork_transitions() {
     // Remove incomplete oxen registrations at hf20, as oxen contributions are no
     // longer allowed at this point.  Contributions to these nodes will be unlocked.
     TracyCZoneN(remove_incomplete_oxen_regs_at_hf20, "Remove incomplete Oxen regs at HF20", true);
     auto hf20_height = hard_fork_begins(nettype, hf::hf20_eth_transition);
-    if (hf20_height && height == *hf20_height) {
-        auto info_iter = service_nodes_infos.begin();
-        while (info_iter != service_nodes_infos.end()) {
+    if (hf20_height && state.height == *hf20_height) {
+        auto info_iter = state.service_nodes_infos.begin();
+        while (info_iter != state.service_nodes_infos.end()) {
             if (!info_iter->second->is_fully_funded()) {
                 log::info(
                         globallogcat,
@@ -4222,7 +4247,7 @@ block_add_result service_node_list::state_t::update_from_block(
                         info_iter->second->total_contributed,
                         info_iter->second->staking_requirement);
                 // NOTE: will not be added to recently_removed_nodes, but this argument is required
-                info_iter = erase_info(info_iter, recently_removed_node::type_t::deregister);
+                info_iter = state.erase_info(info_iter, recently_removed_node::type_t::deregister);
                 continue;
             }
             info_iter++;
@@ -4232,12 +4257,11 @@ block_add_result service_node_list::state_t::update_from_block(
 
     // On first block of hf21, do hf21 transition.
     // TODO: chaingen doesn't have a RewardsDB so it can't test this correctly.
-    block_add_result result = {};
     auto hf21_height = hard_fork_begins(nettype, hf::hf21_eth);
-    if (hf21_height && height == *hf21_height && rewards_db_ptr) {
+    if (hf21_height && state.height == *hf21_height && rewards_db_ptr) {
         auto print_sns = [&]() {
             log::debug(logcat, "Printing service node list:\n\n");
-            for (const auto& info : service_nodes_infos) {
+            for (const auto& info : state.service_nodes_infos) {
                 std::string op_addr;
                 std::string op_addr_eth;
                 std::vector<std::string> contributors;
@@ -4272,39 +4296,36 @@ block_add_result service_node_list::state_t::update_from_block(
         log::debug(
                 logcat,
                 "Beginning hf21 transition, height = {}, nettype = {}",
-                height,
+                state.height,
                 (uint8_t)nettype);
         print_sns();
         oxen::sesh::transition_context context =
-                oxen::sesh::get_transition_context(nettype, height);
+                oxen::sesh::get_transition_context(nettype, state.height);
         oxen::sesh::transition(
-                context, *this, *rewards_db_ptr, nettype, result, block.tx_hashes.size());
+                context, state, *rewards_db_ptr, nettype, result, block.tx_hashes.size());
         print_sns();
     }
+}
 
-    //
-    // Remove expired blacklisted key images
+void service_node_list::state_t::block_updater::expire_key_images_and_nodes() {
     // Starting at hf21, blacklist represents permanent stakes converted to SESH
     // and do not get removed.
-    //
     TracyCZoneN(expire_blacklisted_key_images, "Expire blacklisted key images", true);
     if (hf_version >= hf::hf11_infinite_staking && hf_version < hf::hf21_eth) {
-        for (auto entry = key_image_blacklist.begin(); entry != key_image_blacklist.end();) {
-            if (height >= entry->unlock_height)
-                entry = key_image_blacklist.erase(entry);
+        for (auto entry = state.key_image_blacklist.begin();
+             entry != state.key_image_blacklist.end();) {
+            if (state.height >= entry->unlock_height)
+                entry = state.key_image_blacklist.erase(entry);
             else
                 entry++;
         }
     }
     TracyCZoneEnd(expire_blacklisted_key_images);
 
-    //
-    // Expire Nodes
-    //
     TracyCZoneN(expire_nodes, "Expire nodes", true);
     for (const crypto::public_key& pubkey : pre_block_precomputed.expired_nodes) {
-        auto i = service_nodes_infos.find(pubkey);
-        if (i == service_nodes_infos.end())
+        auto i = state.service_nodes_infos.find(pubkey);
+        if (i == state.service_nodes_infos.end())
             continue;
         if (my_keys && my_keys->pub == pubkey)
             log::info(
@@ -4312,172 +4333,172 @@ block_add_result service_node_list::state_t::update_from_block(
                     fg(fmt::terminal_color::green),
                     "Service node expired (yours): {} at block height: {}",
                     pubkey,
-                    height);
+                    state.height);
         else
-            log::info(logcat, "Service node expired: {} at block height: {}", pubkey, height);
+            log::info(logcat, "Service node expired: {} at block height: {}", pubkey, state.height);
 
         need_swarm_update += i->second->is_active();
-        erase_info(i, recently_removed_node::type_t::voluntary_exit);
+        state.erase_info(i, recently_removed_node::type_t::voluntary_exit);
     }
     TracyCZoneEnd(expire_nodes);
+}
 
-    //
-    // Advance the list to the next candidate for a reward
-    //
-    TracyCZoneN(
-            advance_list_to_next_reward_candidate, "Advance list to next reward candidate", true);
-    if (auto it = service_nodes_infos.find(winner_pubkey); it != service_nodes_infos.end()) {
+void service_node_list::state_t::block_updater::advance_reward_candidate() {
+    ZoneScopedN("Advance list to next reward candidate");
+    if (auto it = state.service_nodes_infos.find(winner_pubkey);
+        it != state.service_nodes_infos.end()) {
         // set the winner as though it was re-registering at transaction index=UINT32_MAX for
         // this block
         auto& info = duplicate_info(it->second);
-        info.last_reward_block_height = height;
+        info.last_reward_block_height = state.height;
         info.last_reward_transaction_index = UINT32_MAX;
     }
-    TracyCZoneEnd(advance_list_to_next_reward_candidate);
+}
 
-    // Process any votes to pending eth state changes (this has to be done before we process
-    // transactions, because that might add new unconfirmed txes and make the vote index no longer
-    // match up).
-    if (hf_version >= feature::ETH_BLS) {
-        ZoneScopedN("Process pending ETH state changes");
-        // Basic block validation (long before this) is responsible for ensuring this:
-        assert(block.tx_eth_count <= block.tx_hashes.size());
+void service_node_list::state_t::block_updater::tally_l2_votes() {
+    if (hf_version < feature::ETH_BLS)
+        return;
 
-        if (block.l2_votes.size() != unconfirmed_l2_txes.size())
-            throw std::runtime_error{"Block L2 votes {} != pending L2 state change count {}"_format(
-                    block.l2_votes.size(), unconfirmed_l2_txes.size())};
+    ZoneScopedN("Process pending ETH state changes");
+    // Basic block validation (long before this) is responsible for ensuring this:
+    assert(block.tx_eth_count <= block.tx_hashes.size());
 
-        const uint32_t vote_weight =
-                unconfirmed_l2_tx::FULL_SCORE / (block.has_pulse() ? 1 + block.pulse.round : 1);
-        auto unconf_it = unconfirmed_l2_txes.begin();
-        for (uint32_t i = 0; i < block.l2_votes.size(); i++) {
-            bool vote = block.l2_votes[i];
-            auto& txhash = unconf_it->first;
-            auto& unconf = unconf_it->second;
-            (vote ? unconf.confirmations : unconf.denials) += vote_weight;
-            std::optional<bool> done = unconf.confirmed(height);
-            if (!done) {
-                ++unconf_it;
-                continue;
-            }
+    if (block.l2_votes.size() != state.unconfirmed_l2_txes.size())
+        throw std::runtime_error{"Block L2 votes {} != pending L2 state change count {}"_format(
+                block.l2_votes.size(), state.unconfirmed_l2_txes.size())};
 
-            log::debug(
-                    logcat,
-                    "State change tx {} finalized; received {}/{} confirm/deny votes in {} "
-                    "blocks",
-                    txhash,
-                    unconf.confirmations,
-                    unconf.denials,
-                    height - unconf.height_added);
-
-            const cryptonote::transaction& tx = sn_list->blockchain.db().get_tx(txhash);
-            std::string fail;
-            auto event = eth::extract_event(tx, &fail);
-            if (std::holds_alternative<std::monostate>(event))
-                throw std::runtime_error{
-                        "Internal error: did not find state change tx data in blockchain database: {}"_format(
-                                fail)};
-
-            // NOTE: Grab TX index of the L2 transaction it was originally mined in
-            uint16_t tx_index = 0;
-            cryptonote::block block = db.get_block_from_height(unconf.height_added, nullptr);
-            bool found = false;
-            for (size_t index = 0; index < block.tx_hashes.size(); index++) {
-                if (block.tx_hashes[index] == txhash) {
-                    tx_index = index;
-                    found = true;
-                    break;
-                }
-            }
-
-            if (!found) {
-                throw std::runtime_error(
-                        "TX {} was confirmed from block {} but the TX hash does not exist "
-                        "in the DB, block {} cannot be added due to missing data"_format(
-                                txhash, unconf.height_added, height));
-            }
-
-            // NOTE: Handle event
-            confirm_result conf_result = {};
-            if (*done) {
-                conf_result = std::visit(
-                        [&](const auto& e) -> confirm_result {
-                            confirm_metadata confirm = {
-                                    .nettype = nettype,
-                                    .hf_version = hf_version,
-                                    .height = unconf.height_added,
-                                    .confirmed_height = height,
-                                    .vote_index = i,
-                                    .tx_index = tx_index,
-                                    .my_keys = my_keys,
-                            };
-                            return process_confirmed_event(e, confirm);
-                        },
-                        event);
-            }
-
-            // NOTE: Log confirmation result
-            log::Level log_level = *done ? log::Level::info : log::Level::warn;
-            EmitTextDescription emit_desc = oxen::log::get_level(logcat) <= log_level
-                                                  ? EmitTextDescription::Yes
-                                                  : EmitTextDescription::No;
-            if (emit_desc == EmitTextDescription::Yes) {
-                std::string desc = std::get<1>(eth_tx_info(hf_version, *sn_list, tx, emit_desc));
-                log::log(
-                        logcat,
-                        log_level,
-                        "Blk {}/{} state change tx {} {}: {}",
-                        block.get_height(),
-                        tx_index,
-                        txhash,
-                        *done ? "confirmed by votes"
-                              : "denied by {}"_format(unconf.is_denied() ? "votes" : "expiry"),
-                        desc);
-            }
-
-            // NOTE: Collect stakes metadata
-            // TODO: We only care about successfully confirmed events. This means that we will not
-            // correctly count ETH-related transactions that were mined in to the chain but failed
-            // validation/confirmations.
-            //
-            // This currently leaves a hole in terms of "losing" visiblity of locked/unlocked SESH
-            // through the collected stake metadata here.
-            if (conf_result.success) {
-                if (auto* ptr = std::get_if<eth::event::NewServiceNodeV2>(&event)) {
-                    for (size_t it_index = 0; it_index < ptr->contributors.size(); it_index++) {
-                        const eth::event::ContributorV2& it = ptr->contributors[it_index];
-                        eth_stake stake = {
-                                .sn = crypto::ed25519_public_key{ptr->sn_pubkey},
-                                .addr = it.address,
-                                .amount = cryptonote::reward_money::from_coin(it.amount),
-                                .liquidation = cryptonote::reward_money{},
-                                .block_height = static_cast<uint32_t>(block.get_height()),
-                                .tx_index = static_cast<uint32_t>(tx_index),
-                                .contributor_index = static_cast<uint32_t>(it_index),
-                        };
-
-                        result.locked_stakes.push_back(stake);
-                    }
-                }
-
-                if (std::holds_alternative<eth::event::ServiceNodePurge>(event)) {
-                    result.purged_stakes.insert(
-                            result.purged_stakes.end(),
-                            conf_result.exit_stakes.begin(),
-                            conf_result.exit_stakes.end());
-                }
-
-                if (std::holds_alternative<eth::event::ServiceNodeExit>(event))
-                    for (const auto& stake : conf_result.exit_stakes)
-                        result.exited_stakes.push_back({stake, conf_result.payout_height});
-            }
-
-            // NOTE: Post-amble, advance iterator
-            need_swarm_update += conf_result.need_swarm_update;
-            unconf_it = unconfirmed_l2_txes.erase(unconf_it);
+    const uint32_t vote_weight =
+            unconfirmed_l2_tx::FULL_SCORE / (block.has_pulse() ? 1 + block.pulse.round : 1);
+    auto unconf_it = state.unconfirmed_l2_txes.begin();
+    for (uint32_t i = 0; i < block.l2_votes.size(); i++) {
+        bool vote = block.l2_votes[i];
+        auto& txhash = unconf_it->first;
+        auto& unconf = unconf_it->second;
+        (vote ? unconf.confirmations : unconf.denials) += vote_weight;
+        std::optional<bool> done = unconf.confirmed(state.height);
+        if (!done) {
+            ++unconf_it;
+            continue;
         }
-    }
 
+        log::debug(
+                logcat,
+                "State change tx {} finalized; received {}/{} confirm/deny votes in {} "
+                "blocks",
+                txhash,
+                unconf.confirmations,
+                unconf.denials,
+                state.height - unconf.height_added);
+
+        const cryptonote::transaction& tx = state.sn_list->blockchain.db().get_tx(txhash);
+        std::string fail;
+        auto event = eth::extract_event(tx, &fail);
+        if (std::holds_alternative<std::monostate>(event))
+            throw std::runtime_error{
+                    "Internal error: did not find state change tx data in blockchain database: {}"_format(
+                            fail)};
+
+        // NOTE: Grab TX index of the L2 transaction it was originally mined in
+        uint16_t tx_index = 0;
+        cryptonote::block block = db.get_block_from_height(unconf.height_added, nullptr);
+        bool found = false;
+        for (size_t index = 0; index < block.tx_hashes.size(); index++) {
+            if (block.tx_hashes[index] == txhash) {
+                tx_index = index;
+                found = true;
+                break;
+            }
+        }
+
+        if (!found) {
+            throw std::runtime_error(
+                    "TX {} was confirmed from block {} but the TX hash does not exist "
+                    "in the DB, block {} cannot be added due to missing data"_format(
+                            txhash, unconf.height_added, state.height));
+        }
+
+        // NOTE: Handle event
+        confirm_result conf_result = {};
+        if (*done) {
+            conf_result = std::visit(
+                    [&](const auto& e) -> confirm_result {
+                        confirm_metadata confirm = {
+                                .nettype = nettype,
+                                .hf_version = hf_version,
+                                .height = unconf.height_added,
+                                .confirmed_height = state.height,
+                                .vote_index = i,
+                                .tx_index = tx_index,
+                                .my_keys = my_keys,
+                        };
+                        return state.process_confirmed_event(e, confirm);
+                    },
+                    event);
+        }
+
+        // NOTE: Log confirmation result
+        log::Level log_level = *done ? log::Level::info : log::Level::warn;
+        EmitTextDescription emit_desc = oxen::log::get_level(logcat) <= log_level
+                                              ? EmitTextDescription::Yes
+                                              : EmitTextDescription::No;
+        if (emit_desc == EmitTextDescription::Yes) {
+            std::string desc = std::get<1>(eth_tx_info(hf_version, *state.sn_list, tx, emit_desc));
+            log::log(
+                    logcat,
+                    log_level,
+                    "Blk {}/{} state change tx {} {}: {}",
+                    block.get_height(),
+                    tx_index,
+                    txhash,
+                    *done ? "confirmed by votes"
+                          : "denied by {}"_format(unconf.is_denied() ? "votes" : "expiry"),
+                    desc);
+        }
+
+        // NOTE: Collect stakes metadata
+        // TODO: We only care about successfully confirmed events. This means that we will not
+        // correctly count ETH-related transactions that were mined in to the chain but failed
+        // validation/confirmations.
+        //
+        // This currently leaves a hole in terms of "losing" visiblity of locked/unlocked SESH
+        // through the collected stake metadata here.
+        if (conf_result.success) {
+            if (auto* ptr = std::get_if<eth::event::NewServiceNodeV2>(&event)) {
+                for (size_t it_index = 0; it_index < ptr->contributors.size(); it_index++) {
+                    const eth::event::ContributorV2& it = ptr->contributors[it_index];
+                    eth_stake stake = {
+                            .sn = crypto::ed25519_public_key{ptr->sn_pubkey},
+                            .addr = it.address,
+                            .amount = cryptonote::reward_money::from_coin(it.amount),
+                            .liquidation = cryptonote::reward_money{},
+                            .block_height = static_cast<uint32_t>(block.get_height()),
+                            .tx_index = static_cast<uint32_t>(tx_index),
+                            .contributor_index = static_cast<uint32_t>(it_index),
+                    };
+
+                    result.locked_stakes.push_back(stake);
+                }
+            }
+
+            if (std::holds_alternative<eth::event::ServiceNodePurge>(event)) {
+                result.purged_stakes.insert(
+                        result.purged_stakes.end(),
+                        conf_result.exit_stakes.begin(),
+                        conf_result.exit_stakes.end());
+            }
+
+            if (std::holds_alternative<eth::event::ServiceNodeExit>(event))
+                for (const auto& stake : conf_result.exit_stakes)
+                    result.exited_stakes.push_back({stake, conf_result.payout_height});
+        }
+
+        // NOTE: Post-amble, advance iterator
+        need_swarm_update += conf_result.need_swarm_update;
+        unconf_it = state.unconfirmed_l2_txes.erase(unconf_it);
+    }
+}
+
+void service_node_list::state_t::block_updater::process_transactions() {
     //
     // If our x25519/bls maps are empty then try populating it (which only does something if we're
     // into the unified-pubkey-and-ed-pubkey hardfork).  In normal operation, this only happens once
@@ -4488,13 +4509,10 @@ block_add_result service_node_list::state_t::update_from_block(
     // hence failing to migrate over all the keys.
     //
     TracyCZoneN(init_alt_pk_maps, "Init alt. public key maps", true);
-    if (x25519_map.empty() && bls_map.empty())
-        initialize_alt_pk_maps();
+    if (state.x25519_map.empty() && state.bls_map.empty())
+        state.initialize_alt_pk_maps();
     TracyCZoneEnd(init_alt_pk_maps);
 
-    //
-    // Process TXs in the Block
-    //
     TracyCZoneN(process_txs_in_block, "Process block TXs", true);
     cryptonote::txtype max_tx_type = cryptonote::transaction::get_max_type_for_hf(hf_version);
     cryptonote::txtype staking_tx_type = (max_tx_type < cryptonote::txtype::stake)
@@ -4508,18 +4526,18 @@ block_add_result service_node_list::state_t::update_from_block(
             case txtype::stake:
                 if (tx.type == staking_tx_type) {
                     log::debug(logcat, "Processing registration/stake tx");
-                    process_registration_tx(nettype, block, tx, index, my_keys);
-                    need_swarm_update += process_contribution_tx(nettype, block, tx, index);
+                    state.process_registration_tx(nettype, block, tx, index, my_keys);
+                    need_swarm_update += state.process_contribution_tx(nettype, block, tx, index);
                 }
                 break;
             case txtype::state_change:
                 log::debug(logcat, "Processing state change tx");
-                need_swarm_update += process_state_change_tx(
+                need_swarm_update += state.process_state_change_tx(
                         db, state_history, alt_states, nettype, block, tx, my_keys);
                 break;
             case txtype::key_image_unlock:
                 log::debug(logcat, "Processing key image unlock tx");
-                process_key_image_unlock_tx(nettype, hf_version, height, tx);
+                state.process_key_image_unlock_tx(nettype, hf_version, state.height, tx);
                 break;
             case txtype::ethereum_new_service_node_v2:
             case txtype::ethereum_service_node_exit:
@@ -4527,83 +4545,130 @@ block_add_result service_node_list::state_t::update_from_block(
             case txtype::ethereum_staking_requirement_updated:
             case txtype::ethereum_purge_missing_service_node:
                 log::debug(logcat, "Processing new (unconfirmed) eth tx");
-                process_new_ethereum_tx(block, tx, my_keys);
+                state.process_new_ethereum_tx(block, tx, my_keys);
                 break;
             case txtype::oxen_name_system:
             case txtype::_count: break;
         }
     }
     TracyCZoneEnd(process_txs_in_block);
+}
 
+void service_node_list::state_t::block_updater::build_post_block_lists() {
     // NOTE: Calculate both lists in one loop
     result.payable_nodes_hf19_onwards.reserve(pre_block_precomputed.payable_node_count);
 
-    std::vector<service_node_pubkey_info> post_block_active_snode_list = {};
-    std::vector<crypto::public_key> post_block_decomm_snode_list = {};
-    {
-        ZoneScopedN("Post-block calc active/decomm SN list");
-        post_block_active_snode_list.reserve(service_nodes_infos.size());
-        for (auto it : service_nodes_infos) {
-            const service_node_info* info = it.second.get();
-            if (info->is_active())
-                post_block_active_snode_list.emplace_back(it);
+    ZoneScopedN("Post-block calc active/decomm SN list");
+    post_block_active_snode_list.reserve(state.service_nodes_infos.size());
+    for (auto it : state.service_nodes_infos) {
+        const service_node_info* info = it.second.get();
+        if (info->is_active())
+            post_block_active_snode_list.emplace_back(it);
 
-            if (hf_version >= hf::hf12_checkpointing) {
-                if (info->is_decommissioned() && info->is_fully_funded())
-                    post_block_decomm_snode_list.push_back(it.first);
-            }
-
-            if (hf_version >= hf::hf19_reward_batching) {
-                if (info->is_payable(block.get_height(), nettype))
-                    result.payable_nodes_hf19_onwards.push_back(it.first);
-            }
-        }
-        std::sort(
-                post_block_active_snode_list.begin(),
-                post_block_active_snode_list.end(),
-                [](const service_node_pubkey_info& lhs, const service_node_pubkey_info& rhs) {
-                    return lhs.pubkey < rhs.pubkey;
-                });
-        std::sort(post_block_decomm_snode_list.begin(), post_block_decomm_snode_list.end());
-    }
-
-    if (need_swarm_update) {
-        ZoneScopedN("Swarm update");
-        crypto::hash const block_hash = cryptonote::get_block_hash(block);
-        uint64_t seed = 0;
-        std::memcpy(&seed, block_hash.data(), sizeof(seed));
-
-        /// Gather existing swarms from infos
-        swarm_snode_map_t existing_swarms;
-        for (const auto& key_info : post_block_active_snode_list) {
-            existing_swarms[key_info.info->swarm_id].push_back(key_info.pubkey);
+        if (hf_version >= hf::hf12_checkpointing) {
+            if (info->is_decommissioned() && info->is_fully_funded())
+                post_block_decomm_snode_list.push_back(it.first);
         }
 
-        calc_swarm_changes(existing_swarms, seed);
-
-        /// Apply changes
-        for (const auto& [swarm_id, snodes] : existing_swarms) {
-            for (const auto& snode : snodes) {
-                auto& sn_info_ptr = service_nodes_infos.at(snode);
-                if (sn_info_ptr->swarm_id == swarm_id)
-                    continue;  /// nothing changed for this snode
-                duplicate_info(sn_info_ptr).swarm_id = swarm_id;
-            }
+        if (hf_version >= hf::hf19_reward_batching) {
+            if (info->is_payable(block.get_height(), nettype))
+                result.payable_nodes_hf19_onwards.push_back(it.first);
         }
     }
+    std::sort(
+            post_block_active_snode_list.begin(),
+            post_block_active_snode_list.end(),
+            [](const service_node_pubkey_info& lhs, const service_node_pubkey_info& rhs) {
+                return lhs.pubkey < rhs.pubkey;
+            });
+    std::sort(post_block_decomm_snode_list.begin(), post_block_decomm_snode_list.end());
+}
 
+void service_node_list::state_t::block_updater::update_swarms() {
+    if (!need_swarm_update)
+        return;
+
+    ZoneScopedN("Swarm update");
+    crypto::hash const block_hash = cryptonote::get_block_hash(block);
+    uint64_t seed = 0;
+    std::memcpy(&seed, block_hash.data(), sizeof(seed));
+
+    /// Gather existing swarms from infos
+    swarm_snode_map_t existing_swarms;
+    for (const auto& key_info : post_block_active_snode_list) {
+        existing_swarms[key_info.info->swarm_id].push_back(key_info.pubkey);
+    }
+
+    calc_swarm_changes(existing_swarms, seed);
+
+    /// Apply changes
+    for (const auto& [swarm_id, snodes] : existing_swarms) {
+        for (const auto& snode : snodes) {
+            auto& sn_info_ptr = state.service_nodes_infos.at(snode);
+            if (sn_info_ptr->swarm_id == swarm_id)
+                continue;  /// nothing changed for this snode
+            duplicate_info(sn_info_ptr).swarm_id = swarm_id;
+        }
+    }
+}
+
+void service_node_list::state_t::block_updater::build_quorums() {
     generate_other_quorums(
-            *this, post_block_active_snode_list, post_block_decomm_snode_list, nettype, hf_version);
-    next_block_leader_cache.reset();
+            state, post_block_active_snode_list, post_block_decomm_snode_list, nettype, hf_version);
+    state.next_block_leader_cache.reset();
     log::debug(
             logcat,
             "Updated state from block {}; block_leader was {}, now {}",
-            height,
-            block_leader,
+            state.height,
+            state.block_leader,
             winner_pubkey);
-    block_leader = std::move(winner_pubkey);
+    state.block_leader = std::move(winner_pubkey);
+}
 
-    return result;
+block_add_result service_node_list::state_t::update_from_block(
+        cryptonote::BlockchainDB const& db,
+        cryptonote::RewardsDB* rewards_db_ptr,
+        cryptonote::network_type nettype,
+        state_set const& state_history,
+        std::unordered_map<crypto::hash, state_t> const* alt_states,
+        const cryptonote::block& block,
+        const std::vector<cryptonote::transaction>& txs,
+        const service_node_keys* my_keys,
+        const pulse_entropy_feeder* pulse_entropy_feed) {
+    ZoneScoped;
+    block_updater updater{
+            .state = *this,
+            .db = db,
+            .rewards_db_ptr = rewards_db_ptr,
+            .nettype = nettype,
+            .state_history = state_history,
+            .alt_states = alt_states,
+            .block = block,
+            .txs = txs,
+            .my_keys = my_keys,
+            .pulse_entropy_feed = pulse_entropy_feed,
+            .hf_version = block.major_version,
+    };
+
+    updater.prepare();
+    updater.precompute_pre_block_data();
+    // Generate Pulse Quorum and winner before we make any changes to the state because changing the
+    // height, processing state changes, and so on can affect the block leader and pulse quorums.
+    updater.select_winner_and_pulse_quorum();
+    updater.advance_height();
+    updater.apply_hardfork_transitions();
+    updater.expire_key_images_and_nodes();
+    updater.advance_reward_candidate();
+    // Process any votes to pending eth state changes (this has to be done before we process
+    // transactions, because that might add new unconfirmed txes and make the vote index no longer
+    // match up).
+    updater.tally_l2_votes();
+    updater.process_transactions();
+    updater.build_post_block_lists();
+    updater.update_swarms();
+    updater.build_quorums();
+
+    return std::move(updater.result);
 }
 
 bool pulse_entropy_feeder::add_block(
