@@ -2006,7 +2006,8 @@ struct GET_SERVICE_PRIVKEYS : NO_ARGS {
 ///     returned values can exceed the precision available in a double value, which can result in
 ///     (changed) incorrect values by some JSON parsers.  Consider using `swarm` instead if you
 ///     are not sure your JSON parser supports 64-bit values.
-///   - `swarm` -- The swarm id, expressed in hexadecimal, such as `"f4ffffffffffffff"`.
+///   - `swarm` -- The swarm id, expressed in hexadecimal with a `0x` prefix, such as
+///     `"0xf4ffffffffffffff"`.
 ///   - `operator_address` -- The wallet address of the Service Node operator.
 ///   - `public_ip` -- The public ip address of the service node; omitted if we have not yet
 ///     received a network proof containing this information from the service node.

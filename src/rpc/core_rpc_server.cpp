@@ -2927,7 +2927,7 @@ void core_rpc_server::fill_sn_response_entry(
             "swarm_id",
             info.swarm_id,
             "swarm",
-            "{:x}"_format(info.swarm_id),
+            "0x{:x}"_format(info.swarm_id),
             "registration_hf_version",
             info.registration_hf_version);
 
