@@ -1620,7 +1620,8 @@ std::optional<registration_details> reg_tx_extract_fields(const cryptonote::tran
 uint64_t offset_testing_quorum_height(quorum_type type, uint64_t height);
 
 // Converts string input values into a partially filled `registration_details`; pubkey and
-// signature will be defaulted.  Throws invalid_registration on any invalid input.
+// signature will be defaulted.  Throws invalid_registration on any invalid input, and for a hard
+// fork before 19 (whose portions-based registration commands are no longer supported).
 registration_details convert_registration_args(
         cryptonote::network_type nettype,
         cryptonote::hf hf_version,

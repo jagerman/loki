@@ -9280,26 +9280,17 @@ wallet2::register_service_node_result wallet2::create_register_service_node_tx(
     size_t const signature_index = local_args.size() - 1;
     const std::string& service_node_key_as_str = local_args[pubkey_index];
 
-    uint64_t hf_or_expiration;
-    if (!tools::parse_int<uint64_t>(local_args[hf_index], hf_or_expiration))
+    uint64_t registration_hf;
+    if (!tools::parse_int<uint64_t>(local_args[hf_index], registration_hf))
         return {register_service_node_result_status::registration_timestamp_parse_fail,
-                tr("Failed to parse registration hf and/or timestamp") + " '"s +
-                        local_args[hf_index] + "'"};
+                tr("Failed to parse registration hard fork") + " '"s + local_args[hf_index] + "'"};
+
+    if (registration.hf != registration_hf)
+        return {register_service_node_result_status::registration_timestamp_expired,
+                tr("The registration has the wrong hard fork: ") + std::to_string(registration_hf) +
+                        " != " + std::to_string(registration.hf)};
 
     auto now = std::chrono::system_clock::now();
-    if (registration.uses_portions) {
-        if (static_cast<time_t>(hf_or_expiration) <=
-            std::chrono::system_clock::to_time_t(now + 10min))
-            return {register_service_node_result_status::registration_timestamp_expired,
-                    tr("The registration timestamp has expired.")};
-        registration.hf = hf_or_expiration;
-    } else {
-        if (registration.hf != hf_or_expiration)
-            return {register_service_node_result_status::registration_timestamp_expired,
-                    tr("The registration has the wrong hard fork: ") +
-                            std::to_string(hf_or_expiration) +
-                            " != " + std::to_string(registration.hf)};
-    }
 
     if (!tools::try_load_from_hex_guts(local_args[pubkey_index], registration.service_node_pubkey))
         return {register_service_node_result_status::service_node_key_parse_fail,
@@ -9343,24 +9334,7 @@ wallet2::register_service_node_result wallet2::create_register_service_node_tx(
     //
     // Create Register Transaction
     //
-    uint64_t amount_payable_by_operator = 0;
-    if (!registration.uses_portions) {
-        amount_payable_by_operator = registration.reserved.at(0).second;
-    } else {
-        // TODO: all of this can be deleted after HF19 because it won't be used anymore
-        const uint64_t DUST = oxen::MAX_CONTRIBUTORS_V1;
-        uint64_t amount_left = staking_requirement;
-        for (size_t i = 0; i < registration.reserved.size(); i++) {
-            uint64_t amount = service_nodes::portions_to_amount(
-                    staking_requirement, registration.reserved[i].second);
-            if (i == 0)
-                amount_payable_by_operator += amount;
-            amount_left -= amount;
-        }
-
-        if (amount_left <= DUST)
-            amount_payable_by_operator += amount_left;
-    }
+    const uint64_t amount_payable_by_operator = registration.reserved.at(0).second;
 
     std::vector<cryptonote::tx_destination_entry> dsts;
     cryptonote::tx_destination_entry de;

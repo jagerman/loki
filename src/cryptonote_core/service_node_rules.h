@@ -309,11 +309,6 @@ uint64_t get_min_node_contribution(
         uint64_t staking_requirement,
         uint64_t total_reserved,
         size_t num_contributions);
-uint64_t get_min_node_contribution_in_portions(
-        cryptonote::hf version,
-        uint64_t staking_requirement,
-        uint64_t total_reserved,
-        size_t num_contributions);
 
 // Gets the maximum allowed stake amount.  This is used to prevent significant overstaking.  The
 // wallet tries to avoid this when submitting a stake, but it can still happen when competing stakes
@@ -348,12 +343,6 @@ bool check_service_node_stakes(
         const std::vector<uint64_t>& stakes);
 
 crypto::hash generate_request_stake_unlock_hash(uint32_t nonce);
-
-// Returns lowest x such that (staking_requirement * x/STAKING_PORTIONS) >= amount
-uint64_t get_portions_to_make_amount(
-        uint64_t staking_requirement,
-        uint64_t amount,
-        uint64_t max_portions = cryptonote::old::STAKING_PORTIONS);
 
 std::optional<double> parse_fee_percent(std::string_view fee);
 

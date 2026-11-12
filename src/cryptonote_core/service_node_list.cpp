@@ -7381,134 +7381,34 @@ size_t service_node_info::total_num_locked_contributions() const {
     return result;
 }
 
-// Handles the deprecated, pre-HF19 registration parsing where values are portions rather than
-// amounts.
-// TODO: this can be deleted immediately after HF19, because this code is only used to process new
-// registration commands (and after the HF, all registration commands are HF19+ registrations with
-// raw amounts rather than portions).
-void convert_registration_portions_hf18(
-        registration_details& result,
-        const std::vector<std::string>& args,
-        uint64_t staking_requirement,
-        std::vector<std::pair<cryptonote::address_parse_info, uint64_t>>& addr_to_portions,
-        hf hf_version) {
-    //
-    // FIXME(doyle): FIXME(oxen) !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
-    // This is temporary code to redistribute the insufficient portion dust
-    // amounts between contributors. It should be removed in HF12.
-    //
-    std::array<uint64_t, oxen::MAX_CONTRIBUTORS_V1> excess_portions;
-    std::array<uint64_t, oxen::MAX_CONTRIBUTORS_V1> min_contributions;
-    {
-        // NOTE: Calculate excess portions from each contributor
-        uint64_t oxen_reserved = 0;
-        for (size_t index = 0; index < addr_to_portions.size(); ++index) {
-            const auto& [addr, portion] = addr_to_portions[index];
-            uint64_t min_contribution_portions =
-                    service_nodes::get_min_node_contribution_in_portions(
-                            hf_version, staking_requirement, oxen_reserved, index);
-            uint64_t oxen_amount = service_nodes::portions_to_amount(staking_requirement, portion);
-            oxen_reserved += oxen_amount;
-
-            uint64_t excess = 0;
-            if (portion > min_contribution_portions)
-                excess = portion - min_contribution_portions;
-
-            min_contributions[index] = min_contribution_portions;
-            excess_portions[index] = excess;
-        }
-    }
-
-    uint64_t portions_left = cryptonote::old::STAKING_PORTIONS;
-    uint64_t total_reserved = 0;
-    for (size_t i = 0; i < addr_to_portions.size(); ++i) {
-        auto& [addr, portion] = addr_to_portions[i];
-        uint64_t min_portions = get_min_node_contribution_in_portions(
-                hf_version, staking_requirement, total_reserved, i);
-
-        uint64_t portions_to_steal = 0;
-        if (portion < min_portions) {
-            // NOTE: Steal dust portions from other contributor if we fall below
-            // the minimum by a dust amount.
-            uint64_t needed = min_portions - portion;
-            const uint64_t FUDGE_FACTOR = 10;
-            const uint64_t DUST_UNIT = cryptonote::old::STAKING_PORTIONS / staking_requirement;
-            const uint64_t DUST = DUST_UNIT * FUDGE_FACTOR;
-            if (needed > DUST)
-                continue;
-
-            for (size_t sub_index = 0; sub_index < addr_to_portions.size(); sub_index++) {
-                if (i == sub_index)
-                    continue;
-                uint64_t& contributor_excess = excess_portions[sub_index];
-                if (contributor_excess > 0) {
-                    portions_to_steal = std::min(needed, contributor_excess);
-                    portion += portions_to_steal;
-                    contributor_excess -= portions_to_steal;
-                    needed -= portions_to_steal;
-                    addr_to_portions[sub_index].second -= portions_to_steal;
-
-                    if (needed == 0)
-                        break;
-                }
-            }
-
-            // NOTE: Operator is sending in the minimum amount and it falls below
-            // the minimum by dust, just increase the portions so it passes
-            if (needed > 0 && addr_to_portions.size() < oxen::MAX_CONTRIBUTORS_V1)
-                portion += needed;
-        }
-
-        if (portion < min_portions || portion - portions_to_steal > portions_left)
-            throw invalid_registration{
-                    tr("Invalid amount for contributor: ") + args[i] +
-                    tr(", with portion amount: ") + args[i + 1] +
-                    tr(". The contributors must each have at least 25%, except for the last "
-                       "contributor which may have the remaining amount")};
-
-        if (min_portions == UINT64_MAX)
-            throw invalid_registration{
-                    tr("Too many contributors specified, you can only split a node with up to: ") +
-                    std::to_string(oxen::MAX_CONTRIBUTORS_V1) + tr(" people.")};
-
-        portions_left -= portion;
-        portions_left += portions_to_steal;
-        result.reserved.emplace_back(addr.address, portion);
-        total_reserved += service_nodes::portions_to_amount(portion, staking_requirement);
-    }
-}
-
 registration_details convert_registration_args(
         cryptonote::network_type nettype,
         cryptonote::hf hf_version,
         const std::vector<std::string>& args,
         uint64_t staking_requirement) {
+    if (hf_version < hf::hf19_reward_batching)
+        throw invalid_registration{
+                tr("Registration commands for hard forks before 19 are no longer supported")};
+
     registration_details result{};
     if (args.size() % 2 == 0 || args.size() < 3)
         throw invalid_registration{
                 tr("Usage: <fee-basis-points> <address> <amount> [<address> <amount> [...]]]")};
 
-    const size_t max_contributors = hf_version >= hf::hf19_reward_batching
-                                          ? oxen::MAX_CONTRIBUTORS_HF19
-                                          : oxen::MAX_CONTRIBUTORS_V1;
-    if (args.size() > 1 + 2 * max_contributors)
+    if (args.size() > 1 + 2 * oxen::MAX_CONTRIBUTORS_HF19)
         throw invalid_registration{
                 tr("Exceeds the maximum number of contributors") + " ("s +
-                std::to_string(max_contributors) + ")"};
+                std::to_string(oxen::MAX_CONTRIBUTORS_HF19) + ")"};
 
-    const uint64_t max_fee = hf_version >= hf::hf19_reward_batching
-                                   ? cryptonote::STAKING_FEE_BASIS
-                                   : cryptonote::old::STAKING_PORTIONS;
-    if (!tools::parse_int(args[0], result.fee) || result.fee > max_fee)
+    if (!tools::parse_int(args[0], result.fee) || result.fee > cryptonote::STAKING_FEE_BASIS)
         throw invalid_registration{
                 tr("Invalid operator fee: ") + args[0] + tr(". Must be between 0 and ") +
-                std::to_string(max_fee)};
+                std::to_string(cryptonote::STAKING_FEE_BASIS)};
 
-    std::vector<std::pair<cryptonote::address_parse_info, uint64_t>> addr_to_amounts;
+    // The amounts go in as given; validate_registration, below, checks them.
     constexpr size_t OPERATOR_ARG_INDEX = 1;
-    for (size_t i = OPERATOR_ARG_INDEX, num_contributions = 0; i < args.size();
-         i += 2, ++num_contributions) {
-        auto& [info, portion] = addr_to_amounts.emplace_back();
+    for (size_t i = OPERATOR_ARG_INDEX; i < args.size(); i += 2) {
+        cryptonote::address_parse_info info{};
         if (!cryptonote::get_account_address_from_str(info, nettype, args[i]))
             throw invalid_registration{tr("Failed to parse address: ") + args[i]};
 
@@ -7518,27 +7418,20 @@ registration_details convert_registration_args(
         if (info.is_subaddress)
             throw invalid_registration{tr("Can't use a subaddress for staking tx")};
 
-        if (!tools::parse_int(args[i + 1], portion))
+        uint64_t amount;
+        if (!tools::parse_int(args[i + 1], amount))
             throw invalid_registration{
                     tr("Invalid amount for contributor: ") + args[i] +
                     tr(", with portion amount that could not be converted to a number: ") +
                     args[i + 1]};
+
+        result.reserved.emplace_back(info.address, amount);
     }
 
+    result.uses_portions = false;
+    result.hf = static_cast<uint8_t>(hf_version);
+
     uint64_t now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-    if (hf_version < hf::hf19_reward_batching) {
-        result.uses_portions = true;
-        result.hf = now;
-        convert_registration_portions_hf18(
-                result, args, staking_requirement, addr_to_amounts, hf_version);
-    } else {
-        result.uses_portions = false;
-        result.hf = static_cast<uint8_t>(hf_version);
-        // For HF19+ we just stick in the registration amounts as-is, then validate the registration
-        // to make sure it looks good.
-        for (const auto& [addr, amount] : addr_to_amounts)
-            result.reserved.emplace_back(addr.address, amount);
-    }
 
     // Will throw if something is invalid:
     validate_registration(hf_version, nettype, staking_requirement, now, result);
@@ -7564,10 +7457,6 @@ bool make_registration_cmd(
     }
 
     reg.service_node_pubkey = keys.pub;
-
-    if (reg.uses_portions)
-        reg.hf = time(nullptr) +
-                 tools::to_seconds(cryptonote::old::STAKING_AUTHORIZATION_EXPIRATION_WINDOW);
 
     auto hash = get_registration_hash(reg);
 

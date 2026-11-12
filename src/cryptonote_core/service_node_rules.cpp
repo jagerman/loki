@@ -344,30 +344,6 @@ uint64_t get_min_node_contribution(
     return needed / num_contributions_remaining_avail;
 }
 
-uint64_t get_min_node_contribution_in_portions(
-        hf version,
-        uint64_t staking_requirement,
-        uint64_t total_reserved,
-        size_t num_contributions) {
-    uint64_t atomic_amount = get_min_node_contribution(
-            version, staking_requirement, total_reserved, num_contributions);
-    uint64_t result = (atomic_amount == UINT64_MAX)
-                            ? UINT64_MAX
-                            : (get_portions_to_make_amount(staking_requirement, atomic_amount));
-    return result;
-}
-
-uint64_t get_portions_to_make_amount(
-        uint64_t staking_requirement, uint64_t amount, uint64_t max_portions) {
-    uint64_t lo, hi, resulthi, resultlo;
-    lo = mul128(amount, max_portions, &hi);
-    if (lo > UINT64_MAX - (staking_requirement - 1))
-        hi++;
-    lo += staking_requirement - 1;
-    div128_64(hi, lo, staking_requirement, &resulthi, &resultlo);
-    return resultlo;
-}
-
 std::optional<double> parse_fee_percent(std::string_view fee) {
     if (fee.ends_with("%"))
         fee.remove_suffix(1);
