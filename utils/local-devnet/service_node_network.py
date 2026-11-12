@@ -639,11 +639,11 @@ class SNNetwork:
         # Start wallet executables #################################################################
         for w in self.wallets:
             vprint("Starting new RPC wallet {w.name} at {w.listen_ip}:{w.rpc_port}".format(w=w))
-            thread_pool.submit(w.start)
+            futures.append(thread_pool.submit(w.start))
 
         for w in self.extrawallets:
             vprint("Starting new RPC wallet {w.name} at {w.listen_ip}:{w.rpc_port}".format(w=w))
-            thread_pool.submit(w.start)
+            futures.append(thread_pool.submit(w.start))
 
         concurrent.futures.wait(futures)
         futures.clear()
