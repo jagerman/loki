@@ -1,4 +1,5 @@
 #pragma once
+#include "common/uint128.h"
 #include "cryptonote_config.h"
 
 namespace oxen {
@@ -69,6 +70,40 @@ inline constexpr uint64_t ETH_BLS_INITIAL_REWARD = 40000000'000000000 * 151 / 10
 constexpr uint64_t MINIMUM_OPERATOR_CONTRIBUTION(uint64_t staking_requirement) {
     return staking_requirement / 4;
 }
+
+// FOLD base emission: exactly 6,000,000 FOLD (18 decimals) paid to the service nodes, on top of
+// the pool's FOLD rewards, from the first HF23 block: FOLD_EMISSION_FLAT_BLOCKS (549 days) at
+// FOLD_EMISSION_FLAT_REWARD each, then FOLD_EMISSION_TAPER_BLOCKS (365 days) decreasing by
+// FOLD_EMISSION_TAPER_STEP a block, to nothing.  FOLD_EMISSION_TAPER_OFFSET and the extra unit in
+// the first FOLD_EMISSION_TAPER_EXTRA taper blocks make the total come out exactly.
+inline constexpr uint64_t FOLD_EMISSION_FLAT_REWARD = 11'392'116'655'274'550'011u;
+inline constexpr uint64_t FOLD_EMISSION_FLAT_BLOCKS = 395'280;
+inline constexpr uint64_t FOLD_EMISSION_TAPER_BLOCKS = 262'800;
+inline constexpr uint64_t FOLD_EMISSION_TAPER_STEP = 43'348'997'927'224;
+inline constexpr uint64_t FOLD_EMISSION_TAPER_OFFSET = 21'674'499'005'017;
+inline constexpr uint64_t FOLD_EMISSION_TAPER_EXTRA = 75'120;
+inline constexpr uint128 FOLD_EMISSION_TOTAL = uint128{6'000'000u} * 1'000'000'000'000'000'000u;
+
+// The base emission of the block `i` blocks after the first HF23 block, in atomic FOLD.
+constexpr uint128 fold_base_emission(uint64_t i) {
+    if (i < FOLD_EMISSION_FLAT_BLOCKS)
+        return FOLD_EMISSION_FLAT_REWARD;
+    const uint64_t j = i - FOLD_EMISSION_FLAT_BLOCKS;
+    if (j >= FOLD_EMISSION_TAPER_BLOCKS)
+        return 0;
+    return FOLD_EMISSION_FLAT_REWARD - FOLD_EMISSION_TAPER_STEP * j - FOLD_EMISSION_TAPER_OFFSET +
+           (j < FOLD_EMISSION_TAPER_EXTRA ? 1 : 0);
+}
+
+// The sum of every block's emission, in closed form: F·V + Σ_{j<T} (V − c − s·j) + R.
+static_assert(
+        uint128{FOLD_EMISSION_FLAT_REWARD} * FOLD_EMISSION_FLAT_BLOCKS +
+                uint128{FOLD_EMISSION_FLAT_REWARD - FOLD_EMISSION_TAPER_OFFSET} *
+                        FOLD_EMISSION_TAPER_BLOCKS -
+                uint128{FOLD_EMISSION_TAPER_STEP} *
+                        (FOLD_EMISSION_TAPER_BLOCKS * (FOLD_EMISSION_TAPER_BLOCKS - 1) / 2) +
+                FOLD_EMISSION_TAPER_EXTRA ==
+        FOLD_EMISSION_TOTAL);
 
 // -------------------------------------------------------------------------------------------------
 //

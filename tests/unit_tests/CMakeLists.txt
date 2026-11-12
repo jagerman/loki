@@ -45,6 +45,7 @@ add_executable(unit_tests
   device.cpp
   epee_utils.cpp
   expect.cpp
+  fold_emission.cpp
   guts.cpp
   hashchain.cpp
   hmac_keccak.cpp
