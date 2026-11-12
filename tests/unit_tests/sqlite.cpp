@@ -103,9 +103,10 @@ PRAGMA user_version = 1;
                 "SELECT amount FROM rewards_snapshots WHERE height = 1200"), 40);
 
   auto rows = rewardsDB.get_accrued_rows();
-  ASSERT_EQ(rows.size(), 1);
-  EXPECT_EQ(rows[0].second.amount, 42);
-  EXPECT_EQ(rows[0].second.lifetime_rewards, 42);
+  EXPECT_TRUE(rows.oxen.empty());
+  ASSERT_EQ(rows.lifetime.size(), 1);
+  EXPECT_EQ(rows.lifetime[0].first.currency, cryptonote::SESH_CURRENCY);
+  EXPECT_EQ(rows.lifetime[0].second.lifetime_rewards, oxen::uint128{42});
 }
 
 // Snapshots are written at heights divisible by STATE_SNAPSHOT_INTERVAL and at archive heights;
@@ -133,7 +134,7 @@ TEST(SQLITE, RewardsSnapshotRetention)
   EXPECT_TRUE(rewardsDB.can_restore(20'040));
   rewardsDB.blockchain_detached(20'040);
   EXPECT_EQ(rewardsDB.height, 20'040);
-  ASSERT_EQ(rewardsDB.get_accrued_rows().size(), 1);
+  ASSERT_EQ(rewardsDB.get_accrued_rows().lifetime.size(), 1);
   EXPECT_EQ(conn.prepared_get<int>("SELECT COUNT(*) FROM rewards_snapshot_heights"), 3);
 }
 
@@ -148,7 +149,7 @@ TEST(SQLITE, RewardsChangesOnlyThroughAddBlock)
   rewardsDB.add_sn_rewards(cryptonote::hf::hf21_eth, payments, true);
   rewardsDB.discard_pending();
   rewardsDB.publish_block();
-  EXPECT_TRUE(rewardsDB.get_accrued_rows().empty());
+  EXPECT_TRUE(rewardsDB.get_accrued_rows().lifetime.empty());
 
   cryptonote::block b{};
   b.major_version = cryptonote::hf::hf9_service_nodes;
@@ -377,6 +378,39 @@ CREATE INDEX mapping_type_name_exp ON mappings (type, name_hash, expiration_heig
   }
 }
 
+// A lifetime value can't go negative: a returned stake with a liquidation of more than the stake
+// (which the SN list never makes) is all liquidated, and purging more than is locked leaves nothing
+// locked.  Neither rejects the block.
+TEST(SQLITE, RewardsLifetimeValuesStopAtZero)
+{
+  using cryptonote::reward_money;
+  test::RewardsDBTest rewardsDB(cryptonote::network_type::FAKECHAIN, ":memory:");
+  const eth::address addr{};
+  cryptonote::block_payments payments;
+  auto& p = payments[addr];
+  p.amount = reward_money::from_coin(5);
+  p.liquidation = reward_money::from_coin(2);
+  rewardsDB.add_sn_rewards(cryptonote::hf::hf21_eth, payments, false);
+  rewardsDB.publish_block();
+
+  p.amount = reward_money::from_coin(1);
+  rewardsDB.add_sn_rewards(cryptonote::hf::hf21_eth, payments, false);
+  EXPECT_NO_THROW(rewardsDB.publish_block());
+  auto info = rewardsDB.get_accrued_rewards(addr);
+  EXPECT_EQ(info.lifetime_unlocked_stakes, reward_money::from_coin(3));
+  EXPECT_EQ(info.lifetime_liquidated_stakes, reward_money::from_coin(3));
+
+  service_nodes::block_add_result locked{};
+  locked.locked_stakes.push_back({.addr = addr, .amount = reward_money::from_coin(10)});
+  rewardsDB.submit_stakes_metadata(locked);
+  rewardsDB.publish_block();
+  service_nodes::block_add_result purged{};
+  purged.purged_stakes.push_back({.addr = addr, .amount = reward_money::from_coin(25)});
+  rewardsDB.submit_stakes_metadata(purged);
+  EXPECT_NO_THROW(rewardsDB.publish_block());
+  EXPECT_EQ(rewardsDB.get_accrued_rewards(addr).lifetime_locked_stakes, reward_money{});
+}
+
 TEST(SQLITE, AddressModulus)
 {
   cryptonote::address_parse_info wallet_address;
@@ -393,7 +427,7 @@ TEST(SQLITE, AddSNRewards)
 {
   test::RewardsDBTest rewardsDB(cryptonote::network_type::FAKECHAIN, ":memory:");
 
-  EXPECT_EQ(rewardsDB.batching_count(cryptonote::hf::hf19_reward_batching), 0);
+  EXPECT_EQ(rewardsDB.batching_count(), 0);
 
   cryptonote::block_payments t1;
 
@@ -405,9 +439,9 @@ TEST(SQLITE, AddSNRewards)
 
   EXPECT_NO_THROW(rewardsDB.add_sn_rewards(cryptonote::hf::hf19_reward_batching, t1, true));
   // Pending until the block is published
-  EXPECT_EQ(rewardsDB.batching_count(cryptonote::hf::hf19_reward_batching), 0);
+  EXPECT_EQ(rewardsDB.batching_count(), 0);
   rewardsDB.publish_block();
-  EXPECT_EQ(rewardsDB.batching_count(cryptonote::hf::hf19_reward_batching), 1);
+  EXPECT_EQ(rewardsDB.batching_count(), 1);
 
   std::vector<cryptonote::batch_sn_payment> p1;
   const auto expected_payout = wallet_address.address.next_payout_height(0, cryptonote::config::mainnet::config.BATCHING_INTERVAL);
@@ -431,7 +465,7 @@ TEST(SQLITE, AddSNRewards)
   t3.emplace_back(wallet_address.address, expected_amount);
   EXPECT_TRUE(rewardsDB.save_payments(expected_payout, t3));
   rewardsDB.publish_block();
-  EXPECT_EQ(rewardsDB.batching_count(cryptonote::hf::hf19_reward_batching), 0);
+  EXPECT_EQ(rewardsDB.batching_count(), 0);
 }
 
 TEST(SQLITE, CalculateRewards)

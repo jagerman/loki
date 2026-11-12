@@ -25,32 +25,34 @@ bool rewards_address_less::operator()(const rewards_address& a, const rewards_ad
     return std::lexicographical_compare(x.begin(), x.end(), y.begin(), y.end());
 }
 
-void accrued_history::reset(uint64_t height, const accrued_rows& rows) {
+bool lifetime_key_less::operator()(const lifetime_key& a, const lifetime_key& b) const {
+    if (rewards_address_less{}(a.address, b.address))
+        return true;
+    if (rewards_address_less{}(b.address, a.address))
+        return false;
+    return a.currency < b.currency;
+}
+
+template <typename Key, typename Row, typename KeyLess>
+void accrued_history<Key, Row, KeyLess>::reset(uint64_t height, const rows& start) {
     wallets.clear();
-    for (const auto& [addr, row] : rows) {
-        auto& w = wallets[addr];
+    for (const auto& [key, row] : start) {
+        auto& w = wallets[key];
         w.first_height = height;
-        w.ring[slot(height)] = {
-                .height = height,
-                .present = true,
-                .payout_offset = row.payout_offset,
-                .amount = row.amount,
-                .lifetime_rewards = row.lifetime_rewards,
-                .lifetime_locked_stakes = row.lifetime_locked_stakes,
-                .lifetime_unlocked_stakes = row.lifetime_unlocked_stakes,
-                .lifetime_liquidated_stakes = row.lifetime_liquidated_stakes};
+        w.ring[slot(height)] = {.height = height, .present = true, .row = row};
     }
     min_height = current = height;
     nothing_held = false;
 }
 
-void accrued_history::advance(uint64_t height, const accrued_changes& changes) {
+template <typename Key, typename Row, typename KeyLess>
+void accrued_history<Key, Row, KeyLess>::advance(uint64_t height, const changes& block_changes) {
     if (nothing_held || height != current + 1)
         throw std::logic_error{"Internal error: rewards history at {} cannot advance to {}"_format(
                 current, height)};
 
     const auto prev = slot(current), next = slot(height);
-    for (auto& [addr, w] : wallets) {
+    for (auto& [key, w] : wallets) {
         w.ring[next] = w.ring[prev];
         w.ring[next].height = height;
     }
@@ -58,21 +60,13 @@ void accrued_history::advance(uint64_t height, const accrued_changes& changes) {
     if (current + 1 >= REWARDS_HISTORY)
         min_height = std::max(min_height, current + 1 - REWARDS_HISTORY);
 
-    for (const auto& [addr, row] : changes) {
-        auto it = wallets.find(addr);
+    for (const auto& [key, row] : block_changes) {
+        auto it = wallets.find(key);
         if (row) {
             if (it == wallets.end())
-                it = wallets.emplace(addr, wallet{.first_height = height}).first;
+                it = wallets.emplace(key, wallet{.first_height = height}).first;
             auto& w = it->second;
-            w.ring[next] = {
-                    .height = height,
-                    .present = true,
-                    .payout_offset = row->payout_offset,
-                    .amount = row->amount,
-                    .lifetime_rewards = row->lifetime_rewards,
-                    .lifetime_locked_stakes = row->lifetime_locked_stakes,
-                    .lifetime_unlocked_stakes = row->lifetime_unlocked_stakes,
-                    .lifetime_liquidated_stakes = row->lifetime_liquidated_stakes};
+            w.ring[next] = {.height = height, .present = true, .row = *row};
             w.removed_height.reset();
         } else if (it != wallets.end()) {
             auto& w = it->second;
@@ -87,7 +81,8 @@ void accrued_history::advance(uint64_t height, const accrued_changes& changes) {
     });
 }
 
-void accrued_history::rewind(uint64_t height) {
+template <typename Key, typename Row, typename KeyLess>
+void accrued_history<Key, Row, KeyLess>::rewind(uint64_t height) {
     if (!contains(height)) {
         if (height < min_height || nothing_held) {
             wallets.clear();
@@ -100,7 +95,7 @@ void accrued_history::rewind(uint64_t height) {
     current = height;
     std::erase_if(
             wallets, [height](const auto& item) { return item.second.first_height > height; });
-    for (auto& [addr, w] : wallets) {
+    for (auto& [key, w] : wallets) {
         for (auto& s : w.ring)
             if (s.height != INVALID_HEIGHT && s.height > height)
                 s.height = INVALID_HEIGHT;
@@ -113,8 +108,9 @@ void accrued_history::rewind(uint64_t height) {
     }
 }
 
-accrued_lookup accrued_history::row_at(
-        const rewards_address& addr, const wallet& w, uint64_t height) const {
+template <typename Key, typename Row, typename KeyLess>
+auto accrued_history<Key, Row, KeyLess>::row_at(const wallet& w, uint64_t height) const
+        -> lookup_result {
     if (height < w.first_height)
         return {.known = true};
     const auto& s = w.ring[slot(height)];
@@ -131,49 +127,49 @@ accrued_lookup accrued_history::row_at(
     }
     if (!s.present)
         return {.known = true};
-    return {.known = true,
-            .row = accrued_row{
-                    .amount = s.amount,
-                    .payout_offset = s.payout_offset,
-                    .lifetime_locked_stakes = s.lifetime_locked_stakes,
-                    .lifetime_unlocked_stakes = s.lifetime_unlocked_stakes,
-                    .lifetime_liquidated_stakes = s.lifetime_liquidated_stakes,
-                    .lifetime_rewards = s.lifetime_rewards}};
+    return {.known = true, .row = s.row};
 }
 
-accrued_lookup accrued_history::lookup(const rewards_address& addr, uint64_t height) const {
+template <typename Key, typename Row, typename KeyLess>
+auto accrued_history<Key, Row, KeyLess>::lookup(const Key& key, uint64_t height) const
+        -> lookup_result {
     if (!contains(height))
         return {.known = false};
-    auto it = wallets.find(addr);
+    auto it = wallets.find(key);
     if (it == wallets.end())
         return {.known = true};
-    return row_at(addr, it->second, height);
+    return row_at(it->second, height);
 }
 
-void accrued_history::for_each(
-        uint64_t height,
-        const std::function<void(const rewards_address&, const accrued_row&)>& f) const {
+template <typename Key, typename Row, typename KeyLess>
+void accrued_history<Key, Row, KeyLess>::for_each(
+        uint64_t height, const std::function<void(const Key&, const Row&)>& f) const {
     if (!contains(height))
         throw std::logic_error{
                 "Internal error: rewards history doesn't hold height {}"_format(height)};
-    for (const auto& [addr, w] : wallets) {
-        auto r = row_at(addr, w, height);
+    for (const auto& [key, w] : wallets) {
+        auto r = row_at(w, height);
         if (!r.known)
             throw std::logic_error{
                     "Internal error: invalid rewards history slot for height {}"_format(height)};
         if (r.row)
-            f(addr, *r.row);
+            f(key, *r.row);
     }
 }
 
-accrued_rows accrued_history::snapshot_rows(uint64_t height) const {
-    accrued_rows rows;
-    rows.reserve(wallets.size());
-    for_each(height, [&rows](const auto& addr, const auto& row) { rows.emplace_back(addr, row); });
-    std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
-        return rewards_address_less{}(a.first, b.first);
+template <typename Key, typename Row, typename KeyLess>
+auto accrued_history<Key, Row, KeyLess>::snapshot_rows(uint64_t height) const -> rows {
+    rows result;
+    result.reserve(wallets.size());
+    for_each(
+            height, [&result](const auto& key, const auto& row) { result.emplace_back(key, row); });
+    std::sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
+        return KeyLess{}(a.first, b.first);
     });
-    return rows;
+    return result;
 }
+
+template class accrued_history<lifetime_key, lifetime_row, lifetime_key_less>;
+template class accrued_history<rewards_address, oxen_row, rewards_address_less>;
 
 }  // namespace cryptonote

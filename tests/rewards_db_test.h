@@ -34,11 +34,11 @@ public:
   using RewardsDB::save_payments;
 
   // Helper functions, used in testing to assess the state of the database
-  uint64_t batching_count(cryptonote::hf hf) {
-    const int64_t min = hf >= cryptonote::hf::hf22_eth_fixup ? 1 : 1000;
+  // The OXEN addresses with at least an atomic unit accrued for a batch payment.
+  uint64_t batching_count() {
     uint64_t count = 0;
-    for (const auto& [addr, row] : get_accrued_rows())
-      count += row.amount >= min;
+    for (const auto& [addr, row] : get_accrued_rows().oxen)
+      count += row.amount >= cryptonote::BATCH_REWARD_FACTOR;
     return count;
   }
 };

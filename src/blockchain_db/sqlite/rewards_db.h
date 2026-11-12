@@ -57,13 +57,20 @@ using block_payments = std::unordered_map<rewards_address, sql_payment>;
 // to the contributor.  Amounts are atomic.
 struct delayed_payment {
     eth::address addr;
-    int64_t amount;
-    int64_t liquidation;
+    currency_index currency = SESH_CURRENCY;
+    oxen::uint128 amount;
+    oxen::uint128 liquidation;
     uint64_t payout_height;
     uint64_t height;        // The block that added it
     uint32_t block_height;  // The block that the exit event was mined in
     uint32_t block_tx_index;
     uint32_t contributor_index;
+};
+
+// The accrued rows of both kinds at one height, each ordered by its key.
+struct accrued_rows {
+    lifetime_rows lifetime;
+    oxen_rows oxen;
 };
 
 // The service node rewards accrued to each address.
@@ -177,12 +184,10 @@ class RewardsDB {
 
         // For OXEN addresses, rewards that has been accrued but not paid out to the address yet.
         //
-        // For ETH addresses, lifetime rewards _and_ unlocked stakes for the address. (Note that,
-        // unlike Oxen addresses, these rewards never reset to zero; but rather the rewards contract
-        // keeps track of the current paid and current total and pays out the difference).
-        //
-        // For ETH addresses, this can be derived by
-        // `lifetime_unlocked_stakes + lifetime_rewards - lifetime_liquidated_stakes`
+        // For ETH addresses, lifetime rewards _and_ unlocked stakes for the address:
+        // `lifetime_unlocked_stakes + lifetime_rewards`.  (Note that, unlike Oxen addresses, these
+        // rewards never reset to zero; but rather the rewards contract keeps track of the current
+        // paid and current total and pays out the difference).
         cryptonote::reward_money amount;
 
         // For ETH addresses _only_, the total amount of tokens that were locked by this wallet and
@@ -226,7 +231,7 @@ class RewardsDB {
     // The values of every address with any, at the current height.
     std::vector<std::pair<rewards_address, wallet_info>> get_all_accrued_rewards() const;
 
-    // The accrued rows at the current height, as stored, ordered by address.
+    // The accrued rows at the current height.
     accrued_rows get_accrued_rows() const;
 
     // Passing a block height will return an array of payments that should be created in a coinbase
@@ -300,13 +305,15 @@ class RewardsDB {
 
   private:
     struct pending_block {
-        accrued_changes accrued;
+        lifetime_changes lifetime;
+        oxen_changes oxen;
         std::vector<delayed_payment> delayed;
     };
 
-    // In-memory state, which `mutex` guards
-    accrued_history history;
-    // The delayed payments still to pay out at some height of `history`.
+    // In-memory state, which `mutex` guards.  The two histories always hold the same heights.
+    lifetime_history lifetime;
+    oxen_history oxen;
+    // The delayed payments still to pay out at some height of the histories.
     std::vector<delayed_payment> delayed;
     mutable std::shared_mutex mutex;
 
@@ -323,13 +330,25 @@ class RewardsDB {
     // because the hard forks of a FAKECHAIN aren't set until the blockchain is initialized.)
     uint64_t hf19_height() const;
 
-    // The pending value of `addr`, if it has one, after the changes so far.
-    std::optional<accrued_row> pending_lookup(const rewards_address& addr) const;
-    // The pending row of `addr`, created (zeroed, with `payout_offset`) if it has none.
-    accrued_row& pending_row(
-            const rewards_address& addr, std::optional<int32_t> payout_offset = std::nullopt);
-    // Applies `f` to (a pending copy of) every row, removing those that it returns false for.
-    void update_pending_rows(const std::function<bool(accrued_row&)>& f);
+    // The rows of one address (in SESH, for the lifetime row) that a wallet_info describes.
+    struct address_rows {
+        std::optional<lifetime_row> lifetime;
+        std::optional<oxen_row> oxen;
+    };
+
+    // The pending values, if any, after the changes so far.
+    std::optional<lifetime_row> pending_lookup(const lifetime_key& key) const;
+    std::optional<oxen_row> pending_lookup(const rewards_address& addr) const;
+    // Both rows of `addr`, as pending_lookup gives them.
+    address_rows pending_rows(const rewards_address& addr) const;
+    // The pending row, created (zeroed) if there is none; an OXEN row is created with
+    // `payout_offset`.
+    lifetime_row& pending_row(const lifetime_key& key);
+    oxen_row& pending_row(const rewards_address& addr, int32_t payout_offset);
+    // Applies `f` to (a pending copy of) every row of the kind, removing those that it returns
+    // false for.
+    void update_pending_rows(const std::function<bool(lifetime_row&)>& f);
+    void update_pending_rows(const std::function<bool(oxen_row&)>& f);
 
     // Delayed payments due at `payout_height`
     block_payments delayed_payments_due(uint64_t payout_height) const;
@@ -362,10 +381,13 @@ class RewardsDB {
     std::optional<wallet_info> wallet_info_at(
             const rewards_address& address, uint64_t at_height) const;
 
+    // The rows of `addr` at `at_height`; nullopt if they are unknown (the height isn't held).
+    std::optional<address_rows> rows_at(const rewards_address& addr, uint64_t at_height) const;
+
     wallet_info make_wallet_info(
             uint64_t at_height,
             const rewards_address& addr,
-            const std::optional<accrued_row>& row,
+            const address_rows& rows,
             std::optional<hf> hf_version = std::nullopt) const;
 };
 

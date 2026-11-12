@@ -1,17 +1,17 @@
+#include "blockchain_db/sqlite/accrued_history.h"
+
 #include <gtest/gtest.h>
 
 #include <map>
-
-#include "blockchain_db/sqlite/accrued_history.h"
 
 namespace cryptonote {
 // Reaches into the history to break one of its invariants, as only a bug could.
 struct accrued_history_test_access {
     static void set_slot_height(
-            accrued_history& h, const rewards_address& addr, uint64_t slot_of, uint64_t height) {
-        h.wallets.at(addr).ring[accrued_history::slot(slot_of)].height = height;
+            oxen_history& h, const rewards_address& addr, uint64_t slot_of, uint64_t height) {
+        h.wallets.at(addr).ring[oxen_history::slot(slot_of)].height = height;
     }
-    static bool has_wallet(const accrued_history& h, const rewards_address& addr) {
+    static bool has_wallet(const oxen_history& h, const rewards_address& addr) {
         return h.wallets.count(addr);
     }
 };
@@ -19,12 +19,12 @@ struct accrued_history_test_access {
 
 namespace {
 
-using cryptonote::accrued_changes;
-using cryptonote::accrued_history;
-using cryptonote::accrued_row;
-using cryptonote::REWARDS_HISTORY;
+using cryptonote::oxen_changes;
+using cryptonote::oxen_history;
+using cryptonote::oxen_row;
 using cryptonote::rewards_address;
 using cryptonote::rewards_address_less;
+using cryptonote::REWARDS_HISTORY;
 
 rewards_address addr(uint8_t i) {
     eth::address a{};
@@ -32,15 +32,15 @@ rewards_address addr(uint8_t i) {
     return a;
 }
 
-accrued_row row(int64_t amount) {
-    return {.amount = amount, .lifetime_rewards = amount};
+oxen_row row(int64_t amount) {
+    return {.amount = amount, .payout_offset = static_cast<int32_t>(amount % 7)};
 }
 
-using state = std::map<rewards_address, accrued_row, rewards_address_less>;
+using state = std::map<rewards_address, oxen_row, rewards_address_less>;
 
 // Keeps the history and a straightforward recomputation of every height's rows side by side.
 struct model {
-    accrued_history history;
+    oxen_history history;
     std::map<uint64_t, state> expected;
 
     explicit model(uint64_t height, const state& start = {}) {
@@ -48,7 +48,7 @@ struct model {
         expected[height] = start;
     }
 
-    void advance(const accrued_changes& changes) {
+    void advance(const oxen_changes& changes) {
         auto h = history.newest() + 1;
         auto next = expected.at(h - 1);
         for (const auto& [a, r] : changes) {
@@ -71,7 +71,7 @@ struct model {
         for (auto h = history.oldest(); h <= history.newest(); h++) {
             const auto& want = expected.at(h);
             auto rows = history.snapshot_rows(h);
-            EXPECT_EQ(rows, cryptonote::accrued_rows(want.begin(), want.end())) << "height " << h;
+            EXPECT_EQ(rows, cryptonote::oxen_rows(want.begin(), want.end())) << "height " << h;
             for (uint8_t i = 0; i < 20; i++) {
                 auto r = history.lookup(addr(i), h);
                 EXPECT_TRUE(r.known) << "height " << h;
@@ -87,8 +87,8 @@ struct model {
 };
 
 // Varied changes, which differ between `round`s for the same height
-accrued_changes changes_for(uint64_t h, int round) {
-    accrued_changes c;
+oxen_changes changes_for(uint64_t h, int round) {
+    oxen_changes c;
     c[addr(h % 5)] = row(h * 100 + round);
     if (h % 3 == 0)
         c[addr(10 + h % 4)] = row(h + round);
@@ -156,7 +156,7 @@ TEST(accrued_history, removal_and_transition) {
     model m{X - 3, {{addr(0), row(1)}, {addr(1), row(2)}, {addr(2), row(3)}}};
     m.advance({{addr(0), row(11)}});
     m.advance({{addr(1), row(12)}});
-    accrued_changes transition;
+    oxen_changes transition;
     for (uint8_t i : {0, 1, 2})
         transition[addr(i)] = std::nullopt;
     for (uint8_t i : {10, 11})
@@ -184,7 +184,7 @@ TEST(accrued_history, removal_and_transition) {
 TEST(accrued_history, removed_readded_then_rewound_into_removal) {
     using access = cryptonote::accrued_history_test_access;
     model m{0, {{addr(0), row(1)}, {addr(1), row(2)}}};
-    auto tick = [&m](accrued_changes c) {
+    auto tick = [&m](oxen_changes c) {
         c[addr(1)] = row(m.history.newest() + 100);
         m.advance(c);
         m.check();
@@ -219,25 +219,26 @@ TEST(accrued_history, removed_readded_then_rewound_into_removal) {
     m.check();
 }
 
-TEST(accrued_history, payout_offset_change) {
-    // As on localdev at HF21: an OXEN row (with a payout offset) removed by the transition and
-    // added again, in the same block, without one.
-    auto with_offset = row(5);
-    with_offset.payout_offset = 3;
-    model m{20, {{addr(0), with_offset}}};
-    m.advance({});
-    m.advance({{addr(0), row(6)}});  // 22
-    m.advance({});
-    m.check();
-    EXPECT_EQ(m.history.lookup(addr(0), 21).row->payout_offset, 3);
-    EXPECT_EQ(m.history.lookup(addr(0), 22).row->payout_offset, std::nullopt);
+TEST(accrued_history, lifetime_rows_per_currency) {
+    using cryptonote::lifetime_key;
+    using cryptonote::lifetime_row;
+    auto lrow = [](uint64_t v) { return lifetime_row{.lifetime_rewards = v}; };
+    const lifetime_key a0{addr(1), 0}, a1{addr(1), 1}, b0{addr(2), 0};
 
-    m.rewind(21);
-    m.check();
-    EXPECT_EQ(m.history.snapshot_rows(21).at(0).second.payout_offset, 3);
-    m.advance({});
-    m.check();
-    EXPECT_EQ(m.history.lookup(addr(0), 22).row, with_offset);
+    cryptonote::lifetime_history h;
+    h.reset(10, {{b0, lrow(3)}, {a1, lrow(2)}});
+    h.advance(11, {{a0, lrow(1)}, {a1, lrow(20)}});
+    h.advance(12, {{a1, std::nullopt}});
+
+    EXPECT_EQ(h.lookup(a0, 11).row, lrow(1));
+    EXPECT_EQ(h.lookup(a1, 11).row, lrow(20));
+    EXPECT_FALSE(h.lookup(a0, 10).row);
+    EXPECT_FALSE(h.lookup(a1, 12).row);
+    EXPECT_EQ(h.lookup(a0, 12).row, lrow(1));
+    // Ordered by address, then currency
+    EXPECT_EQ(
+            h.snapshot_rows(11),
+            (cryptonote::lifetime_rows{{a0, lrow(1)}, {a1, lrow(20)}, {b0, lrow(3)}}));
 }
 
 TEST(accrued_history, mismatched_slot_is_unknown) {

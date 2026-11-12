@@ -1870,16 +1870,19 @@ TEST(BlockchainSQLite, rewards_failure_leaves_nothing_in_write_transaction)
   rewards.add_delayed_payments(test_stakes(0, 1, 11), 1);
   rewards.publish_block(std::nullopt, tx);
 
-  // A block whose changes are invalid (here, by making an amount negative) changes nothing
+  // A block whose changes are invalid (here, by making an OXEN batch balance negative) changes
+  // nothing
   cryptonote::block_payments payments;
-  auto& p = payments[eth::address{}];
+  auto& p = payments[cryptonote::account_public_address{}];
   p.amount = cryptonote::reward_money::from_coin(1);
   p.liquidation = cryptonote::reward_money::from_coin(2);
   rewards.add_delayed_payments(test_stakes(1, 1, 12), 2);
-  rewards.add_sn_rewards(hf::hf21_eth, payments, false);
+  rewards.add_sn_rewards(hf::hf20_eth_transition, payments, true);
   EXPECT_THROW(rewards.publish_block(std::nullopt, tx), std::exception);
   EXPECT_EQ(rewards.height, 1);
-  EXPECT_TRUE(rewards.get_accrued_rows().empty());
+  auto rows = rewards.get_accrued_rows();
+  EXPECT_TRUE(rows.lifetime.empty());
+  EXPECT_TRUE(rows.oxen.empty());
   s.db.block_wtxn_stop();
 
   EXPECT_EQ(s.committed("SELECT COUNT(*) FROM delayed_payments"), 1);
