@@ -1173,7 +1173,7 @@ class service_node_list {
         // The block leader of the block this state_t belongs to.  Only stored for HF20+ blocks
         // (before HF20 the winner is in the block's miner tx).  See `get_block_leader()` for a
         // method that works both before and after HF20.
-        crypto::public_key block_leader;
+        crypto::public_key block_leader = crypto::null<crypto::public_key>;
 
         // blockchaindb-global-transaction-index => confirmation metadata of unconfirmed L2 state
         // changes.  This is an *ordered* map because confirmation votes in a pulse block depend on

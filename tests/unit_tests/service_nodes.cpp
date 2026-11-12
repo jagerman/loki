@@ -626,6 +626,33 @@ TEST(service_nodes, pulse_signatures_check_can_be_skipped)
   EXPECT_FALSE(verify(false));
 }
 
+// The service node list stores quorums-only states built from a fresh state_t given only the
+// quorums and height, so the block leader they serialize must come from the state_t's own
+// initialisation rather than whatever memory it was constructed in.
+TEST(service_nodes, quorums_only_state_has_null_block_leader)
+{
+  using state_t = service_nodes::service_node_list::state_t;
+
+  // Written through volatile so that the poison isn't treated as a dead store to storage whose
+  // object lifetime hasn't begun yet (GCC's -flifetime-dse can drop a plain memset here).
+  alignas(state_t) unsigned char storage[sizeof(state_t)];
+  volatile unsigned char* poison = storage;
+  for (size_t i = 0; i < sizeof(storage); i++)
+    poison[i] = 0xAA;
+
+  service_nodes::quorum_manager quorums;
+  quorums.pulse = std::make_shared<service_nodes::quorum>();
+
+  auto* state = new (storage) state_t{nullptr};
+  state->only_loaded_quorums = true;
+  state->quorums = quorums;
+  state->height = 1234;
+
+  EXPECT_EQ(state->block_leader, crypto::null<crypto::public_key>);
+
+  state->~state_t();
+}
+
 // Every network leaves L2_MAX_PRODUCER_LAG_BLOCKS at its default of twice L2_TRACKER_SAFE_BLOCKS.
 static_assert(std::ranges::all_of(cryptonote::ALL_NETWORKS, [](auto net) {
   const auto& config = cryptonote::get_config(net);
