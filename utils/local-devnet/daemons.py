@@ -308,10 +308,10 @@ class Daemon(RPCDaemon):
         json                         = self.json_rpc("get_accrued_rewards", {"addresses": addresses}).json()
         balance_array                = json['result']['balances']
         result: list[AccruedRewards] = []
-        for address, balance in balance_array.items():
+        for entry in balance_array:
             item         = AccruedRewards()
-            item.address = address
-            item.balance = balance
+            item.address = entry['address']
+            item.balance = entry['amount']
             result.append(item)
         return result
 
