@@ -8,6 +8,10 @@
 #include "oxen_economy.h"
 #include "service_node_voting.h"
 
+namespace cryptonote {
+struct network_config;
+}
+
 namespace service_nodes {
 
 // validate_registration* and convert_registration_args functions throws this on error:
@@ -261,6 +265,18 @@ inline constexpr std::span<const proof_version> MIN_UPTIME_PROOF_VERSIONS(
         default: return MIN_UPTIME_PROOF_VERSIONS_TESTNET;
     }
 }
+
+enum class proof_component { none, lokinet, storage_server, session_router };
+
+// Returns the first of lokinet, storage server and session router (in that order) that the network
+// runs (per `netconf`'s HAVE_* flags) and whose version in an uptime proof is below its minimum in
+// `min`; or `none` if all of them are new enough.
+proof_component outdated_proof_component(
+        const proof_version& min,
+        const std::array<uint16_t, 3>& lokinet_version,
+        const std::array<uint16_t, 3>& storage_server_version,
+        const std::array<uint16_t, 3>& session_router_version,
+        const cryptonote::network_config& netconf);
 
 using swarm_id_t = uint64_t;
 inline constexpr swarm_id_t UNASSIGNED_SWARM_ID = UINT64_MAX;

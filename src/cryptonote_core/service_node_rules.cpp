@@ -13,6 +13,7 @@
 #include "common/uint128.h"
 #include "cryptonote_basic/hardfork.h"
 #include "cryptonote_config.h"
+#include "network_config/network_config.h"
 #include "networks.h"
 #include "oxen_economy.h"
 
@@ -343,6 +344,21 @@ uint64_t get_min_node_contribution(
 
     const size_t num_contributions_remaining_avail = max_contributors - num_contributions;
     return needed / num_contributions_remaining_avail;
+}
+
+proof_component outdated_proof_component(
+        const proof_version& min,
+        const std::array<uint16_t, 3>& lokinet_version,
+        const std::array<uint16_t, 3>& storage_server_version,
+        const std::array<uint16_t, 3>& session_router_version,
+        const cryptonote::network_config& netconf) {
+    if (netconf.HAVE_LOKINET && lokinet_version < min.lokinet)
+        return proof_component::lokinet;
+    if (netconf.HAVE_STORAGE_SERVER && storage_server_version < min.storage_server)
+        return proof_component::storage_server;
+    if (netconf.HAVE_SESSION_ROUTER && session_router_version < min.session_router)
+        return proof_component::session_router;
+    return proof_component::none;
 }
 
 std::optional<double> parse_fee_percent(std::string_view fee) {

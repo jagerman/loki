@@ -758,3 +758,34 @@ TEST(pulse, l2_reward_check_reward)
   c.rate = std::nullopt;
   EXPECT_EQ(pulse::check_l2_reward(c).result, l2_outcome::rate_unknown);
 }
+
+TEST(service_nodes, outdated_proof_component)
+{
+  using service_nodes::outdated_proof_component;
+  using service_nodes::proof_component;
+  const service_nodes::proof_version min{
+      {cryptonote::hf::hf21_eth, 0}, {11, 0, 0}, {0, 9, 14}, {2, 12, 0}, {1, 1, 0}};
+  const auto& mainnet = cryptonote::get_config(cryptonote::network_type::MAINNET);
+  const auto& localdev = cryptonote::get_config(cryptonote::network_type::LOCALDEV);
+  ASSERT_TRUE(mainnet.HAVE_LOKINET && mainnet.HAVE_STORAGE_SERVER && mainnet.HAVE_SESSION_ROUTER);
+  ASSERT_FALSE(localdev.HAVE_LOKINET || localdev.HAVE_STORAGE_SERVER || localdev.HAVE_SESSION_ROUTER);
+
+  const std::array<uint16_t, 3> lokinet{0, 9, 14}, storage{2, 12, 0};
+
+  // On a network with a session router, its version is checked: one below the minimum is
+  // rejected even when the storage server version is fine, and one at or above it accepted.
+  EXPECT_EQ(outdated_proof_component(min, lokinet, storage, {1, 0, 9}, mainnet), proof_component::session_router);
+  EXPECT_EQ(outdated_proof_component(min, lokinet, storage, {0, 0, 0}, mainnet), proof_component::session_router);
+  EXPECT_EQ(outdated_proof_component(min, lokinet, storage, {1, 1, 0}, mainnet), proof_component::none);
+  EXPECT_EQ(outdated_proof_component(min, lokinet, storage, {1, 2, 0}, mainnet), proof_component::none);
+
+  // The other two components, in order
+  EXPECT_EQ(outdated_proof_component(min, {0, 9, 13}, storage, {1, 1, 0}, mainnet), proof_component::lokinet);
+  EXPECT_EQ(outdated_proof_component(min, lokinet, {2, 11, 9}, {1, 1, 0}, mainnet), proof_component::storage_server);
+  EXPECT_EQ(outdated_proof_component(min, {0, 9, 13}, {2, 11, 9}, {1, 0, 0}, mainnet), proof_component::lokinet);
+  EXPECT_EQ(outdated_proof_component(min, lokinet, {2, 11, 9}, {1, 0, 0}, mainnet), proof_component::storage_server);
+
+  // A network without these components ignores their versions
+  EXPECT_EQ(outdated_proof_component(min, lokinet, storage, {0, 0, 0}, localdev), proof_component::none);
+  EXPECT_EQ(outdated_proof_component(min, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}, localdev), proof_component::none);
+}

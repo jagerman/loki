@@ -6292,38 +6292,43 @@ bool service_node_list::handle_uptime_proof(
                         vers.second);
                 return false;
             }
-            if (netconf.HAVE_LOKINET && proof->lokinet_version < min.lokinet) {
-                log::debug(
-                        logcat,
-                        "Rejecting uptime proof from {}: v{}+ lokinet version is required for "
-                        "v{}.{}+ network proofs",
-                        proof->pubkey_ed25519,
-                        tools::join(".", min.lokinet),
-                        static_cast<int>(vers.first),
-                        vers.second);
-                return false;
-            }
-            if (netconf.HAVE_STORAGE_SERVER && proof->storage_server_version < min.storage_server) {
-                log::debug(
-                        logcat,
-                        "Rejecting uptime proof from {}: v{}+ storage server version is "
-                        "required for v{}.{}+ network proofs",
-                        proof->pubkey_ed25519,
-                        tools::join(".", min.storage_server),
-                        static_cast<int>(vers.first),
-                        vers.second);
-                return false;
-            }
-            if (netconf.HAVE_SESSION_ROUTER && proof->storage_server_version < min.session_router) {
-                log::debug(
-                        logcat,
-                        "Rejecting uptime proof from {}: v{}+ storage server version is "
-                        "required for v{}.{}+ network proofs",
-                        proof->pubkey_ed25519,
-                        tools::join(".", min.storage_server),
-                        static_cast<int>(vers.first),
-                        vers.second);
-                return false;
+            switch (outdated_proof_component(
+                    min,
+                    proof->lokinet_version,
+                    proof->storage_server_version,
+                    proof->session_router_version,
+                    netconf)) {
+                case proof_component::none: break;
+                case proof_component::lokinet:
+                    log::debug(
+                            logcat,
+                            "Rejecting uptime proof from {}: v{}+ lokinet version is required for "
+                            "v{}.{}+ network proofs",
+                            proof->pubkey_ed25519,
+                            tools::join(".", min.lokinet),
+                            static_cast<int>(vers.first),
+                            vers.second);
+                    return false;
+                case proof_component::storage_server:
+                    log::debug(
+                            logcat,
+                            "Rejecting uptime proof from {}: v{}+ storage server version is "
+                            "required for v{}.{}+ network proofs",
+                            proof->pubkey_ed25519,
+                            tools::join(".", min.storage_server),
+                            static_cast<int>(vers.first),
+                            vers.second);
+                    return false;
+                case proof_component::session_router:
+                    log::debug(
+                            logcat,
+                            "Rejecting uptime proof from {}: v{}+ session router version is "
+                            "required for v{}.{}+ network proofs",
+                            proof->pubkey_ed25519,
+                            tools::join(".", min.session_router),
+                            static_cast<int>(vers.first),
+                            vers.second);
+                    return false;
             }
         }
     }
