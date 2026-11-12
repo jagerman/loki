@@ -4044,7 +4044,6 @@ struct service_node_list::state_t::block_updater {
         std::vector<pubkey_and_sninfo> pulse_candidates;
         std::vector<crypto::public_key> expired_nodes;
         crypto::public_key block_leader;
-        size_t payable_node_count;
         size_t active_snode_size;
     } pre_block_precomputed{};
 
@@ -4109,10 +4108,6 @@ void service_node_list::state_t::block_updater::precompute_pre_block_data() {
             continue;
 
         pre_block_precomputed.active_snode_size++;
-        if (hf_version >= hf::hf19_reward_batching) {
-            if (info->is_payable(block.get_height(), nettype))
-                pre_block_precomputed.payable_node_count++;
-        }
 
         // NOTE: Find the block leader
         auto waiting_since = std::make_tuple(
@@ -4558,9 +4553,6 @@ void service_node_list::state_t::block_updater::process_transactions() {
 }
 
 void service_node_list::state_t::block_updater::build_post_block_lists() {
-    // NOTE: Calculate both lists in one loop
-    result.payable_nodes_hf19_onwards.reserve(pre_block_precomputed.payable_node_count);
-
     ZoneScopedN("Post-block calc active/decomm SN list");
     post_block_active_snode_list.reserve(state.service_nodes_infos.size());
     for (auto it : state.service_nodes_infos) {
@@ -4572,11 +4564,6 @@ void service_node_list::state_t::block_updater::build_post_block_lists() {
             if (info->is_decommissioned() && info->is_fully_funded())
                 post_block_decomm_snode_list.push_back(it.first);
         }
-
-        if (hf_version >= hf::hf19_reward_batching) {
-            if (info->is_payable(block.get_height(), nettype))
-                result.payable_nodes_hf19_onwards.push_back(it.first);
-        }
     }
     std::sort(
             post_block_active_snode_list.begin(),
@@ -4585,6 +4572,14 @@ void service_node_list::state_t::block_updater::build_post_block_lists() {
                 return lhs.pubkey < rhs.pubkey;
             });
     std::sort(post_block_decomm_snode_list.begin(), post_block_decomm_snode_list.end());
+
+    // (Payable nodes are active ones, so this keeps the active list's pubkey order.)
+    if (hf_version >= hf::hf19_reward_batching) {
+        result.payable_nodes.reserve(post_block_active_snode_list.size());
+        for (const auto& [pubkey, info] : post_block_active_snode_list)
+            if (info->is_payable(block.get_height(), nettype))
+                result.payable_nodes.emplace_back(pubkey, info);
+    }
 }
 
 void service_node_list::state_t::block_updater::update_swarms() {

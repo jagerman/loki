@@ -1756,15 +1756,11 @@ void RewardsDB::reward_handler(
     // Step 3: Iterate over the payable (active for >=24h) N service nodes and pay each node 1/N
     // fraction of the total block reward.
     reward_money per_sn_reward;
-    if (const auto N = block_add.payable_nodes_hf19_onwards.size())
+    if (const auto N = block_add.payable_nodes.size())
         per_sn_reward = block_reward / N;
 
-    for (const auto& node_pubkey : block_add.payable_nodes_hf19_onwards)
-        add_rewards(
-                block.major_version,
-                per_sn_reward,
-                *sn_state.service_nodes_infos.at(node_pubkey),
-                payments);
+    for (const auto& [pubkey, info] : block_add.payable_nodes)
+        add_rewards(block.major_version, per_sn_reward, *info, payments);
 
     auto delayed = delayed_payments_due(block.get_height());
     if (block.major_version >= hf::hf21_eth)

@@ -267,15 +267,6 @@ struct delayed_stake {
     uint64_t payout_height;
 };
 
-struct block_add_result {
-    // List of payable nodes. Populated when the block height is >= HF19, empty
-    // otherwise
-    std::vector<crypto::public_key> payable_nodes_hf19_onwards;
-    std::vector<eth_stake> locked_stakes;
-    std::vector<eth_stake> purged_stakes;
-    std::vector<delayed_stake> exited_stakes;
-};
-
 struct service_node_info  // registration information
 {
     enum class version_t : uint8_t {
@@ -482,6 +473,14 @@ struct service_node_address {
 using pubkey_and_sninfo = std::pair<crypto::public_key, std::shared_ptr<const service_node_info>>;
 using service_nodes_infos_t =
         std::unordered_map<crypto::public_key, std::shared_ptr<const service_node_info>>;
+
+struct block_add_result {
+    // The payable nodes after the block, sorted by pubkey; empty before HF19.
+    std::vector<pubkey_and_sninfo> payable_nodes;
+    std::vector<eth_stake> locked_stakes;
+    std::vector<eth_stake> purged_stakes;
+    std::vector<delayed_stake> exited_stakes;
+};
 
 struct service_node_pubkey_info {
     crypto::public_key pubkey;
