@@ -252,12 +252,17 @@ class Daemon(RPCDaemon):
     def txpool_hashes(self):
         return [x['id_hash'] for x in self.rpc("/get_transaction_pool").json()['transactions']]
 
-    def ping(self, *, storage=True, lokinet=True):
-        """Sends fake storage server and lokinet pings to the running oxend"""
+    def ping(self, *, storage=True, lokinet=True, session_router=True):
+        """Sends fake storage server, lokinet and session router pings to the running oxend"""
+        # Each reports its service's current major version with a high minor and patch, so that the
+        # pings stay above oxend's minimum versions as those get bumped within a major version.
+        pubkey = self.get_service_keys().ed25519_pubkey
         if storage:
-            self.json_rpc("storage_server_ping", { "version": [2, 5, 0], "https_port": 0, "omq_port": 0, "pubkey_ed25519": self.get_service_keys().ed25519_pubkey})
+            self.json_rpc("storage_server_ping", { "version": [2, 99, 99], "https_port": 0, "omq_port": 0, "pubkey_ed25519": pubkey})
         if lokinet:
-            self.json_rpc("lokinet_ping", { "version": [9,9,9] })
+            self.json_rpc("lokinet_ping", { "version": [0, 99, 99], "pubkey_ed25519": pubkey })
+        if session_router:
+            self.json_rpc("session_router_ping", { "version": [1, 99, 99], "pubkey_ed25519": pubkey })
 
     def send_uptime_proof(self):
         """Triggerst test uptime proof"""
