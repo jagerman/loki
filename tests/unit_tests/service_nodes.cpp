@@ -789,3 +789,18 @@ TEST(service_nodes, outdated_proof_component)
   EXPECT_EQ(outdated_proof_component(min, lokinet, storage, {0, 0, 0}, localdev), proof_component::none);
   EXPECT_EQ(outdated_proof_component(min, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}, localdev), proof_component::none);
 }
+
+TEST(service_nodes, reward_token_addresses)
+{
+  for (auto net : cryptonote::ALL_NETWORKS) {
+    const auto& config = cryptonote::get_config(net);
+    eth::address sesh, fold;
+    EXPECT_TRUE(tools::try_load_from_hex_guts(config.ETHEREUM_SESH_TOKEN, sesh)) << config.ETHEREUM_SESH_TOKEN;
+    EXPECT_TRUE(tools::try_load_from_hex_guts(config.ETHEREUM_FOLD_TOKEN, fold)) << config.ETHEREUM_FOLD_TOKEN;
+    EXPECT_NE(sesh, fold) << cryptonote::network_type_to_string(net);
+  }
+  const auto& mainnet = cryptonote::get_config(cryptonote::network_type::MAINNET);
+  const auto& fakechain = cryptonote::get_config(cryptonote::network_type::FAKECHAIN);
+  EXPECT_EQ(fakechain.ETHEREUM_SESH_TOKEN, mainnet.ETHEREUM_SESH_TOKEN);
+  EXPECT_EQ(fakechain.ETHEREUM_FOLD_TOKEN, mainnet.ETHEREUM_FOLD_TOKEN);
+}

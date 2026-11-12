@@ -9,7 +9,7 @@ namespace cryptonote {
 
 namespace config {
     inline constexpr auto L2_BLOCK_TIME = 250ms;
-}
+}  // namespace config
 
 struct network_config final {
     // The network type of this config.
@@ -181,6 +181,9 @@ struct network_config final {
     const uint32_t ETHEREUM_CHAIN_ID;
     const std::string_view ETHEREUM_REWARDS_CONTRACT;
     const std::string_view ETHEREUM_POOL_CONTRACT;
+    // The token addresses of the SESH and FOLD reward currencies.
+    const std::string_view ETHEREUM_SESH_TOKEN;
+    const std::string_view ETHEREUM_FOLD_TOKEN;
 
     // How frequently the reward rate gets recomputed for inclusion into Oxen blocks.  An Oxen block
     // that has a l2_height of x must include the reward computed at the highest block height <= x

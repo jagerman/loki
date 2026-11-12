@@ -82,6 +82,9 @@ inline constexpr network_config config{
         .ETHEREUM_CHAIN_ID = 42161,  // Arbitrum Mainnet
         .ETHEREUM_REWARDS_CONTRACT = "0xDa11D8E9EDE9c5A1a40A5D1cF3A5278bAd139f07",
         .ETHEREUM_POOL_CONTRACT = "0x35FD198cAEa28457AA0C47b2777F944c634810CF",
+        // TODO: placeholders while devnet is dormant
+        .ETHEREUM_SESH_TOKEN = "0xfedcba9876543210fedcba9876543210fedcba98",
+        .ETHEREUM_FOLD_TOKEN = "0x0123456789abcdef0123456789abcdef01234567",
         .L2_REWARD_POOL_UPDATE_BLOCKS = testnet::config.L2_REWARD_POOL_UPDATE_BLOCKS,
         .L2_TRACKER_SAFE_BLOCKS = mainnet::config.L2_TRACKER_SAFE_BLOCKS,
         .L2_NODE_LIST_PURGE_BLOCKS = 10min / L2_BLOCK_TIME,

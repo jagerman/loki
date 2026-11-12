@@ -84,6 +84,9 @@ inline constexpr network_config config{
         .ETHEREUM_CHAIN_ID = 421614,  // Arbitrum Sepolia
         .ETHEREUM_REWARDS_CONTRACT = "0x0B5C58A27A41D5fE3FF83d74060d761D7dDDc1D2",
         .ETHEREUM_POOL_CONTRACT = "0x8D69Bb9D7b03993234bfd221aCB391Db597a920a",
+        // TODO: placeholders until testnet is rebooted with new addresses
+        .ETHEREUM_SESH_TOKEN = "0xfedcba9876543210fedcba9876543210fedcba98",
+        .ETHEREUM_FOLD_TOKEN = "0x0123456789abcdef0123456789abcdef01234567",
         // Sepolia arbitrum sometimes slows down below the typical 250ms seen on mainnet, so for
         // testnet/devnet we shorten this to a quarter compared to mainnet:
         .L2_REWARD_POOL_UPDATE_BLOCKS = mainnet::config.L2_REWARD_POOL_UPDATE_BLOCKS / 4,
