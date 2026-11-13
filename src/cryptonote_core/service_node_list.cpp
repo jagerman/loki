@@ -377,7 +377,9 @@ static void verify_rewards_db_values(
         [[maybe_unused]] const service_node_list::state_t& state) {
 #if !defined(NDEBUG)
     cryptonote::RewardsDB& db = blockchain.rewards_db();
-    if (blockchain.get_network_version() >= hf::hf21_eth && db.height == state.height) {
+    // (The hard fork of the state being checked, which is behind the chain's top on a restart that
+    // has blocks to replay.)
+    if (blockchain.get_network_version(state.height) >= hf::hf21_eth && db.height == state.height) {
         struct pubkey_stake {
             crypto::ed25519_public_key pubkey;  // The SN pubkey
             uint64_t stake;                     // Amount staked for SN pubkey for the ETH address
