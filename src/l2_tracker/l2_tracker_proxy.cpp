@@ -594,7 +594,7 @@ void L2Tracker::proxy_request_state(oxenmq::ConnectionID conn, bool purge_state)
     proxy_request_generic(
             conn,
             purge_state ? "l2_proxy.purge_state" : "l2_proxy.state",
-            "{}"_format(L2PurgeState::MAX_VERSION),
+            "{}"_format(purge_state ? L2PurgeState::MAX_VERSION : L2State::MAX_VERSION),
             purge_state ? "L2 purge state"sv : "L2 state"sv,
             id,
             [this, purge_state](

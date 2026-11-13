@@ -9,8 +9,11 @@
 #include <forward_list>
 #include <ranges>
 #include <shared_mutex>
+#include <span>
 #include <unordered_set>
+#include <vector>
 
+#include "common/uint128.h"
 #include "crypto/crypto.h"
 #include "crypto/eth.h"
 #include "events.h"
@@ -27,9 +30,29 @@ struct public_key;
 
 namespace eth {
 
+// A currency's reward rate in a reading of the reward pool: its block reward, in its atomic units.
+struct currency_rate {
+    eth::address token;
+    oxen::uint128 per_block;
+
+    bool operator==(const currency_rate&) const = default;
+};
+
+// The currencies and rates in an ABI-encoded `CurrencyRate[]` (what the pool's `rewardRates()`
+// returns), or nullopt if it isn't one.  An empty result is no currencies.  A rate of 2^128 or more
+// reads as 0, and a token listed more than once is read from its first entry.
+std::optional<std::vector<currency_rate>> parse_reward_rates(std::span<const std::byte> abi);
+
+// Whether the L2 tracker reads the pool's rewardRates() when the next block to be added is at
+// `next_height`.  Only HF23 blocks (their template, their pulse validation and their pool rate
+// votes) use the reading, each of the slot of a recent L2 height, which the tracker keeps; so it
+// reads them from one block before the first HF23 block, giving the tracker a block's time to have
+// the reading for the first one, and never on a network with no HF23 scheduled.
+bool reads_currency_rates(cryptonote::network_type nettype, uint64_t next_height);
+
 struct L2State {
     static constexpr uint8_t MIN_VERSION = 1;
-    static constexpr uint8_t MAX_VERSION = 1;
+    static constexpr uint8_t MAX_VERSION = 2;
     uint8_t version = MAX_VERSION;
     uint64_t chain_id;
     std::string rewards_contract;
@@ -44,6 +67,11 @@ struct L2State {
     RecentEvents<event::StakingRequirementUpdated> recent_req_changes;
 
     std::map<uint64_t, uint64_t> reward_rate;
+
+    // From version 2: each reward slot's reading of every currency's rate (`rewardRates()`), in
+    // the pool's order.  A slot without an entry hasn't been read; an empty one is a reading of no
+    // currencies (which a pool from before `rewardRates()` gives).
+    std::map<uint64_t, std::vector<currency_rate>> reward_rates;
 };
 
 struct L2PurgeState {
@@ -144,6 +172,9 @@ class L2Tracker {
     void set_height(uint64_t new_height, bool take_lock = true);
     void update_height();
     void update_rewards(std::optional<std::forward_list<uint64_t>> more = std::nullopt);
+    // The second part of updating a reward slot's readings (from when reads_currency_rates): every
+    // currency's rate, then on with the rest of `more`.
+    void update_reward_rates(uint64_t r_height, std::optional<std::forward_list<uint64_t>> more);
     void update_logs();
     void update_purge_list(bool curr_height_fallback = false);
     void update_done(bool complete = true);
@@ -284,6 +315,10 @@ class L2Tracker {
     // L2 height).  (Note that L2 reward rates only change on L2 block heights divisible by
     // L2_REWARD_POOL_UPDATE_BLOCKS, not on every block).
     std::optional<uint64_t> get_reward_rate(uint64_t height) const;
+
+    // Returns the reading of every currency's rate for the given L2 height (as get_reward_rate, but
+    // from the pool's `rewardRates()`), or nullopt if we don't have it.
+    std::optional<std::vector<currency_rate>> get_reward_rates(uint64_t height) const;
 
     // Returns the latest L2 height we know about, i.e. from previous provider updates.
     struct L2Heights {

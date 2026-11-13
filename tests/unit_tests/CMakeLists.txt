@@ -56,6 +56,7 @@ add_executable(unit_tests
   levin_connection.cpp
   levin_frame.cpp
   levin_kv.cpp
+  l2_reward_rates.cpp
   levin_kv_compat.cpp
   logging.cpp
   oxen_name_system.cpp

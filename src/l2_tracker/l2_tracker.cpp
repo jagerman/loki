@@ -6,18 +6,22 @@
 #include <crypto/crypto.h>
 #include <crypto/eth.h>
 #include <cryptonote_basic/cryptonote_format_utils.h>
+#include <cryptonote_basic/hardfork.h>
 #include <cryptonote_core/cryptonote_core.h>
 #include <fmt/color.h>
 #include <logging/oxen_logger.h>
 #include <oxenmq/oxenmq.h>
 
+#include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <mutex>
 #include <oxen/log.hpp>
 #include <type_traits>
 #include <utility>
 #include <variant>
 
+#include "common/uint128_format.h"
 #include "contracts.h"
 #include "events.h"
 #include "l2_tracker_proxy.h"
@@ -162,6 +166,8 @@ void L2Tracker::prune_old_states() {
     state.recent_req_changes.expire(expiry);
     auto reward_exp = reward_height(expiry, core.get_net_config().L2_REWARD_POOL_UPDATE_BLOCKS);
     state.reward_rate.erase(state.reward_rate.begin(), state.reward_rate.lower_bound(reward_exp));
+    state.reward_rates.erase(
+            state.reward_rates.begin(), state.reward_rates.lower_bound(reward_exp));
 }
 
 void L2Tracker::set_height(uint64_t l2_height, bool take_lock) {
@@ -393,6 +399,8 @@ void L2Tracker::update_rewards(std::optional<std::forward_list<uint64_t>> more) 
     // remove it from the list, then recurse (as needed) until more is empty.
     if (!more) {
         const auto reward_update_blocks = core.get_net_config().L2_REWARD_POOL_UPDATE_BLOCKS;
+        const bool currency_rates = reads_currency_rates(
+                core.blockchain.nettype(), core.blockchain.get_current_blockchain_height());
         std::forward_list<uint64_t> need;
         {
             std::shared_lock lock{mutex};
@@ -401,7 +409,8 @@ void L2Tracker::update_rewards(std::optional<std::forward_list<uint64_t>> more) 
                          reward_update_blocks);
                  r_height <= state.latest_height;
                  r_height += reward_update_blocks) {
-                if (!state.reward_rate.count(r_height))
+                if (!state.reward_rate.count(r_height) ||
+                    (currency_rates && !state.reward_rates.count(r_height)))
                     need.push_front(r_height);
             }
             log::debug(
@@ -476,17 +485,145 @@ void L2Tracker::update_rewards(std::optional<std::forward_list<uint64_t>> more) 
                     return update_done(false);
                 }
 
-                log::debug(
-                        logcat,
-                        "Finished querying reward for height {}, there is more: {}",
-                        r_height,
-                        more->empty() ? "no" : "yes");
+                if (reads_currency_rates(
+                            core.blockchain.nettype(),
+                            core.blockchain.get_current_blockchain_height()))
+                    update_reward_rates(r_height, std::move(more));
+                else if (!more->empty())
+                    update_rewards(std::move(more));
+                else
+                    update_logs();
+            },
+            "0x{:x}"_format(r_height));
+}
+
+void L2Tracker::update_reward_rates(
+        uint64_t r_height, std::optional<std::forward_list<uint64_t>> more) {
+    std::shared_lock lock{mutex};
+    provider->callReadFunctionAsync(
+            core.get_net_config().ETHEREUM_POOL_CONTRACT,
+            "0x{:x}"_format(contract::call::Pool_rewardRates),
+            [this, r_height, more = std::move(more)](
+                    ethyl::Provider::json_response response) mutable {
+                std::optional<std::vector<currency_rate>> rates;
+                if (auto* err = std::get_if<ethyl::Provider::JsonRpcError>(&response)) {
+                    // A pool from before rewardRates() has no such function: it pays no currencies
+                    // through it.  (The reading is only taken from just before HF23, by when the
+                    // pool should have been upgraded.)
+                    if (err->is_execution_reverted()) {
+                        log::warning(
+                                logcat,
+                                "The reward pool contract {} has no rewardRates() (it has not been "
+                                "upgraded): reading no currencies for L2 height {}",
+                                core.get_net_config().ETHEREUM_POOL_CONTRACT,
+                                r_height);
+                        rates.emplace();
+                    } else
+                        log::warning(
+                                logcat,
+                                "Error response fetching reward rates for height {}: {} ({})",
+                                r_height,
+                                err->message,
+                                err->code);
+                } else if (auto* json = std::get_if<nlohmann::json>(&response)) {
+                    auto hex = json->is_string() ? tools::hex_span(json->get<std::string_view>())
+                                                 : std::span<const char>{};
+                    if (json->is_string() && hex.size() % 2 == 0 &&
+                        oxenc::is_hex(hex.begin(), hex.end())) {
+                        std::vector<std::byte> abi(hex.size() / 2);
+                        oxenc::from_hex(hex.begin(), hex.end(), abi.begin());
+                        rates = parse_reward_rates(abi);
+                    }
+                    if (!rates)
+                        log::warning(logcat, "Unparseable reward rates result: {}", json->dump());
+                } else
+                    log::warning(logcat, "Failed to fetch reward rates for height {}", r_height);
+
+                // As for the SESH reward rate (see update_rewards)
+                if (!rates) {
+                    log::warning(
+                            logcat,
+                            "Not updating L2 logs past height {} until its reward rates are "
+                            "fetched",
+                            r_height);
+                    return update_done(false);
+                }
+                if (log::get_level(logcat) <= log::Level::debug) {
+                    std::string list;
+                    for (const auto& r : *rates)
+                        fmt::format_to(std::back_inserter(list), " {}={}", r.token, r.per_block);
+                    log::debug(
+                            logcat,
+                            "Contract reward rates for L2 heights {}-{}: {} currencies:{}",
+                            r_height,
+                            r_height + core.get_net_config().L2_REWARD_POOL_UPDATE_BLOCKS - 1,
+                            rates->size(),
+                            list);
+                }
+                {
+                    std::lock_guard lock{mutex};
+                    state.reward_rates[r_height] = std::move(*rates);
+                }
+
                 if (!more->empty())
                     update_rewards(std::move(more));
                 else
                     update_logs();
             },
             "0x{:x}"_format(r_height));
+}
+
+bool reads_currency_rates(cryptonote::network_type nettype, uint64_t next_height) {
+    auto hf23 = cryptonote::hard_fork_begins(nettype, cryptonote::feature::CURRENCY_RATES);
+    return hf23 && next_height + 1 >= *hf23;
+}
+
+std::optional<std::vector<currency_rate>> parse_reward_rates(std::span<const std::byte> abi) {
+    // A dynamic array of (address, uint256): the offset of the array, then at that offset its
+    // length, then each element as two 32-byte words (the address left-padded with zeros).
+    constexpr size_t WORD = 32;
+    if (abi.empty())
+        return std::vector<currency_rate>{};
+    auto word = [&abi](size_t offset) { return abi.subspan(offset, WORD); };
+    // A word as a uint64_t, if it holds one (an offset or a length always does)
+    auto small = [&](size_t offset) -> std::optional<uint64_t> {
+        auto w = word(offset);
+        for (size_t i = 0; i < WORD - 8; i++)
+            if (w[i] != std::byte{0})
+                return std::nullopt;
+        return oxenc::load_big_to_host<uint64_t>(w.data() + WORD - 8);
+    };
+    if (abi.size() % WORD != 0 || abi.size() < 2 * WORD)
+        return std::nullopt;
+    auto start = small(0);
+    if (!start || *start % WORD != 0 || *start > abi.size() - WORD)
+        return std::nullopt;
+    auto count = small(*start);
+    const size_t first = *start + WORD;
+    if (!count || *count > (abi.size() - first) / (2 * WORD))
+        return std::nullopt;
+
+    std::vector<currency_rate> rates;
+    for (size_t i = 0; i < *count; i++) {
+        auto token_word = word(first + 2 * WORD * i);
+        auto rate_word = word(first + 2 * WORD * i + WORD);
+        for (size_t j = 0; j < WORD - sizeof(eth::address); j++)
+            if (token_word[j] != std::byte{0})
+                return std::nullopt;
+        currency_rate r;
+        std::memcpy(
+                r.token.data(),
+                token_word.data() + WORD - sizeof(eth::address),
+                sizeof(eth::address));
+        bool fits = true;
+        for (size_t j = 0; j < WORD - 16; j++)
+            fits = fits && rate_word[j] == std::byte{0};
+        if (fits)
+            r.per_block = oxen::uint128::from_be(rate_word.last<16>());
+        if (std::ranges::none_of(rates, [&r](const auto& x) { return x.token == r.token; }))
+            rates.push_back(r);
+    }
+    return rates;
 }
 
 void L2Tracker::update_logs() {
@@ -947,6 +1084,15 @@ std::optional<uint64_t> L2Tracker::get_reward_rate(uint64_t height) const {
     if (auto it = state.reward_rate.find(
                 reward_height(height, core.get_net_config().L2_REWARD_POOL_UPDATE_BLOCKS));
         it != state.reward_rate.end())
+        return it->second;
+    return std::nullopt;
+}
+
+std::optional<std::vector<currency_rate>> L2Tracker::get_reward_rates(uint64_t height) const {
+    std::shared_lock lock{mutex};
+    if (auto it = state.reward_rates.find(
+                reward_height(height, core.get_net_config().L2_REWARD_POOL_UPDATE_BLOCKS));
+        it != state.reward_rates.end())
         return it->second;
     return std::nullopt;
 }

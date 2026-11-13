@@ -17,9 +17,16 @@
 namespace eth {
 
 template <class Archive>
+void serialize_object(Archive& ar, currency_rate& r) {
+    field(ar, "token", r.token);
+    field_varint(ar, "per_block", r.per_block);
+}
+
+template <class Archive>
 void serialize_object(Archive& ar, L2State& l2) {
     field(ar, "#", l2.version);
-    if (Archive::is_deserializer && l2.version != 1)
+    if (Archive::is_deserializer &&
+        (l2.version < L2State::MIN_VERSION || l2.version > L2State::MAX_VERSION))
         throw std::runtime_error{
                 "Don't know how to deserialize v{} L2 state data"_format(l2.version)};
 
@@ -32,6 +39,8 @@ void serialize_object(Archive& ar, L2State& l2) {
     // serialization is sent frequently when proxying:
     // field(ar, "contract_bls_pubkeys", l2.in_contract);
     field(ar, "reward_rate", l2.reward_rate);
+    if (l2.version >= 2)
+        field(ar, "reward_rates", l2.reward_rates);
     {
         if constexpr (Archive::is_serializer)
             ar.tag("recent_events");
