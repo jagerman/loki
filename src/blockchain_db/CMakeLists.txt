@@ -33,6 +33,7 @@ oxen_add_library(blockchain_db
   lmdb/db_lmdb.cpp
   sqlite/accrued_history.cpp
   sqlite/blockchain_sqlite.cpp
+  sqlite/reward_weights.cpp
   sqlite/rewards_db.cpp
   sqlite/snapshots.cpp
   )

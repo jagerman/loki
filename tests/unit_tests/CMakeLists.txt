@@ -74,6 +74,7 @@ add_executable(unit_tests
   parse_address.cpp
   peer_history.cpp
   random.cpp
+  reward_weights.cpp
   rpc_history.cpp
   rpc_responder.cpp
   serialization.cpp

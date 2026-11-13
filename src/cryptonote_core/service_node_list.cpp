@@ -3346,6 +3346,9 @@ void service_node_list::block_add(
         std::lock_guard lock(m_sn_mutex);
         auto active_sn_count = active_service_nodes_count();
         result = process_block(block, txs);
+        if (block.major_version >= feature::WEIGHTED_REWARD_SPLIT)
+            result.reward_weights = m_reward_weights.get(
+                    block.major_version, blockchain.nettype(), result.payable_nodes);
         if (!rescan || !rescan->skip_verify)
             verify_block(block, false /*alt_block*/, checkpoint, active_sn_count, hash_listed);
         if (block.has_pulse()) {

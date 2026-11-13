@@ -288,6 +288,8 @@ namespace feature {
     // requirement itself) lives only in the contract: oxend takes a node's staking requirement
     // from its contributions and no longer tracks the network-wide requirement.
     constexpr auto CONTRACT_REGISTRATION_POLICY = hf::hf23_larger_pulse;
+    // The reward split by precomputed wallet weights, in every reward currency, with carry-forward
+    constexpr auto WEIGHTED_REWARD_SPLIT = hf::hf23_larger_pulse;
 }  // namespace feature
 
 enum class network_type : uint8_t {

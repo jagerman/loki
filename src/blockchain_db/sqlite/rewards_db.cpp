@@ -50,6 +50,7 @@
 #include "common/uint128_format.h"
 #include "crypto/int-util.h"
 #include "cryptonote_basic/cryptonote_basic.h"
+#include "reward_weights.h"
 #include "snapshots.h"
 
 namespace {
@@ -1652,41 +1653,15 @@ void RewardsDB::add_rewards(
         throw std::logic_error{"Invalid SN reward distribution"};
     }
 
-    // NOTE: Localdev does not have a cryptonote->ETH address step, so, old pre-ETH SN nodes
-    // don't have an address assigned to it. This breaks tests that expect pre-ETH SN's to
-    // receive funds in order to proceed.
-    bool use_eth_address = hf_version >= hf::hf21_eth;
-    if (use_eth_address && nettype == network_type::LOCALDEV) {
-        if (!sn_info.operator_ethereum_address)
-            use_eth_address = false;
-    }
-
     constexpr reward_money zero{};
 
-    // A node whose whole reward goes to one address: one with a 100% fee, or with a single
-    // contributor staking the full requirement who also receives the fee.  The calculation below
-    // gives that address exactly `distribution_amount` (the fee, plus a contributor share of
-    // req * (amount - fee) / req), so credit it directly.
-    std::optional<rewards_address> sole_recipient;
-    if (sn_info.portions_for_operator == old::STAKING_PORTIONS) {
-        if (use_eth_address) {
-            assert(sn_info.contributors.size());
-            sole_recipient = sn_info.contributors.size()
-                                   ? sn_info.contributors[0].ethereum_beneficiary
-                                   : sn_info.operator_ethereum_address;
-        } else
-            sole_recipient = sn_info.operator_address;
-    } else if (
-            sn_info.contributors.size() == 1 &&
-            sn_info.contributors[0].amount == sn_info.staking_requirement) {
-        if (use_eth_address)
-            sole_recipient = sn_info.contributors[0].ethereum_beneficiary;
-        else if (sn_info.contributors[0].address == sn_info.operator_address)
-            sole_recipient = sn_info.operator_address;
-    }
-    if (sole_recipient) {
+    const auto recipients = reward_recipients(hf_version, nettype, sn_info);
+    // The calculation below gives a sole recipient exactly `distribution_amount` (the fee, plus a
+    // contributor share of req * (amount - fee) / req), so it is credited directly.
+    if (recipients.sole) {
+        assert(!recipients.eth || sn_info.contributors.size());
         if (distribution_amount > zero)
-            payments[*sole_recipient].amount += distribution_amount;
+            payments[*recipients.sole].amount += distribution_amount;
         return;
     }
 
@@ -1698,17 +1673,9 @@ void RewardsDB::add_rewards(
     assert(sn_info.portions_for_operator <= old::STAKING_PORTIONS);
     assert(operator_fee <= distribution_amount);
 
-    // Pay the operator fee to the operator
     if (operator_fee > zero) {
-        if (use_eth_address) {
-            assert(sn_info.contributors.size());  // NOTE: Be paranoid, check contributors size
-            eth::address fee_recipient = sn_info.contributors.size()
-                                               ? sn_info.contributors[0].ethereum_beneficiary
-                                               : sn_info.operator_ethereum_address;
-            payments[fee_recipient].amount += operator_fee;
-        } else {
-            payments[sn_info.operator_address].amount += operator_fee;
-        }
+        assert(!recipients.eth || sn_info.contributors.size());
+        payments[recipients.fee].amount += operator_fee;
     }
 
     // Pay the balance to all the contributors (including the operator again)
@@ -1720,18 +1687,12 @@ void RewardsDB::add_rewards(
                     .try_emplace(sn_info.staking_requirement, sn_info.staking_requirement)
                     .first->second;
 
-    for (auto& contributor : sn_info.contributors) {
+    for (size_t i = 0; i < sn_info.contributors.size(); i++) {
         // (contributor.amount / staking_requirement) * (distribution_amount - operator_fee)
         auto c_reward = reward_money::from_intermediate(
-                div_requirement(contributor.amount, milli_post_fee_amt));
-
-        if (c_reward > zero) {
-            // NOTE: At minimum, when we parsed the contributor if no benficiary is set, it
-            // should be assigned to the ethereum address by default.
-            auto& balance = use_eth_address ? payments[contributor.ethereum_beneficiary]
-                                            : payments[contributor.address];
-            balance.amount += c_reward;
-        }
+                div_requirement(sn_info.contributors[i].amount, milli_post_fee_amt));
+        if (c_reward > zero)
+            payments[contributor_recipient(recipients, sn_info, i)].amount += c_reward;
     }
 }
 
