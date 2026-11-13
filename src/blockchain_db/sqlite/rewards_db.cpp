@@ -41,7 +41,9 @@
 #include <sqlite3.h>
 
 #include <algorithm>
+#include <array>
 #include <cassert>
+#include <map>
 #include <mutex>
 #include <shared_mutex>
 #include <type_traits>
@@ -50,6 +52,7 @@
 #include "common/uint128_format.h"
 #include "crypto/int-util.h"
 #include "cryptonote_basic/cryptonote_basic.h"
+#include "oxen_economy.h"
 #include "reward_weights.h"
 #include "snapshots.h"
 
@@ -1703,6 +1706,22 @@ void RewardsDB::reward_handler(
     ZoneScoped;
     assert(block.major_version >= hf::hf19_reward_batching);
 
+    if (block.major_version >= feature::WEIGHTED_REWARD_SPLIT) {
+        if (!block_add.reward_weights)
+            throw std::logic_error{"Internal error: no reward weights for an HF23 block"};
+        // The payouts are, for now, the block's reward in SESH and none from the pool in FOLD
+        // (which still gets its base emission): the rates of the other currencies aren't on the
+        // chain yet.
+        const std::array<std::pair<currency_index, oxen::uint128>, 1> payouts{
+                {{SESH_CURRENCY, block.reward}}};
+        split_rewards(block.get_height(), payouts, *block_add.reward_weights);
+        add_sn_rewards(
+                block.major_version,
+                delayed_payments_due(block.get_height()),
+                false /*rewards_payment*/);
+        return;
+    }
+
     // From here on we calculate everything in milli-atomic OXEN/SESH (i.e. thousanths of an atomic
     // unit) so that our integer math has reduced loss from integer division.  Before HF22 that
     // amount goes directly into the database, as of HF22 the final reward for each recipient gets
@@ -1771,6 +1790,51 @@ void RewardsDB::reward_handler(
         assert(delayed.empty());  // There should be no delayed payments before HF21!
 
     add_sn_rewards(block.major_version, std::move(payments), true /*rewards_payment*/);
+}
+
+void RewardsDB::split_rewards(
+        uint64_t block_height,
+        std::span<const std::pair<currency_index, oxen::uint128>> payouts,
+        const reward_weights& weights) {
+    ZoneScoped;
+    std::map<currency_index, oxen::uint128> amounts;
+    for (const auto& [currency, payout] : payouts)
+        amounts[currency] += payout;
+    const auto hf23 = hard_fork_begins(nettype, feature::WEIGHTED_REWARD_SPLIT);
+    if (!hf23 || block_height < *hf23)
+        throw std::logic_error{"Internal error: HF23 reward split before HF23"};
+    amounts[FOLD_CURRENCY] += oxen::fold_base_emission(block_height - *hf23);
+    carry.for_each(
+            height, [&amounts](const currency_index& c, const oxen::uint128&) { amounts[c]; });
+
+    for (auto& [currency, amount] : amounts) {
+        amount += pending_carry(currency);
+        if (amount == 0)
+            continue;
+        if (amount < oxen::REWARD_SPLIT_MINIMUM) {
+            set_pending_carry(currency, amount);
+            continue;
+        }
+        oxen::uint128 credited;
+        for (const auto& [addr, weight] : weights) {
+            if (weight > REWARD_WEIGHT_WHOLE)
+                throw std::logic_error{"Internal error: a reward weight above the whole"};
+            const auto credit =
+                    weight == REWARD_WEIGHT_WHOLE ? amount : amount.mul_frac(weight.lo());
+            if (credit == 0)
+                continue;
+            pending_row(lifetime_key{addr, currency}).lifetime_rewards += credit;
+            credited += credit;
+        }
+        // The weights sum to at most the whole, so this can't happen; if it somehow did, the carry
+        // would wrap around.
+        assert(credited <= amount);
+        if (credited > amount)
+            throw std::logic_error{
+                    "Internal error: the reward split credited {} of {} in currency {}"_format(
+                            credited, amount, currency)};
+        set_pending_carry(currency, amount - credited);
+    }
 }
 
 block_payments RewardsDB::get_delayed_payments() const {

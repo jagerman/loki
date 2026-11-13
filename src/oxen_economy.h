@@ -71,6 +71,10 @@ constexpr uint64_t MINIMUM_OPERATOR_CONTRIBUTION(uint64_t staking_requirement) {
     return staking_requirement / 4;
 }
 
+// From HF23, the least that a currency's rewards in a block (its payout, any base emission, and the
+// carry from earlier blocks) must come to for the block to pay them out; less is carried forward.
+inline constexpr uint64_t REWARD_SPLIT_MINIMUM = 1'000'000;
+
 // FOLD base emission: exactly 6,000,000 FOLD (18 decimals) paid to the service nodes, on top of
 // the pool's FOLD rewards, from the first HF23 block: FOLD_EMISSION_FLAT_BLOCKS (549 days) at
 // FOLD_EMISSION_FLAT_REWARD each, then FOLD_EMISSION_TAPER_BLOCKS (365 days) decreasing by

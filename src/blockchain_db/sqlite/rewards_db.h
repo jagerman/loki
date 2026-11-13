@@ -35,6 +35,7 @@
 #include <functional>
 #include <optional>
 #include <shared_mutex>
+#include <span>
 #include <sqlitedb/sqlite.hpp>
 #include <string>
 #include <unordered_map>
@@ -364,6 +365,16 @@ class RewardsDB {
             const cryptonote::block& block,
             const service_nodes::service_node_list::state_t& service_nodes_state,
             const service_nodes::block_add_result& block_add);
+
+    // The HF23 reward split of the block at `block_height`: for each currency, its payout (from
+    // `payouts`, which lists each currency at most once), plus the base emission for FOLD, plus its
+    // carry, is credited to the lifetime_rewards of each wallet in `weights` by its weight, and
+    // whatever isn't (the roundings down, or all of it when it is below REWARD_SPLIT_MINIMUM)
+    // becomes the currency's carry.
+    void split_rewards(
+            uint64_t block_height,
+            std::span<const std::pair<currency_index, oxen::uint128>> payouts,
+            const reward_weights& weights);
 
     // Checks the block's batch payments against the accrued values, and subtracts them.
     bool validate_batch_payment(
