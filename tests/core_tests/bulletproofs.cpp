@@ -281,7 +281,7 @@ bool gen_bp_tx_validation_base::generate_with(std::vector<test_event_entry>& eve
     }
 
     uint64_t expected_amount_encoded = 0;
-    while (amounts_paid[0] != (size_t)-1)
+    while (amounts_paid[0] != (uint64_t)-1)
       expected_amount_encoded += *amounts_paid++;
     ++amounts_paid;
 
@@ -392,7 +392,7 @@ bool gen_bp_tx_valid_16::generate(std::vector<test_event_entry>& events) const
 bool gen_bp_txs_valid_2_and_2::generate(std::vector<test_event_entry>& events) const
 {
   //const uint64_t amounts_paid[] = {1000, 1000, (size_t)-1, 1000, 1000, (uint64_t)-1};
-  const uint64_t amounts_paid[] = {MK_COINS(60), MK_COINS(60), (size_t)-1, MK_COINS(60), MK_COINS(60), (uint64_t)-1};
+  const uint64_t amounts_paid[] = {MK_COINS(60), MK_COINS(60), (uint64_t)-1, MK_COINS(60), MK_COINS(60), (uint64_t)-1};
 
   const size_t bp_sizes[] = {2, (size_t)-1, 2, (size_t)-1};
   const rct::RCTConfig rct_config[] = { { rct::RangeProofType::PaddedBulletproof, 0 }, {rct::RangeProofType::PaddedBulletproof, 0 } };

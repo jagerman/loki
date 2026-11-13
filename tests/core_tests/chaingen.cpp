@@ -1521,7 +1521,7 @@ bool test_generator::construct_block_manually(
     const std::optional<cryptonote::transaction> &miner_tx /* = transaction()*/,
     const std::vector<crypto::hash> &tx_hashes /* = std::vector<crypto::hash>()*/,
     size_t txs_weight /* = 0*/,
-    size_t miner_fee /*= 0*/)
+    uint64_t miner_fee /*= 0*/)
 {
   blk.major_version = actual_params & bf_major_ver ? major_ver : hf::hf7;
   blk.minor_version = actual_params & bf_minor_ver ? minor_ver : static_cast<uint8_t>(hf::hf7);
