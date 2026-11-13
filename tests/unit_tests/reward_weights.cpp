@@ -17,7 +17,10 @@ using cryptonote::rewards_address;
 using oxen::uint128;
 using service_nodes::service_node_info;
 
-constexpr auto ETH_HF = cryptonote::hf::hf21_eth;
+// The weighted split is from HF23; PRE_HF23 is only for the cache's change of hard fork, and for
+// what a fee in portions does.
+constexpr auto HF23 = cryptonote::hf::hf23_larger_pulse;
+constexpr auto PRE_HF23 = cryptonote::hf::hf22_eth_fixup;
 constexpr auto NET = cryptonote::network_type::FAKECHAIN;
 constexpr uint64_t REQ = 25'000'000'000'000;
 
@@ -33,11 +36,12 @@ struct contribution {
     uint64_t amount;
 };
 
-std::shared_ptr<const service_node_info>
-node(uint64_t fee_portions, std::vector<contribution> contributions, uint64_t requirement = REQ) {
+// A node with its fee in basis points
+std::shared_ptr<const service_node_info> node(
+        uint64_t fee_bp, std::vector<contribution> contributions, uint64_t requirement = REQ) {
     auto info = std::make_shared<service_node_info>();
     info->staking_requirement = requirement;
-    info->portions_for_operator = fee_portions;
+    info->fee = service_nodes::fee_basis_points{fee_bp};
     for (const auto& c : contributions) {
         auto& contributor = info->contributors.emplace_back();
         contributor.amount = c.amount;
@@ -78,13 +82,22 @@ uint128 total(const reward_weights& w) {
     return t;
 }
 
+// The same node as before HF23, with its fee in portions
+std::shared_ptr<const service_node_info> node_portions(
+        uint64_t portions, std::vector<contribution> contributions, uint64_t requirement = REQ) {
+    auto info =
+            std::make_shared<service_node_info>(*node(0, std::move(contributions), requirement));
+    info->fee = service_nodes::fee_portions{portions};
+    return info;
+}
+
 TEST(reward_weights, no_payable_nodes) {
-    EXPECT_TRUE(cryptonote::compute_reward_weights(ETH_HF, NET, {}).empty());
+    EXPECT_TRUE(cryptonote::compute_reward_weights(HF23, NET, {}).empty());
 }
 
 TEST(reward_weights, one_wallet_gets_everything) {
     // A single node with one contributor staking it all (which also gets the fee)
-    auto w = cryptonote::compute_reward_weights(ETH_HF, NET, nodes({node(0, {{7, REQ}})}));
+    auto w = cryptonote::compute_reward_weights(HF23, NET, nodes({node(0, {{7, REQ}})}));
     EXPECT_EQ(as_map(w), (std::map<std::string, uint128>{{name(7), REWARD_WEIGHT_WHOLE}}));
 
     // N a power of two, with the same sole recipient on every node, some by a 100% fee
@@ -92,9 +105,8 @@ TEST(reward_weights, one_wallet_gets_everything) {
         std::vector<std::shared_ptr<const service_node_info>> infos;
         for (size_t i = 0; i < n; i++)
             infos.push_back(
-                    i % 2 ? node(0, {{7, REQ}})
-                          : node(cryptonote::old::STAKING_PORTIONS, {{7, REQ / 2}, {9, REQ / 2}}));
-        w = cryptonote::compute_reward_weights(ETH_HF, NET, nodes(infos));
+                    i % 2 ? node(0, {{7, REQ}}) : node(10'000, {{7, REQ / 2}, {9, REQ / 2}}));
+        w = cryptonote::compute_reward_weights(HF23, NET, nodes(infos));
         EXPECT_EQ(as_map(w), (std::map<std::string, uint128>{{name(7), REWARD_WEIGHT_WHOLE}}))
                 << n << " nodes";
     }
@@ -103,7 +115,7 @@ TEST(reward_weights, one_wallet_gets_everything) {
 TEST(reward_weights, exact_shares) {
     // No fee, two equal contributors on each of two nodes
     auto w = cryptonote::compute_reward_weights(
-            ETH_HF,
+            HF23,
             NET,
             nodes({node(0, {{1, REQ / 2}, {2, REQ / 2}}), node(0, {{3, REQ / 2}, {4, REQ / 2}})}));
     const uint128 quarter = REWARD_WEIGHT_WHOLE >> 2;
@@ -115,10 +127,10 @@ TEST(reward_weights, exact_shares) {
                     {name(3), quarter},
                     {name(4), quarter}}));
 
-    // A 25% fee (2^62 as portions read over 2^64) to the first contributor, who staked 3/4: it gets
-    // 2^62 + mulhi(3*2^62, 3*2^62) = 13 * 2^60, the other mulhi(3*2^62, 2^62) = 3 * 2^60.
+    // A 25% fee (2,500 basis points: 2^62 of 2^64) to the first contributor, who staked 3/4: it
+    // gets 2^62 + mulhi(3*2^62, 3*2^62) = 13 * 2^60, the other mulhi(3*2^62, 2^62) = 3 * 2^60.
     w = cryptonote::compute_reward_weights(
-            ETH_HF, NET, nodes({node(uint64_t{1} << 62, {{1, REQ / 4 * 3}, {2, REQ / 4}})}));
+            HF23, NET, nodes({node(2'500, {{1, REQ / 4 * 3}, {2, REQ / 4}})}));
     EXPECT_EQ(
             as_map(w),
             (std::map<std::string, uint128>{
@@ -128,7 +140,7 @@ TEST(reward_weights, exact_shares) {
     // Shares summed across nodes before the one division by N (3): wallet 1's 2^64 + 2^63 divides
     // to (2^64 + 2^63) / 3 exactly, rather than to 2^64/3 + 2^63/3 rounded separately.
     w = cryptonote::compute_reward_weights(
-            ETH_HF,
+            HF23,
             NET,
             nodes({node(0, {{1, REQ}}),
                    node(0, {{1, REQ / 2}, {2, REQ / 2}}),
@@ -141,30 +153,73 @@ TEST(reward_weights, exact_shares) {
                     {name(3), REWARD_WEIGHT_WHOLE / 3}}));
 }
 
-TEST(reward_weights, oxen_addresses_before_hf21) {
-    auto info = std::make_shared<service_node_info>();
-    info->staking_requirement = REQ;
-    info->portions_for_operator = 0;
-    info->operator_address.m_spend_public_key.data_[0] = 1;
-    auto& c = info->contributors.emplace_back();
+// The fee is (bp << 64) / 10000 of the node's share.  A 23.45% fee, a contributor (not the
+// operator) with 10,500 of a 25,000 stake, in one of 2,000 nodes.
+TEST(reward_weights, basis_points_fee_known_answer) {
+    std::vector<std::shared_ptr<const service_node_info>> infos;
+    infos.push_back(node(2345, {{1, 14'500}, {2, 10'500}}, 25'000));
+    for (int i = 1; i < 2000; i++)
+        infos.push_back(node(0, {{3, REQ}}));
+    auto w = as_map(cryptonote::compute_reward_weights(HF23, NET, nodes(infos)));
+    const uint128 weight = w.at(name(2));
+    EXPECT_EQ(weight, uint128{2'965'406'343'569'178u});
+    EXPECT_EQ(
+            (uint128{25u} * 1'000'000'000'000'000'000u).mul_frac(weight.lo()),
+            uint128{4'018'874'999'999'998u});
+
+    // A 100% fee (10,000 basis points) makes the operator the sole recipient
+    w = as_map(cryptonote::compute_reward_weights(
+            HF23, NET, nodes({node(10'000, {{1, REQ / 2}, {2, REQ / 2}})})));
+    EXPECT_EQ(w, (std::map<std::string, uint128>{{name(1), REWARD_WEIGHT_WHOLE}}));
+}
+
+// A fee above 100% can't get into a node (registration clamps it), but would be an internal error.
+TEST(reward_weights, basis_points_fee_above_the_whole) {
+    EXPECT_THROW(
+            cryptonote::compute_reward_weights(
+                    HF23, NET, nodes({node(10'001, {{1, REQ / 2}, {2, REQ / 2}})})),
+            std::logic_error);
+}
+
+// The weights only take a fee in basis points (as every node has from HF23): a fee in portions
+// throws, whatever the hard fork.
+TEST(reward_weights, fee_in_portions_throws) {
+    for (auto hf : {HF23, PRE_HF23})
+        EXPECT_THROW(
+                cryptonote::compute_reward_weights(
+                        hf, NET, nodes({node_portions(0, {{1, REQ / 2}, {2, REQ / 2}})})),
+                std::bad_variant_access)
+                << static_cast<int>(hf);
+}
+
+// The recipients (which the reward payments before HF23 share with the weights) before HF21
+TEST(reward_weights, oxen_recipients_before_hf21) {
+    service_node_info info;
+    info.staking_requirement = REQ;
+    info.fee = service_nodes::fee_portions{0};
+    info.operator_address.m_spend_public_key.data_[0] = 1;
+    auto& c = info.contributors.emplace_back();
     c.amount = REQ;
     c.address.m_spend_public_key.data_[0] = 2;
     // A single full contributor that isn't the operator isn't a sole recipient before HF21: the
     // operator gets the (zero) fee, and the contributor everything else.
-    auto w = cryptonote::compute_reward_weights(
-            cryptonote::hf::hf20_eth_transition, NET, nodes({info}));
-    ASSERT_EQ(w.size(), 1);
-    EXPECT_EQ(std::get<cryptonote::account_public_address>(w[0].first), c.address);
-    EXPECT_EQ(w[0].second, REWARD_WEIGHT_WHOLE);
+    auto r = cryptonote::reward_recipients(cryptonote::hf::hf20_eth_transition, NET, info);
+    EXPECT_FALSE(r.eth);
+    EXPECT_FALSE(r.sole);
+    EXPECT_EQ(std::get<cryptonote::account_public_address>(r.fee), info.operator_address);
+    EXPECT_EQ(
+            std::get<cryptonote::account_public_address>(
+                    cryptonote::contributor_recipient(r, info, 0)),
+            c.address);
 }
 
 TEST(reward_weights, contributions_above_requirement) {
     EXPECT_THROW(
-            cryptonote::compute_reward_weights(ETH_HF, NET, nodes({node(0, {{1, REQ + 1}})})),
+            cryptonote::compute_reward_weights(HF23, NET, nodes({node(0, {{1, REQ + 1}})})),
             std::runtime_error);
     EXPECT_THROW(
             cryptonote::compute_reward_weights(
-                    ETH_HF, NET, nodes({node(0, {{1, REQ / 2 + 1}, {2, REQ / 2}})})),
+                    HF23, NET, nodes({node(0, {{1, REQ / 2 + 1}, {2, REQ / 2}})})),
             std::runtime_error);
 }
 
@@ -179,12 +234,12 @@ std::map<std::string, uint128> reference_weights(
     for (const auto& info : infos) {
         const auto& cs = info->contributors;
         auto beneficiary = [&](size_t i) { return "{}"_format(cs[i].ethereum_beneficiary); };
-        if (info->portions_for_operator == cryptonote::old::STAKING_PORTIONS ||
-            (cs.size() == 1 && cs[0].amount == info->staking_requirement)) {
+        const uint64_t bp = std::get<service_nodes::fee_basis_points>(info->fee).bp;
+        if (bp == 10'000 || (cs.size() == 1 && cs[0].amount == info->staking_requirement)) {
             sums[beneficiary(0)] += whole;
             continue;
         }
-        const u128 fee = info->portions_for_operator;
+        const u128 fee = (u128{bp} << 64) / 10'000;
         if (fee)
             sums[beneficiary(0)] += fee;
         for (size_t i = 0; i < cs.size(); i++) {
@@ -221,12 +276,12 @@ TEST(reward_weights, random_against_reference) {
             uint64_t fee;
             switch (rng() % 4) {
                 case 0: fee = 0; break;
-                case 1: fee = cryptonote::old::STAKING_PORTIONS; break;
-                default: fee = rng() % cryptonote::old::STAKING_PORTIONS;
+                case 1: fee = 10'000; break;
+                default: fee = rng() % 10'000;
             }
             infos.push_back(node(fee, std::move(cs), req));
         }
-        auto w = cryptonote::compute_reward_weights(ETH_HF, NET, nodes(infos));
+        auto w = cryptonote::compute_reward_weights(HF23, NET, nodes(infos));
         ASSERT_EQ(as_map(w), reference_weights(infos)) << "round " << round;
         // Every node's stake is fully allocated, so the only shortfall is from the roundings down:
         // under 2 per contributor in a node's share, and under 1 per wallet in the division.
@@ -243,10 +298,10 @@ TEST(reward_weights, cache_updates) {
     auto a = node(0, {{1, REQ}}), b = node(0, {{2, REQ / 2}, {3, REQ / 2}});
     auto list = nodes({a, b});
 
-    auto w1 = cache.get(ETH_HF, NET, list, &st);
+    auto w1 = cache.get(HF23, NET, list, &st);
     EXPECT_TRUE(st.full);
     // The same nodes and infos: nothing to do, and the same weights
-    auto w2 = cache.get(ETH_HF, NET, nodes({a, b}), &st);
+    auto w2 = cache.get(HF23, NET, nodes({a, b}), &st);
     EXPECT_FALSE(st.full);
     EXPECT_EQ(st.removed, 0);
     EXPECT_EQ(st.added, 0);
@@ -255,22 +310,18 @@ TEST(reward_weights, cache_updates) {
     // The same values in a new info (as an unrelated change to a node makes): taken out and put
     // back, giving the same weights
     auto b_copy = std::make_shared<const service_node_info>(*b);
-    auto w3 = cache.get(ETH_HF, NET, nodes({a, b_copy}), &st);
+    auto w3 = cache.get(HF23, NET, nodes({a, b_copy}), &st);
     EXPECT_FALSE(st.full);
     EXPECT_EQ(st.removed, 1);
     EXPECT_EQ(st.added, 1);
     EXPECT_EQ(*w3, *w1);
     // A node joining, then leaving
-    cache.get(ETH_HF, NET, nodes({a, b_copy, b}), &st);
+    cache.get(HF23, NET, nodes({a, b_copy, b}), &st);
     EXPECT_EQ(st.removed, 0);
     EXPECT_EQ(st.added, 1);
-    cache.get(ETH_HF, NET, nodes({a}), &st);
+    cache.get(HF23, NET, nodes({a}), &st);
     EXPECT_EQ(st.removed, 2);
     EXPECT_EQ(st.added, 0);
-    // Another hard fork (which can change who is paid) starts again
-    cache.get(cryptonote::hf::hf22_eth_fixup, NET, nodes({a}), &st);
-    EXPECT_TRUE(st.full);
-
     // The cache keeps the infos it compared against alive, so none can be freed and its address
     // reused for a different info while it is cached.
     std::weak_ptr<const service_node_info> weak = a;
@@ -278,11 +329,14 @@ TEST(reward_weights, cache_updates) {
     list.clear();
     EXPECT_FALSE(weak.expired());
 
+    // Another hard fork (which can change who is paid) starts again.  (The other fork is before
+    // HF23, so the node has its fee in portions there, which as a sole recipient's isn't read.)
+    cache.get(PRE_HF23, NET, nodes({node_portions(0, {{1, REQ}})}), &st);
+    EXPECT_TRUE(st.full);
+
     // A failed update (a contribution above the requirement) starts again from nothing
-    EXPECT_THROW(
-            cache.get(cryptonote::hf::hf22_eth_fixup, NET, nodes({node(0, {{1, REQ + 1}})})),
-            std::runtime_error);
-    cache.get(cryptonote::hf::hf22_eth_fixup, NET, nodes({b}), &st);
+    EXPECT_THROW(cache.get(HF23, NET, nodes({node(0, {{1, REQ + 1}})})), std::runtime_error);
+    cache.get(HF23, NET, nodes({b}), &st);
     EXPECT_TRUE(st.full);
 }
 
@@ -301,8 +355,7 @@ TEST(reward_weights, cache_matches_full_build_through_churn) {
             cs.push_back({static_cast<uint8_t>(rng() % 30), amount});
             left -= amount;
         }
-        uint64_t fee = rng() % 4 == 0 ? cryptonote::old::STAKING_PORTIONS
-                                      : rng() % cryptonote::old::STAKING_PORTIONS / (1 + rng() % 4);
+        uint64_t fee = rng() % 4 == 0 ? 10'000 : rng() % 10'000 / (1 + rng() % 4);
         return node(fee, std::move(cs), req);
     };
 
@@ -337,7 +390,7 @@ TEST(reward_weights, cache_matches_full_build_through_churn) {
                 case 2: e.info = std::make_shared<const service_node_info>(*e.info); break;
                 case 3: {
                     auto copy = std::make_shared<service_node_info>(*e.info);
-                    copy->portions_for_operator = rng() % cryptonote::old::STAKING_PORTIONS;
+                    copy->fee = service_nodes::fee_basis_points{rng() % 10'001};
                     e.info = std::move(copy);
                     break;
                 }
@@ -359,15 +412,14 @@ TEST(reward_weights, cache_matches_full_build_through_churn) {
         std::sort(list.begin(), list.end(), [](const auto& a, const auto& b) {
             return a.first < b.first;
         });
-        auto hf = block < 1500 ? cryptonote::hf::hf21_eth : cryptonote::hf::hf22_eth_fixup;
-        auto w = cache.get(hf, NET, list, &st);
-        ASSERT_EQ(*w, cryptonote::compute_reward_weights(hf, NET, list)) << "block " << block;
+        auto w = cache.get(HF23, NET, list, &st);
+        ASSERT_EQ(*w, cryptonote::compute_reward_weights(HF23, NET, list)) << "block " << block;
         ASSERT_LE(total(*w), REWARD_WEIGHT_WHOLE);
         (st.full ? full : partial)++;
         removed += st.removed;
         added += st.added;
     }
-    EXPECT_EQ(full, 2);  // The first block, and the hard fork
+    EXPECT_EQ(full, 1);  // The first block
     EXPECT_GT(removed, 1000);
     EXPECT_GT(added, 1000);
 
@@ -377,10 +429,9 @@ TEST(reward_weights, cache_matches_full_build_through_churn) {
         while (sole.size() < static_cast<size_t>(n))
             sole.push_back(
                     sole.size() % 2 ? node(0, {{7, REQ}})
-                                    : node(cryptonote::old::STAKING_PORTIONS,
-                                           {{7, REQ / 2}, {9, REQ / 2}}));
+                                    : node(10'000, {{7, REQ / 2}, {9, REQ / 2}}));
         sole[0] = std::make_shared<const service_node_info>(*sole[0]);
-        auto w = cache.get(cryptonote::hf::hf22_eth_fixup, NET, nodes(sole), &st);
+        auto w = cache.get(HF23, NET, nodes(sole), &st);
         EXPECT_FALSE(st.full);
         EXPECT_EQ(as_map(*w), (std::map<std::string, uint128>{{name(7), REWARD_WEIGHT_WHOLE}}))
                 << n << " nodes";

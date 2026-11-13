@@ -21,7 +21,9 @@ node_recipients reward_recipients(
         r.fee = info.contributors.size() ? info.contributors[0].ethereum_beneficiary
                                          : info.operator_ethereum_address;
 
-    if (info.portions_for_operator == old::STAKING_PORTIONS)
+    if (hf_version >= feature::OPERATOR_FEE_BASIS_POINTS
+                ? std::get<service_nodes::fee_basis_points>(info.fee).bp == STAKING_FEE_BASIS
+                : std::get<service_nodes::fee_portions>(info.fee).portions == old::STAKING_PORTIONS)
         r.sole = r.fee;
     else if (
             info.contributors.size() == 1 &&
@@ -58,7 +60,14 @@ static std::vector<std::pair<rewards_address, oxen::uint128>> node_shares(
         shares.emplace_back(*recipients.sole, REWARD_WEIGHT_WHOLE);
         return shares;
     }
-    const uint64_t fee = info.portions_for_operator;
+    // The weighted split only exists from HF23, where every fee is in basis points
+    const uint64_t bp = std::get<service_nodes::fee_basis_points>(info.fee).bp;
+    if (bp > STAKING_FEE_BASIS)
+        throw std::logic_error{
+                "Internal error: service node {} has an operator fee of {} basis points"_format(
+                        pubkey, bp)};
+    // The fee as a fraction of 2^64 (less than the whole: a 100% fee makes a sole recipient)
+    const uint64_t fee = ((oxen::uint128{bp} << 64) / STAKING_FEE_BASIS).to_u64();
     if (fee > 0)
         shares.emplace_back(recipients.fee, fee);
     const oxen::uint128 after_fee = REWARD_WEIGHT_WHOLE - fee;

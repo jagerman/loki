@@ -52,6 +52,7 @@
 #include "cryptonote_basic/hardfork.h"
 #include "cryptonote_config.h"
 #include "cryptonote_core/ethereum_transactions.h"
+#include "cryptonote_core/operator_fee.h"
 #include "cryptonote_core/service_node_quorum_cop.h"
 #include "cryptonote_core/service_node_rules.h"
 #include "cryptonote_core/service_node_voting.h"
@@ -280,6 +281,9 @@ struct service_node_info  // registration information
         v6_reassign_sort_keys,
         v7_decommission_reason,
         v8_ethereum_address,
+        // A record written at v9 or later has its operator fee in basis points; a record with a
+        // fee in portions is never written past v8 (see serialize_object).
+        v9_basis_points_fee,
         _count
     };
 
@@ -373,13 +377,16 @@ struct service_node_info  // registration information
     uint64_t total_contributed = 0;
     uint64_t total_reserved = 0;
     uint64_t staking_requirement = 0;
-    uint64_t portions_for_operator = 0;
+    // Before HF23 a fee_portions; from HF23 (which converts every node's) a fee_basis_points.
+    operator_fee fee = fee_portions{};
     swarm_id_t swarm_id = 0;
     cryptonote::account_public_address operator_address{};
     eth::address operator_ethereum_address{};
     eth::bls_public_key bls_public_key{};
     uint64_t last_ip_change_height = 0;  // The height of the last quorum penalty for changing IPs
-    version_t version = tools::enum_top<version_t>;
+    // The version this record was read at, or the newest for a fee in portions (v8) for a new
+    // one.  A record with a fee in basis points is always written at the newest version.
+    version_t version = version_t::v8_ethereum_address;
     cryptonote::hf registration_hf_version = cryptonote::hf::none;
     pulse_sort_key pulse_sorter;
 
@@ -408,8 +415,19 @@ struct service_node_info  // registration information
     template <class Archive>
     void serialize_object(Archive& ar) {
         ZoneScoped;
-        field_varint(
-                ar, "version", version, [](auto& version) { return version < version_t::_count; });
+        // The written version follows from the fee's kind, so the two can't disagree: a
+        // basis-points record is written at the newest version, a portions record at its own.
+        version_t v = version;
+        if constexpr (Archive::is_serializer) {
+            if (std::holds_alternative<fee_basis_points>(fee))
+                v = tools::enum_top<version_t>;
+            else if (v >= version_t::v9_basis_points_fee)
+                throw std::logic_error{
+                        "Internal error: a service node info past v8 has a fee in portions"};
+        }
+        field_varint(ar, "version", v, [](auto& ver) { return ver < version_t::_count; });
+        if constexpr (Archive::is_deserializer)
+            version = v;
         field_varint(ar, "registration_height", registration_height);
         field_varint(ar, "requested_unlock_height", requested_unlock_height);
         field_varint(ar, "last_reward_block_height", last_reward_block_height);
@@ -421,31 +439,34 @@ struct service_node_info  // registration information
         field_varint(ar, "total_contributed", total_contributed);
         field_varint(ar, "total_reserved", total_reserved);
         field_varint(ar, "staking_requirement", staking_requirement);
-        field_varint(ar, "portions_for_operator", portions_for_operator);
+        if (v >= version_t::v9_basis_points_fee)
+            field_varint(ar, "operator_fee_basis_points", fee_of_kind<fee_basis_points>(ar).bp);
+        else
+            field_varint(ar, "portions_for_operator", fee_of_kind<fee_portions>(ar).portions);
         field(ar, "operator_address", operator_address);
         field_varint(ar, "swarm_id", swarm_id);
-        if (version < version_t::v4_noproofs) {
+        if (v < version_t::v4_noproofs) {
             uint32_t fake_ip = 0;
             uint16_t fake_port = 0;
             field_varint(ar, "public_ip", fake_ip);
             field_varint(ar, "storage_port", fake_port);
         }
         field_varint(ar, "last_ip_change_height", last_ip_change_height);
-        if (version >= version_t::v1_add_registration_hf_version)
+        if (v >= version_t::v1_add_registration_hf_version)
             field_varint(ar, "registration_hf_version", registration_hf_version);
-        if (version >= version_t::v2_ed25519 && version < version_t::v4_noproofs) {
+        if (v >= version_t::v2_ed25519 && v < version_t::v4_noproofs) {
             crypto::ed25519_public_key fake_pk = crypto::null<crypto::ed25519_public_key>;
             field(ar, "pubkey_ed25519", fake_pk);
-            if (version >= version_t::v3_quorumnet) {
+            if (v >= version_t::v3_quorumnet) {
                 uint16_t fake_port = 0;
                 field_varint(ar, "quorumnet_port", fake_port);
             }
         }
-        if (version >= version_t::v5_pulse_recomm_credit) {
+        if (v >= version_t::v5_pulse_recomm_credit) {
             field_varint(ar, "recommission_credit", recommission_credit);
             field(ar, "pulse_sorter", pulse_sorter);
         }
-        if (version >= version_t::v7_decommission_reason) {
+        if (v >= version_t::v7_decommission_reason) {
             field_varint(
                     ar,
                     "last_decommission_reason_consensus_all",
@@ -455,10 +476,20 @@ struct service_node_info  // registration information
                     "last_decommission_reason_consensus_any",
                     last_decommission_reason_consensus_any);
         }
-        if (version >= version_t::v8_ethereum_address) {
+        if (v >= version_t::v8_ethereum_address) {
             field(ar, "bls_public_key", bls_public_key);
             field(ar, "operator_ethereum_address", operator_ethereum_address);
         }
+    }
+
+  private:
+    // The fee, which is of kind Fee: when reading, made so; when writing, already so.
+    template <class Fee, class Archive>
+    Fee& fee_of_kind(Archive&) {
+        if constexpr (Archive::is_deserializer)
+            return fee.emplace<Fee>();
+        else
+            return std::get<Fee>(fee);
     }
 };
 
@@ -1209,6 +1240,10 @@ class service_node_list {
 
         service_nodes_infos_t::iterator erase_info(
                 const service_nodes_infos_t::iterator& it, recently_removed_node::type_t exit_type);
+
+        // The HF23 transition of the operator fees: every node's (and every recently removed
+        // node's) fee becomes the basis points nearest to its portions.
+        void convert_operator_fees_to_basis_points();
 
         size_t active_service_nodes_count() const;
         std::vector<pubkey_and_sninfo> active_service_nodes_infos() const;

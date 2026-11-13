@@ -1670,10 +1670,10 @@ void RewardsDB::add_rewards(
 
     // Find out how much is due for the operator: fee_portions/PORTIONS * reward
     static constexpr mul128_div64_by div_staking_portions{old::STAKING_PORTIONS};
-    auto operator_fee = reward_money::from_intermediate(
-            div_staking_portions(sn_info.portions_for_operator, milli_amount));
+    auto operator_fee = reward_money::from_intermediate(div_staking_portions(
+            std::get<service_nodes::fee_portions>(sn_info.fee).portions, milli_amount));
 
-    assert(sn_info.portions_for_operator <= old::STAKING_PORTIONS);
+    assert(std::get<service_nodes::fee_portions>(sn_info.fee).portions <= old::STAKING_PORTIONS);
     assert(operator_fee <= distribution_amount);
 
     if (operator_fee > zero) {

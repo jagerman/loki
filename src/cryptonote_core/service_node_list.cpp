@@ -1816,12 +1816,7 @@ bool is_registration_tx(
     info.staking_requirement = staking_requirement;
     info.operator_address = reg.reserved[0].first;
 
-    if (reg.uses_portions)
-        info.portions_for_operator = reg.fee;
-    else
-        info.portions_for_operator = (oxen::uint128{reg.fee} * cryptonote::old::STAKING_PORTIONS /
-                                      cryptonote::STAKING_FEE_BASIS)
-                                             .to_u64();
+    info.fee = reg.uses_portions ? fee_portions{reg.fee} : to_portions(fee_basis_points{reg.fee});
 
     info.registration_height = block_height;
     info.registration_hf_version = hf_version;
@@ -1890,12 +1885,10 @@ validate_ethereum_registration(
     // From CONTRACT_REGISTRATION_POLICY the contract is responsible for rejecting a fee over 100%;
     // should one get through anyway, it is treated as 100% rather than leaving the node staked in
     // the contract but unregistered here.
-    uint64_t fee = hf_version >= feature::CONTRACT_REGISTRATION_POLICY
-                         ? std::min<uint64_t>(reg.fee, cryptonote::STAKING_FEE_BASIS)
-                         : reg.fee;
-    info.portions_for_operator =
-            (oxen::uint128{fee} * cryptonote::old::STAKING_PORTIONS / cryptonote::STAKING_FEE_BASIS)
-                    .to_u64();
+    if (hf_version >= feature::OPERATOR_FEE_BASIS_POINTS)
+        info.fee = fee_basis_points{std::min<uint64_t>(reg.fee, cryptonote::STAKING_FEE_BASIS)};
+    else
+        info.fee = to_portions(fee_basis_points{reg.fee});
     info.registration_height = block_height;
     info.registration_hf_version = hf_version;
     info.active_since_height = block_height;
@@ -4308,6 +4301,21 @@ void service_node_list::state_t::block_updater::apply_hardfork_transitions() {
                 context, state, *rewards_db_ptr, nettype, result, block.tx_hashes.size());
         print_sns();
     }
+
+    if (auto hf23_height = hard_fork_begins(nettype, feature::OPERATOR_FEE_BASIS_POINTS);
+        hf23_height && state.height == *hf23_height)
+        state.convert_operator_fees_to_basis_points();
+}
+
+void service_node_list::state_t::convert_operator_fees_to_basis_points() {
+    for (auto& [pubkey, info] : service_nodes_infos)
+        if (auto* fee = std::get_if<fee_portions>(&info->fee)) {
+            const auto bp = to_basis_points(*fee);
+            duplicate_info(info).fee = bp;
+        }
+    for (auto& node : recently_removed_nodes)
+        if (auto* fee = std::get_if<fee_portions>(&node.info.fee))
+            node.info.fee = to_basis_points(*fee);
 }
 
 void service_node_list::state_t::block_updater::expire_key_images_and_nodes() {
@@ -6832,8 +6840,13 @@ service_node_list::state_t::state_t(service_node_list& snl, state_serialized&& s
             // Nothing to do here
             info.version = version_t::v8_ethereum_address;
         }
-        // Make sure we handled any future state version upgrades:
-        assert(info.version == tools::enum_top<decltype(info.version)>);
+        // Unlike everything else, a record isn't upgraded to the newest version: its version also
+        // says which kind its fee is, so a record with a fee in portions (before HF23) stops at
+        // v8, which keeps the pre-HF23 state blobs byte-identical.  Only a record with a fee in
+        // basis points is at (and is written at) the newest version.
+        assert(info.version == (std::holds_alternative<fee_basis_points>(info.fee)
+                                        ? tools::enum_top<version_t>
+                                        : version_t::v8_ethereum_address));
         service_nodes_infos.emplace(std::move(pubkey_info.pubkey), std::move(pubkey_info.info));
     }
 
@@ -7612,17 +7625,20 @@ payout service_node_payout_portions(const crypto::public_key& key, const service
     if (info.staking_requirement == 0)
         return result;
 
-    // Add contributors and their portions to winners.
+    // Add contributors and their portions to winners.  (These payouts have no part in the rewards
+    // since HF21, but are still worked out for every block; from HF23 the fee is the portions that
+    // the basis points would have been stored as.)
+    const uint64_t fee_portions_value =
+            std::visit([](const auto& f) { return to_portions(f).portions; }, info.fee);
     result.payouts.reserve(info.contributors.size());
-    const uint64_t portions_after_fee =
-            cryptonote::old::STAKING_PORTIONS - info.portions_for_operator;
+    const uint64_t portions_after_fee = cryptonote::old::STAKING_PORTIONS - fee_portions_value;
     for (const auto& contributor : info.contributors) {
         uint64_t portion =
                 (oxen::uint128{contributor.amount} * portions_after_fee / info.staking_requirement)
                         .to_u64();
 
         if (contributor.address == info.operator_address)
-            portion += info.portions_for_operator;
+            portion += fee_portions_value;
         result.payouts.push_back({contributor.address, portion});
     }
 

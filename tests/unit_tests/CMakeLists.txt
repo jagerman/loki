@@ -59,6 +59,7 @@ add_executable(unit_tests
   l2_reward_rates.cpp
   levin_kv_compat.cpp
   logging.cpp
+  operator_fee.cpp
   oxen_name_system.cpp
   main.cpp
   median.cpp

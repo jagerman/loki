@@ -2000,8 +2000,10 @@ struct GET_SERVICE_PRIVKEYS : NO_ARGS {
 ///     do not fit into a double without loss of precision.
 ///   - `operator_fee` -- The operator fee expressed in millionths (and rounded to the nearest
 ///     integer value).  That is, 1000000 corresponds to a 100% fee, 34567 corresponds to a
-///     3.4567% fee.  Note that this number is for human consumption; the actual value that
-///     matters for the blockchain is the precise `portions_for_operator` value.
+///     3.4567% fee.  Before HF23 this number is for human consumption; the actual value that
+///     matters for the blockchain is the precise `portions_for_operator` value.  From HF23 the fee
+///     is a whole number of basis points, this is exactly 100 times that, and
+///     `portions_for_operator` is the portions that it would have been stored as before.
 ///   - `swarm_id` -- The numeric identifier of the Service Node's current swarm.  Note that
 ///     returned values can exceed the precision available in a double value, which can result in
 ///     (changed) incorrect values by some JSON parsers.  Consider using `swarm` instead if you

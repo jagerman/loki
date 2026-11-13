@@ -806,7 +806,7 @@ TEST(SQLITE, CalculateRewards)
     service_nodes::service_node_info single_contributor{};
     single_contributor.version = service_nodes::service_node_info::version_t::v7_decommission_reason;
     auto& contributor = single_contributor.contributors.emplace_back();
-    single_contributor.portions_for_operator = 0;
+    single_contributor.fee = service_nodes::fee_portions{0};
     contributor.address = first_address.address;
     contributor.reserved = 0;
     contributor.amount = reward.to_coin();
@@ -849,7 +849,7 @@ TEST(SQLITE, CalculateRewards)
   EXPECT_EQ(rewards[a3].amount.to_coin(), 68);
 
   // Check that 3 contributors receives their portion of the block reward when the operator takes a 10% fee
-  multiple_contributors.portions_for_operator = cryptonote::old::STAKING_PORTIONS/10;
+  multiple_contributors.fee = service_nodes::fee_portions{cryptonote::old::STAKING_PORTIONS/10};
   multiple_contributors.operator_address = first_address.address;
   reward = cryptonote::reward_money::from_coin(1000);
   rewards.clear();

@@ -49,12 +49,13 @@ using reward_weights = std::vector<std::pair<rewards_address, oxen::uint128>>;
 using payable_node =
         std::pair<crypto::public_key, std::shared_ptr<const service_nodes::service_node_info>>;
 
-// The weights of the `payable` nodes' wallets.  A node's share goes to its sole recipient, if it
-// has one; otherwise its operator fee recipient gets fee (portions_for_operator, read as a
-// fraction of 2^64), and each contributor gets mulhi(2^64 - fee, frac), where frac is its share
-// of the staking requirement as a fraction of 2^64.  Each wallet's shares are summed exactly over
-// all the nodes, and divided by N once.  Throws if the shares would exceed the whole (which only
-// nodes contributing more than their requirement could make them).
+// The weights of the `payable` nodes' wallets, for a block from HF23 (where every node's fee is in
+// basis points).  A node's share goes to its sole recipient, if it has one; otherwise its operator
+// fee recipient gets the fee as a fraction of 2^64, (bp << 64) / 10000, and each contributor gets
+// mulhi(2^64 - fee, frac), where frac is its share of the staking requirement as a fraction of
+// 2^64.  Each wallet's shares are summed exactly over all the nodes, and divided by N once.  Throws
+// if the shares would exceed the whole (which only nodes contributing more than their requirement
+// could make them), or if a node's fee is not in basis points or is above 100%.
 reward_weights compute_reward_weights(
         hf hf_version, network_type nettype, std::span<const payable_node> payable);
 

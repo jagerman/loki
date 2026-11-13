@@ -572,15 +572,6 @@ void core_rpc_server::invoke(GET_OUTPUTS& get_outputs, rpc_context context) {
 }
 
 namespace {
-    constexpr uint64_t half_microportion =
-            9223372036855ULL;  // half of 1/1'000'000 of a full portion
-    constexpr uint32_t microportion(uint64_t portion) {
-        // Rounding integer division to convert our [0, ..., 2^64-4] portion value into [0, ...,
-        // 1000000]:
-        return portion < half_microportion
-                     ? 0
-                     : (portion - half_microportion) / (2 * half_microportion) + 1;
-    }
     template <typename T>
     std::vector<std::string> hexify(const std::vector<T>& v) {
         std::vector<std::string> hexes;
@@ -661,7 +652,7 @@ namespace {
             } else {  // timestamp
                 new_reg["hardfork"] = hf::none;
                 new_reg["expiry"] = x.hf_or_expiration;
-                new_reg["fee"] = microportion(x.fee);
+                new_reg["fee"] = service_nodes::portions_to_millionths(x.fee);
             }
             hf reg_hf = new_reg["hardfork"];
 
@@ -686,7 +677,7 @@ namespace {
                             1'000'000.0);
                 } else {
                     amount = 0;
-                    portion = microportion(x.amounts[i]);
+                    portion = service_nodes::portions_to_millionths(x.amounts[i]);
                 }
                 new_reg["contributors"].push_back(json{
                         {"wallet", std::move(wallet)}, {"amount", amount}, {"portion", portion}});
@@ -2921,9 +2912,10 @@ void core_rpc_server::fill_sn_response_entry(
             "staking_requirement",
             info.staking_requirement,
             "portions_for_operator",
-            info.portions_for_operator,
+            std::visit(
+                    [](const auto& f) { return service_nodes::to_portions(f).portions; }, info.fee),
             "operator_fee",
-            microportion(info.portions_for_operator),
+            std::visit([](const auto& f) { return service_nodes::fee_millionths(f); }, info.fee),
             "swarm_id",
             info.swarm_id,
             "swarm",
