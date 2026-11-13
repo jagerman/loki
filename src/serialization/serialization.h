@@ -165,6 +165,7 @@
 #include <type_traits>
 
 #include "base.h"
+#include "common/uint128.h"
 #include "crypto/cleared.h"
 
 namespace serialization {
@@ -280,6 +281,12 @@ void varint(Archive& ar, T& val) {
     ar.serialize_varint(val);
 }
 
+/// Serializes a 128-bit unsigned value using varint encoding (as for an integer).
+template <class Archive>
+void varint(Archive& ar, oxen::uint128& val) {
+    ar.serialize_varint(val);
+}
+
 /// Serializes an enum value using varint encoding of the underlying integer value.
 template <class Archive, typename T>
     requires std::is_enum_v<T>
@@ -295,9 +302,10 @@ void varint(Archive& ar, T& val) {
         val = static_cast<T>(tmp);
 }
 
-/// Serializes an integer or enum value using varint encoding with a Predicate (see value()).
+/// Serializes an integer, enum or oxen::uint128 value using varint encoding with a Predicate (see
+/// value()).
 template <class Archive, typename T, std::predicate<const T&> Predicate>
-    requires std::is_integral_v<T> || std::is_enum_v<T>
+    requires std::is_integral_v<T> || std::is_enum_v<T> || std::same_as<T, oxen::uint128>
 void varint(Archive& ar, T& val, Predicate test) {
     varint(ar, val);
     if (Archive::is_deserializer && !test(val))
@@ -322,10 +330,10 @@ void field(Archive& ar, [[maybe_unused]] std::string_view name, T& val, Predicat
     value(ar, val, std::forward<Predicate>(test));
 }
 
-/// Serializes a key-value pair where the value is an integer or an enum using varint encoding of
-/// the value.
+/// Serializes a key-value pair where the value is an integer, an enum or an oxen::uint128 using
+/// varint encoding of the value.
 template <class Archive, typename T>
-    requires std::is_integral_v<T> || std::is_enum_v<T>
+    requires std::is_integral_v<T> || std::is_enum_v<T> || std::same_as<T, oxen::uint128>
 void field_varint(Archive& ar, [[maybe_unused]] std::string_view name, T& val) {
     if constexpr (Archive::is_serializer)
         ar.tag(name);
@@ -336,7 +344,7 @@ void field_varint(Archive& ar, [[maybe_unused]] std::string_view name, T& val) {
 /// Serializes using field_varint(ar,name,val) with an additional predicate that must be satisfied
 /// when deserializing.
 template <class Archive, typename T, std::predicate<const T&> Predicate>
-    requires std::is_integral_v<T> || std::is_enum_v<T>
+    requires std::is_integral_v<T> || std::is_enum_v<T> || std::same_as<T, oxen::uint128>
 void field_varint(Archive& ar, [[maybe_unused]] std::string_view name, T& val, Predicate&& test) {
     if constexpr (Archive::is_serializer)
         ar.tag(name);

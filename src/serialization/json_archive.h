@@ -43,6 +43,7 @@
 
 #include "base.h"
 #include "common/json_binary_proxy.h"
+#include "common/uint128_format.h"
 #include "serialization.h"
 
 namespace serialization {
@@ -107,6 +108,7 @@ struct json_archiver : public serializer {
     void serialize_varint(T& v) {
         serialize_int(v);
     }
+    void serialize_varint(oxen::uint128& v) { set(oxen::to_quantity(v)); }
 
     void serialize_blob(const void* buf, size_t len) {
         nlohmann::json val;

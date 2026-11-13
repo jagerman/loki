@@ -37,6 +37,8 @@
 #include <string>
 #include <type_traits>
 
+#include "uint128.h"
+
 /*! \file varint.h
  * \brief provides the implementation of varint's
  *
@@ -72,6 +74,11 @@
 
 namespace tools {
 
+// The types that are written as varints: unsigned integers, and oxen::uint128 (so that amounts too
+// large for 64 bits use the same encoding).
+template <typename T>
+concept varint_integer = std::unsigned_integral<T> || std::same_as<T, oxen::uint128>;
+
 /// Returned by read_varint in case of overflow
 constexpr int EVARINT_OVERFLOW = -1;
 /// Returned by read_varint in case of malformed varint representation
@@ -83,11 +90,12 @@ constexpr int EVARINT_TRUNCATED = -3;
 template <typename T>
 constexpr size_t VARINT_MAX_LENGTH = (sizeof(T) * 8 + 6) / 7;  // i.e. integer ceil(bits / 7)
 
-/*! \brief writes a varint to an output iterator.  Only supports unsigned integer types.  You
- * could static cast a signed type to an unsigned type, but note that any actual negative values
- * (which have a high bit set) will always end up full size since the high bit is set.
+/*! \brief writes a varint to an output iterator.  Only supports unsigned integer types (and
+ * oxen::uint128).  You could static cast a signed type to an unsigned type, but note that any
+ * actual negative values (which have a high bit set) will always end up full size since the high
+ * bit is set.
  */
-template <std::unsigned_integral T, std::output_iterator<char> OutputIt>
+template <varint_integer T, std::output_iterator<char> OutputIt>
 void write_varint(OutputIt& it, T i) {
 #ifndef NDEBUG
     size_t count = 0;
@@ -95,15 +103,15 @@ void write_varint(OutputIt& it, T i) {
     while (i > 0b0111'1111) {
         // Write the lower 7 bits with the 8th continuation bit set:
         assert(++count < VARINT_MAX_LENGTH<T>);
-        *it++ = static_cast<char>((i & 0b0111'1111) | 0b1000'0000);
+        *it++ = static_cast<char>((i % 0b1000'0000) | 0b1000'0000);
         i >>= 7;
     }
     // Last byte (7 bits or less, no continuation bit)
     assert(++count <= VARINT_MAX_LENGTH<T>);
-    *it++ = static_cast<char>(i);
+    *it++ = static_cast<char>(i % 0b1000'0000);
 }
 
-template <std::unsigned_integral T, std::output_iterator<char> OutputIt>
+template <varint_integer T, std::output_iterator<char> OutputIt>
 void write_varint(OutputIt&& it, T i) {
     write_varint(it, i);
 }
@@ -121,7 +129,7 @@ std::string get_varint_data(const T& v) {
  * the position after the varint bytes that we read.  Returns the number of bytes read on success,
  * or one of the negative EVARINT_* constants on failure.
  */
-template <std::unsigned_integral T, std::input_iterator It, std::sentinel_for<It> EndIt>
+template <varint_integer T, std::input_iterator It, std::sentinel_for<It> EndIt>
 int read_varint(It& it, const EndIt& end, T& write) {
     constexpr size_t bits = sizeof(T) * 8;
 
@@ -144,24 +152,25 @@ int read_varint(It& it, const EndIt& end, T& write) {
 
         more = byte & 0b1000'0000;  // continuation bit
 
-        write |= static_cast<T>(byte & 0b0111'1111) << shift;  // 7-bit value
+        // 7-bit value (into bits that are still 0, so + is |)
+        write += T{static_cast<unsigned char>(byte & 0b0111'1111)} << shift;
     }
 
     return more ? EVARINT_TRUNCATED : read;
 }
 
-template <std::unsigned_integral T, std::input_iterator It, std::sentinel_for<It> EndIt>
+template <varint_integer T, std::input_iterator It, std::sentinel_for<It> EndIt>
 int read_varint(It&& it, const EndIt& end, T& write) {
     return read_varint(it, end, write);
 }
 
 // Overloads to allow {read,write}_varint to be called with const iterators
-template <std::unsigned_integral T, std::output_iterator<char> OutputIt>
+template <varint_integer T, std::output_iterator<char> OutputIt>
 auto write_varint(const OutputIt& it_, T i) {
     return write_varint(OutputIt{it_}, i);
 }
 
-template <std::unsigned_integral T, std::input_iterator It, std::sentinel_for<It> EndIt>
+template <varint_integer T, std::input_iterator It, std::sentinel_for<It> EndIt>
 int read_varint(const It& it, const EndIt& end, T& write) {
     return read_varint(It{it}, end, write);
 }
@@ -169,7 +178,7 @@ int read_varint(const It& it, const EndIt& end, T& write) {
 /*! \brief reads the varint from an encoded string into `write`. Returns the number of bytes
  * consumed, or an error value (as above).
  */
-template <std::unsigned_integral T>
+template <varint_integer T>
 int read_varint(std::string_view s, T& write) {
     return read_varint(s.begin(), s.end(), write);
 }

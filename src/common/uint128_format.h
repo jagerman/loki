@@ -60,3 +60,15 @@ struct formatter<oxen::detail::uint128_native>
 #endif
 
 }  // namespace fmt
+
+namespace oxen {
+
+/// `x` as an Ethereum JSON-RPC "quantity": 0x followed by its hex digits, without leading zeros
+/// ("0x0" for 0).  This is how a uint128 appears in JSON.
+inline std::string to_quantity(const uint128& x) {
+    if (x.hi())
+        return fmt::format("0x{:x}{:016x}", x.hi(), x.lo());
+    return fmt::format("0x{:x}", x.lo());
+}
+
+}  // namespace oxen

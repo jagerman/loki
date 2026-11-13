@@ -30,7 +30,13 @@
 
 #include "common/varint.h"
 #include <limits>
+#include <random>
+#include "common/uint128_format.h"
 #include "gtest/gtest.h"
+#include "serialization/binary_archive.h"
+#include "serialization/binary_utils.h"
+#include "serialization/json_archive.h"
+#include "serialization/serialization.h"
 
 using namespace std::literals;
 
@@ -171,4 +177,73 @@ TEST(varint, round_trip)
       ASSERT_EQ(val, val_round_trip);
     }
   }
+}
+
+// 128-bit values use the same encoding, needing up to 19 bytes; values that fit in 64 bits are
+// encoded exactly as a uint64_t is.
+TEST(varint, uint128)
+{
+  using oxen::uint128;
+  ASSERT_EQ(tools::get_varint_data(uint128{}), "\x00"s);
+  ASSERT_EQ(tools::get_varint_data(uint128{0xcc}), "\xcc\x01"s);
+  ASSERT_EQ(tools::get_varint_data(uint128{1u, 0u}), "\x80\x80\x80\x80\x80\x80\x80\x80\x80\x02"s);
+  const uint128 max{~uint64_t{0}, ~uint64_t{0}};
+  ASSERT_EQ(tools::get_varint_data(max), std::string(18, '\xff') + "\x03"s);
+
+  std::mt19937_64 rng{128};
+  for (int i = 0; i < 100000; i++) {
+    const uint64_t lo = rng() >> (rng() % 64);
+    const uint128 v = i % 2 ? uint128{lo} : uint128{rng() >> (rng() % 64), lo};
+    std::string s = tools::get_varint_data(v);
+    if (v.hi() == 0)
+      ASSERT_EQ(s, tools::get_varint_data(v.lo()));
+    s += '\x00';
+    uint128 back;
+    ASSERT_EQ(tools::read_varint(s, back), static_cast<int>(s.size() - 1));
+    ASSERT_EQ(back, v);
+  }
+
+  uint128 v;
+  ASSERT_EQ(tools::read_varint(std::string(18, '\xff') + "\x04"s, v), tools::EVARINT_OVERFLOW);
+  ASSERT_EQ(tools::read_varint(std::string(19, '\x80') + "\x01"s, v), tools::EVARINT_OVERFLOW);
+  ASSERT_EQ(tools::read_varint("\x80\x00"s, v), tools::EVARINT_REPRESENT);
+  ASSERT_EQ(tools::read_varint("\x80\x80"s, v), tools::EVARINT_TRUNCATED);
+}
+
+namespace {
+struct with_amount {
+  uint64_t before = 0;
+  oxen::uint128 amount;
+  uint64_t after = 0;
+
+  template <class Archive>
+  void serialize_object(Archive& ar) {
+    field_varint(ar, "before", before);
+    field_varint(ar, "amount", amount);
+    field_varint(ar, "after", after);
+  }
+};
+}  // namespace
+
+// Through the binary archives (as a block header field would be), and as JSON (a "0x" quantity)
+TEST(varint, uint128_archives)
+{
+  for (oxen::uint128 amount : {oxen::uint128{}, oxen::uint128{255u}, oxen::uint128{1u, 0u},
+                               oxen::uint128{0x0123456789abcdefu, 0xfedcba9876543210u}}) {
+    with_amount x{.before = 7, .amount = amount, .after = 300};
+    auto bin = serialization::dump_binary(x);
+    EXPECT_EQ(bin, "\x07"s + tools::get_varint_data(amount) + "\xac\x02"s);
+    with_amount y;
+    serialization::parse_binary(bin, y);
+    EXPECT_EQ(y.amount, amount);
+    EXPECT_EQ(y.after, 300);
+  }
+
+  with_amount x{.amount = oxen::uint128{0x0123456789abcdefu, 0xfedcba9876543210u}};
+  auto amount_json = [&x] { return nlohmann::json::parse(serialization::dump_json(x))["amount"]; };
+  EXPECT_EQ(amount_json(), "0x123456789abcdeffedcba9876543210");
+  x.amount = oxen::uint128{};
+  EXPECT_EQ(amount_json(), "0x0");
+  x.amount = oxen::uint128{0x1fu};
+  EXPECT_EQ(amount_json(), "0x1f");
 }

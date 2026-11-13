@@ -98,6 +98,7 @@ class binary_unarchiver : public deserializer {
     void serialize_varint(T& v) {
         serialize_uvarint(*reinterpret_cast<std::make_unsigned_t<T>*>(&v));
     }
+    void serialize_varint(oxen::uint128& v) { serialize_uvarint(v); }
 
     template <class T>
     void serialize_uvarint(T& v) {
@@ -191,7 +192,7 @@ class binary_archiver : public serializer {
         serialize_varint(static_cast<std::make_unsigned_t<T>>(v));
     }
 
-    template <std::unsigned_integral T>
+    template <tools::varint_integer T>
     void serialize_varint(T v) {
         tools::write_varint(std::ostreambuf_iterator{stream_}, v);
     }
