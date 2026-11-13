@@ -11,6 +11,7 @@
 #include "common/oxen.h"
 #include "common/string_util.h"
 #include "common/uint128.h"
+#include "common/x87_precision.h"
 #include "cryptonote_basic/hardfork.h"
 #include "cryptonote_config.h"
 #include "network_config/network_config.h"
@@ -147,14 +148,16 @@ uint64_t get_default_staking_requirement(cryptonote::network_type nettype, uint6
         height = hardfork_height;
 
     uint64_t height_adjusted = height - hardfork_height;
-    uint64_t base = 0, variable = 0;
+    const bool hf11 = is_hard_fork_at_least(nettype, hf::hf11_infinite_staking, height);
+    const uint64_t base = (hf11 ? 15000 : 10000) * oxen::COIN;
+    uint64_t variable;
     std::fesetround(FE_TONEAREST);
-    if (is_hard_fork_at_least(nettype, hf::hf11_infinite_staking, height)) {
-        base = 15000 * oxen::COIN;
-        variable = (25007.0 * oxen::COIN) / oxen::exp2(height_adjusted / 129600.0);
-    } else {
-        base = 10000 * oxen::COIN;
-        variable = (35000.0 * oxen::COIN) / oxen::exp2(height_adjusted / 129600.0);
+    {
+        oxen::x87_double_precision fp_guard;
+        fp_guard.fence(height_adjusted);
+        variable =
+                ((hf11 ? 25007.0 : 35000.0) * oxen::COIN) / oxen::exp2(height_adjusted / 129600.0);
+        fp_guard.fence(variable);
     }
 
     uint64_t result = base + variable;

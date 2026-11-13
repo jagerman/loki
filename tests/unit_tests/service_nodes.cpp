@@ -133,6 +133,32 @@ TEST(service_nodes, staking_requirement)
   }
 }
 
+// The pre-HF13 requirement is computed with doubles, and every node must get exactly the value that
+// x86-64 gets (which the chain was built with).  x87 extended precision (32-bit x86) gets 483 of
+// these heights wrong by one atomic unit, which forks a replaying node off the chain at 135202.
+TEST(service_nodes, staking_requirement_pre_hf13_exact)
+{
+  constexpr auto MAINNET = cryptonote::network_type::MAINNET;
+  // The first heights where x87 differs, with the pre-HF11 formula (102266) and with the HF11 one
+  // (236016), and the two that change the mainnet SN list (113154 and 135202).
+  EXPECT_EQ(service_nodes::get_default_staking_requirement(MAINNET, 102266), 44810328192503);
+  EXPECT_EQ(service_nodes::get_default_staking_requirement(MAINNET, 113154), 42841114108176);
+  EXPECT_EQ(service_nodes::get_default_staking_requirement(MAINNET, 135202), 39188086076254);
+  EXPECT_EQ(service_nodes::get_default_staking_requirement(MAINNET, 236016), 27162761993078);
+
+  // FNV-1a over the little-endian requirements at every height from the SN hard fork to HF13, as
+  // computed on x86-64.
+  uint64_t hash = 0xcbf29ce484222325;
+  for (uint64_t height = 101250; height < 385824; height++) {
+    uint64_t req = service_nodes::get_default_staking_requirement(MAINNET, height);
+    for (int i = 0; i < 8; i++) {
+      hash ^= (req >> (8 * i)) & 0xff;
+      hash *= 0x100000001b3;
+    }
+  }
+  EXPECT_EQ(hash, 0x28e937e20442148b);
+}
+
 static bool verify_vote(service_nodes::quorum_vote_t const &vote,
                         uint64_t latest_height,
                         cryptonote::vote_verification_context &vvc,
