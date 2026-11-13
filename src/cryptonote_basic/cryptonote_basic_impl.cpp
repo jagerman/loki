@@ -35,6 +35,7 @@
 
 #include "common/base58.h"
 #include "common/oxen.h"
+#include "common/x87_precision.h"
 #include "crypto/hash.h"
 #include "crypto/int-util.h"
 #include "cryptonote_config.h"
@@ -87,8 +88,14 @@ uint64_t block_reward_unpenalized_formula_v7(
 
 uint64_t block_reward_unpenalized_formula_v8(uint64_t height) {
     std::fesetround(FE_TONEAREST);
-    uint64_t result = 28'000'000'000. +
-                      100'000'000'000. / oxen::exp2(height / (720. * 90));  // halve every 90 days.
+    uint64_t result;
+    {
+        oxen::x87_double_precision fp_guard;
+        fp_guard.fence(height);
+        result = 28'000'000'000. +
+                 100'000'000'000. / oxen::exp2(height / (720. * 90));  // halve every 90 days.
+        fp_guard.fence(result);
+    }
     return result;
 }
 

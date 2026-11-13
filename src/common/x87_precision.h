@@ -8,11 +8,11 @@ namespace oxen {
 ///
 /// Consensus values computed with doubles must round exactly as plain IEEE double arithmetic
 /// (x86-64's SSE2, ARM, ...) rounds them.  32-bit x86 does double arithmetic on the x87 unless
-/// built with SSE2 math, and extended precision changes such results: it gets the pre-HF13 mainnet
-/// staking requirement wrong at 483 heights.  At 53-bit precision each x87 operation is rounded
-/// once, to double, as SSE2 rounds it.  Only the precision control bits change (the rounding mode
-/// and exception masks are kept), and the guard does nothing anywhere but 32-bit x86 using the x87
-/// for doubles.
+/// built with SSE2 math, and extended precision changes such results: on mainnet it gets the
+/// pre-HF13 staking requirement wrong at 483 heights, the HF8-HF14 base block reward at one, and
+/// the LWMA difficulty at two.  At 53-bit precision each x87 operation is rounded once, to double,
+/// as SSE2 rounds it.  Only the precision control bits change (the rounding mode and exception
+/// masks are kept), and the guard does nothing anywhere but 32-bit x86 using the x87 for doubles.
 ///
 /// The compiler doesn't know that floating point results depend on the control word, so it may move
 /// the arithmetic to before the guard takes effect or after it ends.  Pass the inputs of the

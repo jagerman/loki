@@ -127,3 +127,23 @@ namespace
   //--------------------------------------------------------------------------------------------------------------------
   // TODO(doyle): The following tests, test using cryptonote::BLOCK_GRANTED_FULL_REWARD_ZONE_V1 which is not relevant to us.
 }
+
+// The HF8-HF14 base reward is computed with doubles, and every node must get exactly the value
+// that x86-64 gets (which the chain was built with).  x87 extended precision (32-bit x86) gets
+// mainnet height 73822 wrong by one atomic unit (which that block only survives because of the
+// one-atomic-unit reward tolerance).
+TEST(block_reward, unpenalized_formula_v8_exact)
+{
+  EXPECT_EQ(cryptonote::block_reward_unpenalized_formula_v8(73822), 73400232943);
+
+  // FNV-1a over the little-endian rewards at every height from HF8 to HF15, as computed on x86-64.
+  uint64_t hash = 0xcbf29ce484222325;
+  for (uint64_t height = 64324; height < 496969; height++) {
+    uint64_t reward = cryptonote::block_reward_unpenalized_formula_v8(height);
+    for (int i = 0; i < 8; i++) {
+      hash ^= (reward >> (8 * i)) & 0xff;
+      hash *= 0x100000001b3;
+    }
+  }
+  EXPECT_EQ(hash, 0x9a32de3e96359e01);
+}
