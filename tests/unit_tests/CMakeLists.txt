@@ -91,6 +91,7 @@ add_executable(unit_tests
   sha256.cpp
   spawn.cpp
   sqlite.cpp
+  stake_amounts.cpp
   string_util.cpp
   subaddress.cpp
   test_tx_utils.cpp
@@ -104,6 +105,7 @@ add_executable(unit_tests
   ringct.cpp
   output_selection.cpp
   vercmp.cpp
+  wallet_sn_amounts.cpp
   ringdb.cpp
   cleared_string.cpp
   aligned.cpp)

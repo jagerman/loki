@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -69,6 +70,27 @@ inline std::string to_quantity(const uint128& x) {
     if (x.hi())
         return fmt::format("0x{:x}{:016x}", x.hi(), x.lo());
     return fmt::format("0x{:x}", x.lo());
+}
+
+/// The value of a quantity as to_quantity writes it ("0x" and 1 to 32 hex digits, either case), or
+/// nullopt if `q` isn't one.  Leading zeros are accepted.
+inline std::optional<uint128> from_quantity(std::string_view q) {
+    if (!q.starts_with("0x") || q.size() < 3 || q.size() > 34)
+        return std::nullopt;
+    uint128 v;
+    for (char c : q.substr(2)) {
+        uint64_t d;
+        if (c >= '0' && c <= '9')
+            d = static_cast<uint64_t>(c - '0');
+        else if (c >= 'a' && c <= 'f')
+            d = static_cast<uint64_t>(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F')
+            d = static_cast<uint64_t>(c - 'A' + 10);
+        else
+            return std::nullopt;
+        v = (v << 4) + d;
+    }
+    return v;
 }
 
 }  // namespace oxen

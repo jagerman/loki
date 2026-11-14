@@ -1719,15 +1719,14 @@ void RewardsDB::add_rewards(
     if (sn_info.contributors.empty())
         return;
     uint64_t milli_post_fee_amt = *(distribution_amount - operator_fee).to_intermediate();
+    const uint64_t requirement = sn_info.staking_requirement.to_u64();
     const auto& div_requirement =
-            requirement_divisors
-                    .try_emplace(sn_info.staking_requirement, sn_info.staking_requirement)
-                    .first->second;
+            requirement_divisors.try_emplace(requirement, requirement).first->second;
 
     for (size_t i = 0; i < sn_info.contributors.size(); i++) {
         // (contributor.amount / staking_requirement) * (distribution_amount - operator_fee)
         auto c_reward = reward_money::from_intermediate(
-                div_requirement(sn_info.contributors[i].amount, milli_post_fee_amt));
+                div_requirement(sn_info.contributors[i].amount.to_u64(), milli_post_fee_amt));
         if (c_reward > zero)
             payments[contributor_recipient(recipients, sn_info, i)].amount += c_reward;
     }
@@ -1898,15 +1897,14 @@ void RewardsDB::submit_stakes_metadata(const service_nodes::block_add_result& bl
     // NOTE: Submit locked stakes.  New ETH addresses that are staking may not have a row yet if
     // it's their first time, because they haven't received rewards yet.
     for (const auto& stake : block_add.locked_stakes) {
-        assert(stake.amount.to_coin() > 0);
+        assert(stake.amount > 0);
 
 #ifndef NDEBUG
         auto wallet_info_before = make_wallet_info(height, stake.addr, pending_rows(stake.addr));
 #endif
 
         const lifetime_key key{stake.addr, SESH_CURRENCY};
-        pending_row(key).lifetime_locked_stakes += nonnegative_amount(
-                stake.amount.to_db_atomic(), "locked stake", stake.addr, key.currency, nettype);
+        pending_row(key).lifetime_locked_stakes += stake.amount;
 
 #ifndef NDEBUG
         // NOTE: Verify the operations did what we expected
@@ -1921,7 +1919,7 @@ void RewardsDB::submit_stakes_metadata(const service_nodes::block_add_result& bl
                 wallet_info_before.lifetime_locked_stakes,
                 wallet_info_after.lifetime_locked_stakes,
                 stake.sn);
-        assert(wallet_info_before.locked_stakes.to_coin() + stake.amount.to_coin() ==
+        assert(wallet_info_before.locked_stakes.to_coin() + stake.amount.to_u64() ==
                wallet_info_after.locked_stakes.to_coin());
 #endif
     }
@@ -1931,14 +1929,15 @@ void RewardsDB::submit_stakes_metadata(const service_nodes::block_add_result& bl
     // but _not_ in the contract). To account for this we need to undo the stakes we counted as
     // being locked up.
     for (const auto& purge : block_add.purged_stakes) {
-        assert(purge.amount.to_coin() > 0);
+        assert(purge.amount > 0);
         const lifetime_key key{purge.addr, SESH_CURRENCY};
 
         // NOTE: Verify remaining locked stakes don't go below 0
         auto before = pending_lookup(key);
         auto wallet_info_before = make_wallet_info(height, purge.addr, pending_rows(purge.addr));
         assert(wallet_info_before.found);
-        if (wallet_info_before.locked_stakes < purge.amount) {
+        if (wallet_info_before.locked_stakes.negative() ||
+            wallet_info_before.locked_stakes.to_coin() < purge.amount) {
             log::error(
                     logcat,
                     "Internal error: SN contributor ({}) purged more stake ({} SESH) than is "
@@ -1954,8 +1953,7 @@ void RewardsDB::submit_stakes_metadata(const service_nodes::block_add_result& bl
         // Can't go below zero: a purge of more than was ever locked (only possible through a bug)
         // leaves nothing locked, and the block is still accepted.
         auto& locked = pending_row(key).lifetime_locked_stakes;
-        const oxen::uint128 purged = nonnegative_amount(
-                purge.amount.to_db_atomic(), "purged stake", purge.addr, key.currency, nettype);
+        const oxen::uint128& purged = purge.amount;
         const bool clamped = purged > locked;
         if (clamped) {
             log::error(
@@ -1983,9 +1981,9 @@ void RewardsDB::submit_stakes_metadata(const service_nodes::block_add_result& bl
                 wallet_info_before.locked_stakes,
                 wallet_info_after.locked_stakes,
                 purge.sn);
-        assert(wallet_info_after.lifetime_locked_stakes ==
-               (clamped ? reward_money{}
-                        : wallet_info_before.lifetime_locked_stakes - purge.amount));
+        assert(wallet_info_after.lifetime_locked_stakes.to_coin() ==
+               (clamped ? oxen::uint128{}
+                        : wallet_info_before.lifetime_locked_stakes.to_coin() - purge.amount));
 #endif
     }
 }
@@ -2211,18 +2209,8 @@ void RewardsDB::add_delayed_payments(
         pending->delayed.push_back(
                 {.addr = payment.addr,
                  .currency = SESH_CURRENCY,
-                 .amount = nonnegative_amount(
-                         payment.amount.to_db_atomic(),
-                         "delayed payment",
-                         payment.addr,
-                         SESH_CURRENCY,
-                         nettype),
-                 .liquidation = nonnegative_amount(
-                         payment.liquidation.to_db_atomic(),
-                         "delayed payment liquidation",
-                         payment.addr,
-                         SESH_CURRENCY,
-                         nettype),
+                 .amount = payment.amount,
+                 .liquidation = payment.liquidation,
                  .payout_height = payout_height,
                  .height = at_height,
                  .block_height = payment.block_height,

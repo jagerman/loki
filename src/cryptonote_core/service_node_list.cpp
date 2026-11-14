@@ -383,11 +383,11 @@ static void verify_rewards_db_values(
     if (blockchain.get_network_version(state.height) >= hf::hf21_eth && db.height == state.height) {
         struct pubkey_stake {
             crypto::ed25519_public_key pubkey;  // The SN pubkey
-            uint64_t stake;                     // Amount staked for SN pubkey for the ETH address
+            oxen::uint128 stake;                // Amount staked for SN pubkey for the ETH address
         };
 
         struct stake_history {
-            uint64_t total;                    // Total SESH the ETH address staked
+            oxen::uint128 total;               // Total SESH the ETH address staked
             std::vector<pubkey_stake> stakes;  // Individual stakes that the ETH address contributed
         };
 
@@ -823,7 +823,7 @@ uint64_t offset_testing_quorum_height(quorum_type type, uint64_t height) {
 void validate_registration(
         hf hf_version,
         cryptonote::network_type nettype,
-        uint64_t staking_requirement,
+        oxen::uint128 staking_requirement,
         uint64_t block_timestamp,
         const registration_details& reg) {
     ZoneScoped;
@@ -866,11 +866,12 @@ void validate_registration(
             throw invalid_registration{"Operator contributions through oxen no longer an option"};
         if (reg.eth_contributions.size() > max_contributors)
             throw invalid_registration{"Too many contributors"};
-        std::transform(
-                reg.eth_contributions.begin(),
-                reg.eth_contributions.end(),
-                std::back_inserter(extracted_amounts),
-                [](const eth::event::ContributorV2& item) { return item.amount; });
+        for (const auto& item : reg.eth_contributions) {
+            // The stake rules before the contract's (CONTRACT_REGISTRATION_POLICY) are 64-bit
+            if (item.amount.hi())
+                throw invalid_registration{"Contribution {} too large"_format(item.amount)};
+            extracted_amounts.push_back(item.amount.to_u64());
+        }
     } else {
         if (reg.reserved.empty())
             throw invalid_registration{"No operator contribution given"};
@@ -891,8 +892,8 @@ void validate_registration(
         valid_stakes = check_service_node_portions(hf_version, reg.reserved);
         valid_fee = reg.fee <= cryptonote::old::STAKING_PORTIONS;
     } else {
-        valid_stakes =
-                check_service_node_stakes(hf_version, staking_requirement, extracted_amounts);
+        valid_stakes = check_service_node_stakes(
+                hf_version, staking_requirement.to_u64(), extracted_amounts);
         valid_fee = reg.fee <= cryptonote::STAKING_FEE_BASIS;
     }
 
@@ -1840,9 +1841,8 @@ bool is_registration_tx(
 
         auto& contributor = info.contributors.emplace_back();
         if (reg.uses_portions)
-            contributor.reserved = (oxen::uint128{amount} * info.staking_requirement /
-                                    cryptonote::old::STAKING_PORTIONS)
-                                           .to_u64();
+            contributor.reserved = oxen::uint128{amount} * info.staking_requirement.to_u64() /
+                                   cryptonote::old::STAKING_PORTIONS;
         else
             contributor.reserved = amount;
 
@@ -1868,7 +1868,7 @@ validate_ethereum_registration(
         hf hf_version,
         uint64_t block_height,
         uint32_t index,
-        uint64_t staking_requirement) {
+        oxen::uint128 staking_requirement) {
     ZoneScoped;
     auto reg = eth_reg_v2_details(hf_version, new_sn);
 
@@ -2246,11 +2246,12 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
     // stake: the contract only accepts contributions summing to exactly its requirement at the time
     // of registration.  (Using the network-wide requirement here instead would depend on whether a
     // requirement change happened to be confirmed before or after this registration.)
-    uint64_t staking_requirement = 0;
+    oxen::uint128 staking_requirement;
     if (confirm.hf_version >= feature::CONTRACT_REGISTRATION_POLICY &&
         confirm.nettype != cryptonote::network_type::FAKECHAIN) {
-        for (const auto& c : new_sn.contributors)
-            if (__builtin_add_overflow(staking_requirement, c.amount, &staking_requirement)) {
+        for (const auto& c : new_sn.contributors) {
+            const auto sum = staking_requirement + c.amount;
+            if (sum < staking_requirement) {
                 log::error(
                         logcat,
                         "Service node registration from ethereum for {} has contributions that "
@@ -2258,8 +2259,22 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
                         new_sn.sn_pubkey);
                 return result;
             }
+            staking_requirement = sum;
+        }
     } else
         staking_requirement = get_staking_requirement(confirm.nettype);
+
+    if (confirm.hf_version >= feature::WEIGHTED_REWARD_SPLIT &&
+        cryptonote::stake_fraction_rounds_up(staking_requirement))
+        log::warning(
+                logcat,
+                "Service node registration for {} has staking requirement {}, over 64 bits by {} "
+                "but not a multiple of 2^{}: its contributors' reward shares are taken against it "
+                "rounded up",
+                new_sn.sn_pubkey,
+                staking_requirement,
+                cryptonote::stake_fraction_shift(staking_requirement),
+                cryptonote::stake_fraction_shift(staking_requirement));
 
     try {
         auto [key, service_node_info] = validate_ethereum_registration(
@@ -2398,8 +2413,9 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
         // NOTE: Value is fixed up below in `returned_amount`
     }
 
-    uint64_t const returned_amount = std::min(node->info.staking_requirement, exit.returned_amount);
-    uint64_t const slash_amount = node->info.staking_requirement - returned_amount;
+    const oxen::uint128 returned_amount =
+            std::min(node->info.staking_requirement, exit.returned_amount);
+    const oxen::uint128 slash_amount = node->info.staking_requirement - returned_amount;
 
     // NOTE: Check if they're allowed to be slashed
     if (slash_amount > 0 && height < node->liquidation_height) {
@@ -2445,7 +2461,7 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
             auto& item = result.exit_stakes.emplace_back();
             item.sn = crypto::ed25519_public_key{node->service_node_pubkey};
             item.addr = contributor.ethereum_address;
-            item.amount = cryptonote::reward_money::from_coin(contributor.amount);
+            item.amount = contributor.amount;
             item.block_height = confirm.height;
             item.tx_index = confirm.tx_index;
             item.contributor_index = index;
@@ -2473,7 +2489,7 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
         }
     } else {
         // NOTE: Apply the slash penalty to the operator
-        if (slash_amount > result.exit_stakes[0].amount.to_coin()) {
+        if (slash_amount > result.exit_stakes[0].amount) {
             log::error(
                     logcat,
                     "ETH exit of BLS pubkey {} rejected: SN {} returned amount {} is less than the "
@@ -2485,11 +2501,11 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
             return result;
         }
 
-        result.exit_stakes[0].liquidation = cryptonote::reward_money::from_coin(slash_amount);
+        result.exit_stakes[0].liquidation = slash_amount;
         result.payout_height = height + std::max<uint64_t>(block_delay, 1);
 
         std::string exit_label = "";
-        if (slash_amount)
+        if (slash_amount > 0)
             exit_label = "liquidation ({})"_format(
                     cryptonote::format_money(slash_amount, cryptonote::strip_zeros::no));
         else
@@ -2609,7 +2625,7 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
         eth_stake& stake = result.exit_stakes.emplace_back();
         stake.sn = crypto::ed25519_public_key{it->first};
         stake.addr = contributor.ethereum_address;
-        stake.amount = cryptonote::reward_money::from_coin(contributor.amount);
+        stake.amount = contributor.amount;
         stake.block_height = confirm.height;
         stake.tx_index = confirm.tx_index;
         stake.contributor_index = contrib_index;
@@ -2702,7 +2718,7 @@ bool service_node_list::state_t::process_contribution_tx(
             contributor_position = i;
             new_contributor = false;
             if (c.amount < c.reserved)
-                contr_unfilled_reserved = c.reserved - c.amount;
+                contr_unfilled_reserved = (c.reserved - c.amount).to_u64();
         } else if (c.amount < c.reserved)
             other_reservations++;
     }
@@ -2758,8 +2774,8 @@ bool service_node_list::state_t::process_contribution_tx(
         // The implementation before HF16 was a bit broken w.r.t. properly handling reserved amounts
         min_contribution = get_min_node_contribution(
                 hf_version,
-                curinfo.staking_requirement,
-                curinfo.total_reserved,
+                curinfo.staking_requirement.to_u64(),
+                curinfo.total_reserved.to_u64(),
                 existing_contributions);
     } else  // HF16+:
     {
@@ -2770,8 +2786,8 @@ bool service_node_list::state_t::process_contribution_tx(
         else
             min_contribution = get_min_node_contribution(
                     hf_version,
-                    curinfo.staking_requirement,
-                    curinfo.total_reserved,
+                    curinfo.staking_requirement.to_u64(),
+                    curinfo.total_reserved.to_u64(),
                     existing_contributions + other_reservations);
     }
 
@@ -2792,8 +2808,8 @@ bool service_node_list::state_t::process_contribution_tx(
     // our own.
     if (auto max = get_max_node_contribution(
                 hf_version,
-                curinfo.staking_requirement,
-                curinfo.total_reserved - contr_unfilled_reserved);
+                curinfo.staking_requirement.to_u64(),
+                (curinfo.total_reserved - contr_unfilled_reserved).to_u64());
         stake.transferred > max) {
         log::info(
                 logcat,
@@ -2817,9 +2833,9 @@ bool service_node_list::state_t::process_contribution_tx(
 
     // In this action, we cannot
     // increase total_reserved so much that it is >= staking_requirement
-    uint64_t can_increase_reserved_by = info.staking_requirement - info.total_reserved;
-    uint64_t max_amount = contributor.reserved + can_increase_reserved_by;
-    stake.transferred = std::min(max_amount - contributor.amount, stake.transferred);
+    uint64_t can_increase_reserved_by = (info.staking_requirement - info.total_reserved).to_u64();
+    uint64_t max_amount = contributor.reserved.to_u64() + can_increase_reserved_by;
+    stake.transferred = std::min(max_amount - contributor.amount.to_u64(), stake.transferred);
 
     contributor.amount += stake.transferred;
     info.total_contributed += stake.transferred;
@@ -3968,8 +3984,8 @@ static void apply_fixups(
                 eth_stake stake = {
                         .sn = entry.sn_pubkey,
                         .addr = entry.addr,
-                        .amount = cryptonote::reward_money::from_coin(entry.amount),
-                        .liquidation = cryptonote::reward_money{},
+                        .amount = entry.amount,
+                        .liquidation = 0,
                         .block_height = static_cast<uint32_t>(entry.block),
                         .tx_index = static_cast<uint32_t>(entry.tx_index),
                         .contributor_index = static_cast<uint32_t>(entry.contributor_index),
@@ -4493,8 +4509,8 @@ void service_node_list::state_t::block_updater::tally_l2_votes() {
                     eth_stake stake = {
                             .sn = crypto::ed25519_public_key{ptr->sn_pubkey},
                             .addr = it.address,
-                            .amount = cryptonote::reward_money::from_coin(it.amount),
-                            .liquidation = cryptonote::reward_money{},
+                            .amount = it.amount,
+                            .liquidation = 0,
                             .block_height = static_cast<uint32_t>(block.get_height()),
                             .tx_index = static_cast<uint32_t>(tx_index),
                             .contributor_index = static_cast<uint32_t>(it_index),
@@ -7690,19 +7706,21 @@ payout service_node_payout_portions(const crypto::public_key& key, const service
         return result;
 
     // Add contributors and their portions to winners.  (These payouts have no part in the rewards
-    // since HF21, but are still worked out for every block; from HF23 the fee is the portions that
-    // the basis points would have been stored as.)
-    const uint64_t fee_portions_value =
-            std::visit([](const auto& f) { return to_portions(f).portions; }, info.fee);
+    // since HF21, though they are still worked out for every block; from HF23, where a node's fee
+    // is in basis points, nothing takes them, and the payout is just the key.)
+    const auto* fee = std::get_if<fee_portions>(&info.fee);
+    if (!fee)
+        return result;
     result.payouts.reserve(info.contributors.size());
-    const uint64_t portions_after_fee = cryptonote::old::STAKING_PORTIONS - fee_portions_value;
+    const uint64_t portions_after_fee = cryptonote::old::STAKING_PORTIONS - fee->portions;
     for (const auto& contributor : info.contributors) {
-        uint64_t portion =
-                (oxen::uint128{contributor.amount} * portions_after_fee / info.staking_requirement)
-                        .to_u64();
+        // Every amount before HF23 is SESH's (or OXEN's), well below 2^64
+        uint64_t portion = (oxen::uint128{contributor.amount.to_u64()} * portions_after_fee /
+                            info.staking_requirement.to_u64())
+                                   .to_u64();
 
         if (contributor.address == info.operator_address)
-            portion += fee_portions_value;
+            portion += fee->portions;
         result.payouts.push_back({contributor.address, portion});
     }
 

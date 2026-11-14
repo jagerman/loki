@@ -481,7 +481,7 @@ TEST(SQLITE, RewardsChangesOnlyThroughAddBlock)
   b.miner_tx->vin.push_back(cryptonote::txin_gen{rewardsDB.height + 1});
   service_nodes::block_add_result block_add{};
   auto& exited = block_add.exited_stakes.emplace_back();
-  exited.stake.amount = cryptonote::reward_money::from_coin(1000);
+  exited.stake.amount = 1000;
   exited.stake.block_height = 2;
   exited.payout_height = rewardsDB.height + 10;
   service_nodes::service_node_list::state_t sn_state{nullptr};
@@ -725,11 +725,11 @@ TEST(SQLITE, RewardsLifetimeValuesStopAtZero)
   EXPECT_EQ(info.lifetime_liquidated_stakes, reward_money::from_coin(3));
 
   service_nodes::block_add_result locked{};
-  locked.locked_stakes.push_back({.addr = addr, .amount = reward_money::from_coin(10)});
+  locked.locked_stakes.push_back({.addr = addr, .amount = 10});
   rewardsDB.submit_stakes_metadata(locked);
   rewardsDB.publish_block();
   service_nodes::block_add_result purged{};
-  purged.purged_stakes.push_back({.addr = addr, .amount = reward_money::from_coin(25)});
+  purged.purged_stakes.push_back({.addr = addr, .amount = 25});
   rewardsDB.submit_stakes_metadata(purged);
   EXPECT_NO_THROW(rewardsDB.publish_block());
   EXPECT_EQ(rewardsDB.get_accrued_rewards(addr).lifetime_locked_stakes, reward_money{});

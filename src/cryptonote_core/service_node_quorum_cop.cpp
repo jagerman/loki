@@ -559,7 +559,7 @@ void quorum_cop::process_quorums(cryptonote::block const& block) {
                                         netconf.HARDFORK_DEREGISTRATION_GRACE_PERIOD &&
                                 // 0 stake is a HF21 zombie, so don't apply the grace period.  (Can
                                 // remove this after the HF21 is passed and dust settled).
-                                info.staking_requirement) {
+                                info.staking_requirement > 0) {
                                 log::debug(
                                         logcat,
                                         "Decommissioned service node {} is still not passing "

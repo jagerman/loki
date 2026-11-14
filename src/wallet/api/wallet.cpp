@@ -1038,7 +1038,7 @@ std::vector<Wallet::stake_info>* WalletImpl::listCurrentStakes() const {
             if (contributor["address"] == main_addr) {
                 auto& info = stakes->emplace_back();
                 info.sn_pubkey = node_info["service_node_pubkey"];
-                info.stake = contributor["amount"];
+                info.stake = tools::sn_rpc_amount(contributor["amount"]);
                 if (node_info["requested_unlock_height"] != 0)
                     info.unlock_height = node_info["requested_unlock_height"];
                 info.awaiting = !node_info["funded"];

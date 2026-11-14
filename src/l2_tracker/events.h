@@ -50,7 +50,7 @@ struct ContributorV2 {
 
     eth::address address;
     eth::address beneficiary;
-    uint64_t amount;
+    oxen::uint128 amount;
 
     auto operator<=>(const ContributorV2& o) const = default;
 
@@ -131,7 +131,7 @@ struct ServiceNodeExitRequest : L2StateChange {
 
 struct ServiceNodeExit : L2StateChange {
     bls_public_key bls_pubkey = crypto::null<bls_public_key>;
-    uint64_t returned_amount = 0;
+    oxen::uint128 returned_amount;
 
     explicit ServiceNodeExit(uint64_t chain_id = 0, uint64_t l2_height = 0) :
             L2StateChange{chain_id, l2_height} {}

@@ -131,7 +131,7 @@ static void dump_transition_outcome_csv(
     uint64_t total_staked_oxen = 0;
     for (auto it : snl_state.service_nodes_infos) {
         for (auto contrib_it : it.second->contributors) {
-            total_staked_oxen += contrib_it.amount;
+            total_staked_oxen += contrib_it.amount.to_u64();
         }
     }
 
@@ -166,7 +166,7 @@ static void dump_transition_outcome_csv(
             uint64_t total_staked_sesh = 0;
             for (auto node_it : node_list) {
                 for (auto contrib_it : node_it.sn_info->contributors)
-                    total_staked_sesh += contrib_it.amount;
+                    total_staked_sesh += contrib_it.amount.to_u64();
             }
             file.print("total_staked_sesh,{}\n", cryptonote::print_money(total_staked_sesh));
         }
@@ -280,7 +280,7 @@ static void dump_transition_outcome_csv(
             for (auto node_it : node_list) {
                 for (auto contrib_it : node_it.sn_info->contributors) {
                     if (contrib_it.ethereum_address == sorted_it.addr) {
-                        locked_tokens += contrib_it.amount;
+                        locked_tokens += contrib_it.amount.to_u64();
                     }
                 }
             }
@@ -605,7 +605,7 @@ void transition(
             // ratio while still being able to get reasonably close to the precise number.
             extra_ratio.emplace(
                     oxen_staking_requirement / 100'000'000,
-                    sni->staking_requirement / 100'000'000 + 1);
+                    sni->staking_requirement.to_u64() / 100'000'000 + 1);
 
             // The maximum OXEN contribution amount we have is just under 17500, which means in the
             // code below we could (as an intermediate step) end up calculating up to just under 7/6
@@ -669,7 +669,7 @@ void transition(
             }
 
             uint64_t sesh_required =
-                    contributor.amount * staking_ratio.first / staking_ratio.second;
+                    contributor.amount.to_u64() * staking_ratio.first / staking_ratio.second;
             if (extra_ratio)
                 sesh_required = sesh_required * extra_ratio->first / extra_ratio->second;
 
@@ -857,8 +857,8 @@ void transition(
             auto& s = add_result.locked_stakes.emplace_back();
             s.sn = crypto::ed25519_public_key{it.pkey};
             s.addr = contrib.ethereum_address;
-            s.amount = cryptonote::reward_money::from_coin(contrib.amount);
-            s.liquidation = cryptonote::reward_money{};
+            s.amount = contrib.amount;
+            s.liquidation = 0;
             s.block_height = static_cast<uint32_t>(snl_state.height);
             s.tx_index = synthetic_tx_index++;
             s.contributor_index = static_cast<uint32_t>(contrib_index);

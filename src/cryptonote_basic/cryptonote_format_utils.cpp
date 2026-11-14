@@ -1277,7 +1277,10 @@ void get_blob_hash(const std::string_view blob, crypto::hash& res) {
 }
 //---------------------------------------------------------------
 std::string print_money(uint64_t amount, strip_zeros strip_z, size_t decimal_point) {
-    std::string s = std::to_string(amount);
+    return print_money(oxen::uint128{amount}, strip_z, decimal_point);
+}
+std::string print_money(const oxen::uint128& amount, strip_zeros strip_z, size_t decimal_point) {
+    std::string s = fmt::format("{}", amount);
     if (s.size() < decimal_point + 1) {
         s.insert(0, decimal_point + 1 - s.size(), '0');
     }
@@ -1292,6 +1295,9 @@ std::string print_money(uint64_t amount, strip_zeros strip_z, size_t decimal_poi
 }
 //---------------------------------------------------------------
 std::string format_money(uint64_t amount, strip_zeros strip_z, size_t decimal_point) {
+    return format_money(oxen::uint128{amount}, strip_z, decimal_point);
+}
+std::string format_money(const oxen::uint128& amount, strip_zeros strip_z, size_t decimal_point) {
     auto value = print_money(amount, strip_z, decimal_point);
     value += ' ';
     value += get_unit();

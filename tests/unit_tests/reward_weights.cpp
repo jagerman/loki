@@ -1,9 +1,12 @@
 #include "blockchain_db/sqlite/reward_weights.h"
 
 #include <gtest/gtest.h>
+#include <sodium/crypto_sign_ed25519.h>
 
 #include <algorithm>
+#include <array>
 #include <map>
+#include <oxen/log/ring_buffer_sink.hpp>
 #include <random>
 
 #include "common/uint128_format.h"
@@ -243,7 +246,8 @@ std::map<std::string, uint128> reference_weights(
         if (fee)
             sums[beneficiary(0)] += fee;
         for (size_t i = 0; i < cs.size(); i++) {
-            const u128 frac = (u128{cs[i].amount} << 64) / info->staking_requirement;
+            const u128 frac =
+                    (u128{cs[i].amount.to_u64()} << 64) / info->staking_requirement.to_u64();
             const u128 share = frac == whole ? whole - fee : ((whole - fee) * frac) >> 64;
             if (share)
                 sums[beneficiary(i)] += share;
@@ -291,6 +295,282 @@ TEST(reward_weights, random_against_reference) {
     }
 }
 #endif
+
+// A node's shares depend only on its contributions' ratios to its requirement, so scaling every
+// amount by the same factor, far past 2^64, changes no weight, so long as the requirement keeps the
+// trailing zero bits that stake_fraction needs to be exact (which scaling by a power of two that
+// takes it past 2^64 gives it).
+TEST(reward_weights, stakes_beyond_64_bits) {
+    auto scaled = [](const std::shared_ptr<const service_node_info>& small, uint64_t factor) {
+        auto big = std::make_shared<service_node_info>(*small);
+        big->staking_requirement *= factor;
+        for (auto& c : big->contributors)
+            c.amount *= factor;
+        return std::shared_ptr<const service_node_info>{std::move(big)};
+    };
+    std::mt19937_64 rng{777};
+    for (int round = 0; round < 200; round++) {
+        std::vector<std::shared_ptr<const service_node_info>> small, big;
+        const size_t n = 1 + rng() % 20;
+        for (size_t i = 0; i < n; i++) {
+            const uint64_t req = REQ / 2 + rng() % REQ;
+            std::vector<contribution> cs;
+            uint64_t left = req;
+            const size_t k = 1 + rng() % 10;
+            for (size_t j = 0; j < k && left; j++) {
+                const uint64_t amount = j + 1 == k ? left : 1 + rng() % left;
+                cs.push_back({static_cast<uint8_t>(rng() % 40), amount});
+                left -= amount;
+            }
+            small.push_back(node(rng() % 10'000, std::move(cs), req));
+            big.push_back(scaled(small.back(), uint64_t{1} << (21 + rng() % 43)));
+            ASSERT_GT(big.back()->staking_requirement, uint128{~uint64_t{0}});
+        }
+        ASSERT_EQ(
+                as_map(cryptonote::compute_reward_weights(HF23, NET, nodes(big))),
+                as_map(cryptonote::compute_reward_weights(HF23, NET, nodes(small))))
+                << "round " << round;
+    }
+}
+
+// 288-bit values as 32-bit limbs (least significant first): an oracle for stake_fraction that
+// doesn't divide.
+using limbs = std::array<uint32_t, 9>;
+
+limbs to_limbs(const uint128& x) {
+    return {static_cast<uint32_t>(x.lo()),
+            static_cast<uint32_t>(x.lo() >> 32),
+            static_cast<uint32_t>(x.hi()),
+            static_cast<uint32_t>(x.hi() >> 32)};
+}
+
+limbs shl(const limbs& x, unsigned n) {
+    limbs r{};
+    for (size_t i = 0; i < r.size(); i++) {
+        const size_t from = i - n / 32;
+        if (i < n / 32 || from >= x.size())
+            continue;
+        uint64_t v = uint64_t{x[from]} << (n % 32);
+        r[i] |= static_cast<uint32_t>(v);
+        if (i + 1 < r.size())
+            r[i + 1] |= static_cast<uint32_t>(v >> 32);
+    }
+    return r;
+}
+
+limbs mul(const limbs& a, const limbs& b) {
+    limbs r{};
+    for (size_t i = 0; i < r.size(); i++) {
+        uint64_t carry = 0;
+        for (size_t j = 0; i + j < r.size(); j++) {
+            const uint64_t t = uint64_t{a[i]} * b[j] + r[i + j] + carry;
+            r[i + j] = static_cast<uint32_t>(t);
+            carry = t >> 32;
+        }
+    }
+    return r;
+}
+
+limbs add(const limbs& a, const limbs& b) {
+    limbs r{};
+    uint64_t carry = 0;
+    for (size_t i = 0; i < r.size(); i++) {
+        const uint64_t t = uint64_t{a[i]} + b[i] + carry;
+        r[i] = static_cast<uint32_t>(t);
+        carry = t >> 32;
+    }
+    return r;
+}
+
+bool less(const limbs& a, const limbs& b) {
+    return std::lexicographical_compare(a.rbegin(), a.rend(), b.rbegin(), b.rend());
+}
+
+// R*: `requirement` rounded up to a multiple of 2^s (which can be 2^128 itself)
+limbs rounded_requirement(const uint128& requirement) {
+    const unsigned s = cryptonote::stake_fraction_shift(requirement);
+    const uint128 top = requirement >> s;
+    auto r = shl(to_limbs(top), s);
+    if (less(r, to_limbs(requirement)))
+        r = add(r, shl(to_limbs(uint128{1u}), s));
+    return r;
+}
+
+// Whether q = ⌊amount·2^64 / d⌋, that is q·d ≤ amount·2^64 < q·d + d
+bool is_floor(const uint128& q, const uint128& amount, const limbs& d) {
+    const auto n = shl(to_limbs(amount), 64);
+    const auto qd = mul(to_limbs(q), d);
+    return !less(n, qd) && less(n, add(qd, d));
+}
+
+// Below 2^64 the requirement is used exactly, as before 128-bit stakes
+TEST(reward_weights, stake_fraction_below_2_64) {
+    std::mt19937_64 rng{64};
+    for (int i = 0; i < 20'000; i++) {
+        uint64_t r = rng() >> (rng() % 64);
+        if (r == 0)
+            r = 1;
+        const uint64_t a = i % 10 == 0 ? r : rng() % r;
+        ASSERT_EQ(cryptonote::stake_fraction(a, r), (uint128{a} << 64) / r) << a << "/" << r;
+    }
+    EXPECT_EQ(cryptonote::stake_fraction(7u, 7u), REWARD_WEIGHT_WHOLE);
+    EXPECT_EQ(cryptonote::stake_fraction(~uint64_t{0}, ~uint64_t{0}), REWARD_WEIGHT_WHOLE);
+}
+
+// A requirement beyond 2^64 with s trailing zero bits gives exactly ⌊amount·2^64 / R⌋
+TEST(reward_weights, stake_fraction_exact_beyond_2_64) {
+    std::mt19937_64 rng{18};
+    const uint128 e18 = 1'000'000'000'000'000'000u;
+    for (int i = 0; i < 20'000; i++) {
+        uint128 r;
+        if (i % 2)
+            // Whole tokens: their 18 trailing zero bits make them exact up to 2^82, about 4.8
+            // million of them
+            r = e18 * (1u + rng() % 4'000'000u);
+        else {
+            const unsigned bits = 65 + rng() % 63;
+            const uint64_t hi = rng();
+            const uint64_t lo = rng();
+            r = uint128{hi, lo} >> (128 - bits);
+            r = r >> (bits - 64) << (bits - 64);  // with the trailing zero bits it needs
+        }
+        if (r.hi() == 0)
+            continue;
+        ASSERT_FALSE(cryptonote::stake_fraction_rounds_up(r)) << fmt::format("{}", r);
+        const uint64_t ahi = rng();
+        const uint64_t alo = rng();
+        uint128 a = uint128{ahi, alo} >> (rng() % 128);
+        if (i % 10 == 0 || a > r)
+            a = r >> (rng() % 8);
+        const auto q = cryptonote::stake_fraction(a, r);
+        ASSERT_TRUE(is_floor(q, a, to_limbs(r))) << fmt::format("{} / {} gave {}", a, r, q);
+    }
+}
+
+// A requirement without them is rounded up (only within the share calculation): every share is
+// exactly ⌊amount·2^64 / R*⌋, never more than the exact share of R, and a node's shares sum to at
+// most 2^64.
+TEST(reward_weights, stake_fraction_rounds_requirement_up) {
+    std::mt19937_64 rng{23};
+    auto check = [](const uint128& a, const uint128& r) {
+        const auto q = cryptonote::stake_fraction(a, r);
+        ASSERT_TRUE(is_floor(q, a, rounded_requirement(r)))
+                << fmt::format("{} / {} gave {}", a, r, q);
+        // q ≤ ⌊a·2^64 / R⌋, as q·R ≤ a·2^64
+        ASSERT_FALSE(less(shl(to_limbs(a), 64), mul(to_limbs(q), to_limbs(r))))
+                << fmt::format("{} / {} gave {}", a, r, q);
+    };
+    for (int i = 0; i < 2'000; i++) {
+        const unsigned bits = 65 + rng() % 64;
+        const uint64_t hi = rng();
+        const uint64_t lo = rng();
+        uint128 r = uint128{hi, lo} >> (128 - bits);
+        if (r % 2 == 0)
+            r += 1u;
+        if (r.hi() == 0)
+            continue;
+        ASSERT_TRUE(cryptonote::stake_fraction_rounds_up(r));
+        // Contributions that sum to the requirement
+        std::vector<uint128> cs;
+        uint128 left = r;
+        while (left > 0) {
+            uint128 c = left;
+            if (cs.size() < 9 && rng() % 4 != 0) {
+                const uint64_t h = rng();
+                const uint64_t l = rng();
+                c = uint128{h, l} >> (rng() % 128);
+                if (c == 0 || c > left)
+                    c = left;
+            }
+            cs.push_back(c);
+            left -= c;
+        }
+        uint128 total;
+        for (const auto& c : cs) {
+            check(c, r);
+            total += cryptonote::stake_fraction(c, r);
+        }
+        ASSERT_LE(total, REWARD_WEIGHT_WHOLE) << fmt::format("{}", r);
+    }
+
+    // The rounded-up divisor reaches 2^64: R's top 64 bits all set, and some below them, at every
+    // shift, up to R within 2^64 of 2^128 (where R* is 2^128 itself)
+    const uint64_t ones = ~uint64_t{0};
+    for (unsigned s = 1; s <= 64; s++) {
+        const uint128 r = (uint128{ones} << s) + 1u;
+        ASSERT_EQ(cryptonote::stake_fraction_shift(r), s);
+        ASSERT_TRUE(cryptonote::stake_fraction_rounds_up(r));
+        for (const uint128& a : {uint128{}, uint128{1u}, r >> 1, r - 1u, r})
+            check(a, r);
+        EXPECT_LT(cryptonote::stake_fraction(r, r), REWARD_WEIGHT_WHOLE);
+    }
+    const uint128 max{ones, ones};
+    for (const uint128& a : {uint128{}, uint128{ones}, uint128{1u, 0u}, max >> 1, max - 1u, max})
+        check(a, max);
+    EXPECT_EQ(cryptonote::stake_fraction(max, max), uint128{ones});
+    // Just below it, R = (2^64 - 1)·2^64 has its trailing zeros: exact
+    const uint128 exact = uint128{ones} << 64;
+    ASSERT_FALSE(cryptonote::stake_fraction_rounds_up(exact));
+    EXPECT_EQ(cryptonote::stake_fraction(exact, exact), REWARD_WEIGHT_WHOLE);
+    EXPECT_TRUE(is_floor(cryptonote::stake_fraction(max >> 1, exact), max >> 1, to_limbs(exact)));
+}
+
+// The warnings about a rounded-up requirement that confirming `reg` (on localdev, at HF23) logs
+std::vector<std::string> rounding_warnings(const eth::event::NewServiceNodeV2& reg) {
+    // Added once and kept, as the oxen-logging this may be built against can't remove a sink
+    static const auto sink = [] {
+        auto s = std::make_shared<oxen::log::RingBufferSink>(1);
+        oxen::log::add_sink(s);
+        return s;
+    }();
+    std::vector<std::string> logged;
+    sink->set_log_callback([&logged](const std::string& msg) {
+        if (msg.find("rounded up") != std::string::npos)
+            logged.push_back(msg);
+    });
+    service_nodes::service_node_list::state_t state{nullptr};
+    auto result = state.process_confirmed_event(
+            reg,
+            {.nettype = cryptonote::network_type::LOCALDEV,
+             .hf_version = HF23,
+             .height = 90,
+             .confirmed_height = 100,
+             .vote_index = 0,
+             .tx_index = 0,
+             .my_keys = nullptr});
+    sink->set_log_callback();
+    EXPECT_TRUE(result.success);
+    return logged;
+}
+
+// A properly signed registration whose only contributor stakes `amount`
+eth::event::NewServiceNodeV2 signed_registration(const uint128& amount) {
+    eth::event::NewServiceNodeV2 reg{1, 100};
+    unsigned char sk[crypto_sign_ed25519_SECRETKEYBYTES];
+    crypto_sign_ed25519_keypair(reg.sn_pubkey.data(), sk);
+    reg.bls_pubkey.data_[0] = 1;
+    auto& c = reg.contributors.emplace_back();
+    c.address = wallet(1);
+    c.beneficiary = c.address;
+    c.amount = amount;
+    service_nodes::registration_details details{};
+    details.service_node_pubkey = reg.sn_pubkey;
+    details.bls_pubkey = reg.bls_pubkey;
+    const auto msg = service_nodes::get_eth_registration_message_for_signing(details);
+    crypto_sign_ed25519_detached(reg.ed_signature.data(), nullptr, msg.data(), msg.size(), sk);
+    return reg;
+}
+
+// A registration whose requirement the reward shares can't use exactly is logged
+TEST(reward_weights, registration_warns_of_a_rounded_requirement) {
+    const uint128 e18 = 1'000'000'000'000'000'000u;
+    EXPECT_TRUE(rounding_warnings(signed_registration(e18 * 25'000u)).empty());
+    EXPECT_TRUE(rounding_warnings(signed_registration(REQ)).empty());
+    auto warned = rounding_warnings(signed_registration(e18 * 25'000u + 1u));
+    ASSERT_EQ(warned.size(), 1u);
+    EXPECT_NE(warned[0].find("25000000000000000000001"), std::string::npos) << warned[0];
+    EXPECT_NE(warned[0].find("by 11 "), std::string::npos) << warned[0];
+}
 
 TEST(reward_weights, cache_updates) {
     cryptonote::reward_weights_cache cache;

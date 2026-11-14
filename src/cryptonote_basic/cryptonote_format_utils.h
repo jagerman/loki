@@ -309,11 +309,19 @@ std::string print_money(
         uint64_t amount,
         strip_zeros strip_z = strip_zeros::no,
         size_t decimal_point = oxen::DISPLAY_DECIMAL_POINT);
+std::string print_money(
+        const oxen::uint128& amount,
+        strip_zeros strip_z = strip_zeros::no,
+        size_t decimal_point = oxen::DISPLAY_DECIMAL_POINT);
 
 // Returns a formatted monetary value including the unit, e.g. "1.234567 OXEN"; strips
 // insignificant trailing 0s by default (unlike the above) but can be overridden to not do that.
 std::string format_money(
         uint64_t amount,
+        strip_zeros strip_z = strip_zeros::yes,
+        size_t decimal_point = oxen::DISPLAY_DECIMAL_POINT);
+std::string format_money(
+        const oxen::uint128& amount,
         strip_zeros strip_z = strip_zeros::yes,
         size_t decimal_point = oxen::DISPLAY_DECIMAL_POINT);
 

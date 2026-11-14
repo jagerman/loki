@@ -1765,7 +1765,7 @@ std::vector<service_nodes::delayed_stake> test_stakes(uint32_t tx_index, int cou
 {
   std::vector<service_nodes::delayed_stake> stakes(count);
   for (auto& [s, payout] : stakes) {
-    s.amount = cryptonote::reward_money::from_coin(1000);
+    s.amount = 1000;
     s.block_height = 10;
     s.tx_index = tx_index;
     payout = payout_height;

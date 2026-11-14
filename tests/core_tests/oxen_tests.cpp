@@ -415,7 +415,7 @@ bool oxen_history_window_reorg_rewards::generate(std::vector<test_event_entry>& 
   fork.add_n_blocks(30);
 
   // Service nodes by pubkey, with the parts of their state that their rewards and the chain decide
-  using sn_summary = std::tuple<uint64_t, uint64_t, uint64_t, uint32_t, uint64_t>;
+  using sn_summary = std::tuple<uint64_t, uint64_t, uint64_t, uint32_t, oxen::uint128>;
   const auto summarize = [](const service_nodes::service_node_info& info) {
     return sn_summary{
         info.registration_height,
@@ -562,7 +562,7 @@ bool oxen_state_change_missing_quorum::generate(std::vector<test_event_entry>& e
   const auto block = gen.blocks()[block_height].block;
   const auto late_block = gen.blocks()[quorum_height + service_nodes::VOTE_LIFETIME].block;
 
-  using sn_summary = std::tuple<uint64_t, int64_t, uint64_t, uint32_t, uint64_t, uint64_t>;
+  using sn_summary = std::tuple<uint64_t, int64_t, uint64_t, uint32_t, oxen::uint128, uint64_t>;
   const auto summarize = [](const service_nodes::service_node_info& info) {
     return sn_summary{
         info.registration_height,

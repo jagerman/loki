@@ -250,6 +250,13 @@ enum tx_priority {
     tx_priority_last
 };
 
+// A service node amount (a contribution, reservation, total or staking requirement) from the
+// daemon's get_service_nodes.  A daemon from HF23's release writes these as "0x" hex quantities, as
+// they can exceed 2^64; an older one (which a wallet may still be talking to) as numbers.  The
+// wallet's staking commands are for OXEN-era nodes and work in 64 bits, so an amount of 2^64 or
+// more (which only a node staked in another token can have) throws rather than truncating.
+uint64_t sn_rpc_amount(const nlohmann::json& amount);
+
 class wallet_keys_unlocker;
 class wallet2 {
     friend class ::Serialization_portability_wallet_Test;

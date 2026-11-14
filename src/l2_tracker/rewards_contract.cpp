@@ -326,7 +326,7 @@ event::StateChangeVariant get_log_event(
                         eth::address,
                         u256,
                         std::string_view>(contrib_hex);
-                amt = tools::decode_integer_be(amt256);
+                amt = tools::decode_integer_be128(amt256);
             }
 
             oxen::log::debug(logcat, "{}", log_new_service_node_v2_tx(item, log.data));
@@ -361,7 +361,7 @@ event::StateChangeVariant get_log_event(
             u256 amt256;
             std::tie(amt256, item.bls_pubkey) =
                     tools::split_hex_into<skip<12 + 20>, u256, bls_public_key>(log.data);
-            item.returned_amount = tools::decode_integer_be(amt256);
+            item.returned_amount = tools::decode_integer_be128(amt256);
 
             oxen::log::debug(logcat, "{}", log_new_service_node_exit_tx(item, log.data));
             break;

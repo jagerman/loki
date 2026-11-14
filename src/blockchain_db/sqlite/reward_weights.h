@@ -32,6 +32,19 @@ struct node_recipients {
 };
 node_recipients reward_recipients(
         hf hf_version, network_type nettype, const service_nodes::service_node_info& info);
+// The share of a node's staking requirement R that a contribution `amount` (no more than R) is, as
+// a numerator over 2^64.  With s the number of bits by which R exceeds 64 (0 if R < 2^64), it is
+// ⌊amount·2^64 / R*⌋, where R* is R rounded up to a multiple of 2^s: one 128-by-64 division,
+// amount·2^(64−s) / (R* >> s).  A requirement below 2^64 is used exactly; so is a larger one with
+// s trailing zero bits, as a whole number of an 18-decimal token below 2^82 (some 4.8 million of
+// them) has.  For any other, R* > R makes every share round down, so a node's shares never sum to
+// more than 2^64.
+oxen::uint128 stake_fraction(const oxen::uint128& amount, const oxen::uint128& requirement);
+// s, above: the number of bits by which `requirement` exceeds 64.
+unsigned stake_fraction_shift(const oxen::uint128& requirement);
+// Whether stake_fraction rounds `requirement` up (as it isn't a multiple of 2^s).
+bool stake_fraction_rounds_up(const oxen::uint128& requirement);
+
 // The address that a contributor's share goes to
 rewards_address contributor_recipient(
         const node_recipients& recipients,

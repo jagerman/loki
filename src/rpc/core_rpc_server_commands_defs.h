@@ -1975,11 +1975,11 @@ struct GET_SERVICE_PRIVKEYS : NO_ARGS {
 ///     server (as received in the last uptime proof).  Omitted if we have never received a proof.
 ///   - `contributors` -- Array of contributors, contributing to this Service Node.  Each element is
 ///     a dict containing:
-///     - `amount` -- The total amount of OXEN staked by this contributor into
-///       this Service Node.
-///     - `reserved` -- The amount of OXEN reserved by this contributor for this Service Node; this
-///       field will be included only if the contributor has unfilled, reserved space in the
-///       service node.
+///     - `amount` -- The total amount staked by this contributor into this Service Node, in atomic
+///       units, as a "0x"-prefixed hex string (as every 128-bit amount is).
+///     - `reserved` -- The amount reserved by this contributor for this Service Node, as a hex
+///       string like `amount`; this field will be included only if the contributor has unfilled,
+///       reserved space in the service node.
 ///     - `address` -- The wallet address of this contributor to which rewards are sent and from
 ///       which contributions were made.
 ///     - `locked_contributions` -- Array of contributions from this contributor; this field
@@ -1988,12 +1988,13 @@ struct GET_SERVICE_PRIVKEYS : NO_ARGS {
 ///       - `key_image` -- The contribution's key image which is locked on the network.
 ///       - `key_image_pub_key` -- The contribution's key image, public key component.
 ///       - `amount` -- The amount of OXEN that is locked in this contribution.
-///   - `total_contributed` -- The total amount of OXEN contributed to this Service Node.
-///   - `total_reserved` -- The total amount of OXEN contributed or reserved for this Service Node.
-///     Only included in the response if there are still unfilled reservations (i.e. if it is
-///     greater than total_contributed).
-///   - `staking_requirement` -- The total OXEN staking requirement in that is/was required to be
-///     contributed for this Service Node.
+///   - `total_contributed` -- The total amount contributed to this Service Node, in atomic units,
+///     as a "0x"-prefixed hex string.
+///   - `total_reserved` -- The total amount contributed or reserved for this Service Node, as a hex
+///     string like `total_contributed`.  Only included in the response if there are still unfilled
+///     reservations (i.e. if it is greater than total_contributed).
+///   - `staking_requirement` -- The total staking requirement that is/was required to be
+///     contributed for this Service Node, as a hex string like `total_contributed`.
 ///   - `portions_for_operator` -- The operator fee to take from the service node reward, as a
 ///     fraction of 18446744073709551612 (2^64 - 4) (that is, this number corresponds to 100%).
 ///     Note that some JSON parsers may silently change this value while parsing as typical values
@@ -2158,7 +2159,8 @@ struct GET_SERVICE_NODE_STATUS : NO_ARGS {
 ///     the contract and not observed by the Oxen chain).
 ///   - `fee` -- the service node fee, as a floating point percentage.  (E.g. 12.34 = 12.34% fee).
 ///   - `contributors` -- array of contributor info; each is a dict containing `address`,
-///     `beneficiary` and `amount`.  The *first* element of this array is the service node operator.
+///     `beneficiary` and `amount` (in atomic units, as a "0x"-prefixed hex string).  The *first*
+///     element of this array is the service node operator.
 ///   - SN info (see below), but note that having SN info is unusual/erroneous as a NewServiceNode
 ///     should not normally be submitted while there is still a registered or un-exited SN.
 ///   - common fields (see below)
@@ -2174,7 +2176,8 @@ struct GET_SERVICE_NODE_STATUS : NO_ARGS {
 ///   communicating service nodes that have been removed from the contract.  Once confirmed, these
 ///   also remove and unlock contributors' stakes.  Each element contains fields:
 ///   - `bls_pubkey` -- BLS pubkey of the node removed from the smart contract
-///   - `returned_amount` -- amount of SESH that is returned to contributors.  For normal unlocks
+///   - `returned_amount` -- amount that is returned to contributors, in atomic units of the node's
+///     stake, as a "0x"-prefixed hex string.  For normal unlocks
 ///     (i.e. nodes that completed an unlock without getting deregistered) this is the full service
 ///     node stake; for deregistrations this will have a small penalty removed (which is incurred by
 ///     the operator in the returned stakes).

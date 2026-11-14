@@ -61,6 +61,7 @@
 #include "common/string_util.h"
 #include "common/threadpool.h"
 #include "common/uint128.h"
+#include "common/uint128_format.h"
 #include "common/util.h"
 #include "crypto/crypto.h"
 #include "cryptonote_basic/cryptonote_basic_impl.h"
@@ -104,6 +105,22 @@ using namespace crypto;
 using namespace cryptonote;
 
 namespace tools {
+
+uint64_t sn_rpc_amount(const nlohmann::json& amount) {
+    if (amount.is_number_unsigned())
+        return amount.get<uint64_t>();
+    std::optional<oxen::uint128> v;
+    if (amount.is_string())
+        v = oxen::from_quantity(amount.get<std::string_view>());
+    if (!v)
+        throw std::runtime_error{
+                "Invalid service node amount from the daemon: {}"_format(amount.dump())};
+    if (v->hi())
+        throw std::runtime_error{
+                "Service node amount {} from the daemon is too large for this wallet, which "
+                "handles only OXEN-era stakes"_format(*v)};
+    return v->lo();
+}
 
 namespace {
     static auto logcat = log::Cat("wallet.wallet2");
@@ -9002,9 +9019,10 @@ wallet2::stake_result wallet2::check_stake_allowed(
     }
 
     const auto& snode_info = response.front();
-    const auto staking_req = snode_info.at("staking_requirement").get<uint64_t>();
-    const auto total_res = snode_info.value<uint64_t>(
-            "total_reserved", snode_info.at("total_contributed").get<uint64_t>());
+    const auto staking_req = sn_rpc_amount(snode_info.at("staking_requirement"));
+    const auto total_res = sn_rpc_amount(
+            snode_info.contains("total_reserved") ? snode_info.at("total_reserved")
+                                                  : snode_info.at("total_contributed"));
     if (amount == 0)
         amount = staking_req * fraction;
 
@@ -9014,8 +9032,7 @@ wallet2::stake_result wallet2::check_stake_allowed(
         total_existing_contributions +=
                 contributor.at("locked_contributions").size();  // contribution
         if (auto it = contributor.find("reserved");
-            it != contributor.end() &&
-            it->get<uint64_t>() > contributor.at("amount").get<uint64_t>())
+            it != contributor.end() && sn_rpc_amount(*it) > sn_rpc_amount(contributor.at("amount")))
             total_existing_contributions++;  // reserved contributor spot
     }
 
@@ -9032,12 +9049,11 @@ wallet2::stake_result wallet2::check_stake_allowed(
             continue;
 
         if (info.address == addr_info.address) {
-            const auto amount = contributor.at("amount").get<uint64_t>();
+            const auto amount = sn_rpc_amount(contributor.at("amount"));
 
             uint64_t reserved_amount_not_contributed_yet = 0;
             if (auto it = contributor.find("reserved"); it != contributor.end())
-                reserved_amount_not_contributed_yet =
-                        it->get<uint64_t>() - contributor.at("amount").get<uint64_t>();
+                reserved_amount_not_contributed_yet = sn_rpc_amount(*it) - amount;
             max_contrib_total += reserved_amount_not_contributed_yet;
             is_preexisting_contributor = true;
 

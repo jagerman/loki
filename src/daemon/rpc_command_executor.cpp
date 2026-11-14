@@ -54,6 +54,7 @@
 #include "common/password.h"
 #include "common/scoped_message_writer.h"
 #include "common/string_util.h"
+#include "common/uint128_json.h"
 #include "cryptonote_basic/hardfork.h"
 #include "cryptonote_config.h"
 #include "cryptonote_core/service_node_rules.h"
@@ -573,8 +574,8 @@ bool rpc_command_executor::show_status() {
                 it != maybe_sns->end() && it->is_array() && it->size() > 0) {
                 auto& state = it->front();
                 my_sn_registered = true;
-                my_sn_staked = state["total_contributed"].get<uint64_t>() >=
-                               state["staking_requirement"].get<uint64_t>();
+                my_sn_staked = state["total_contributed"].get<oxen::uint128>() >=
+                               state["staking_requirement"].get<oxen::uint128>();
                 my_sn_active = state["active"].get<bool>();
                 my_decomm_remaining = state["earned_downtime_blocks"].get<uint64_t>();
                 my_sn_last_uptime = state["last_uptime_proof"].get<uint64_t>();
@@ -1461,8 +1462,8 @@ bool rpc_command_executor::print_coinbase_tx_sum(uint64_t height, uint64_t count
             cryptonote::print_money(
                     coinbase["emission_amount"].get<int64_t>() +
                     coinbase["fee_amount"].get<int64_t>()),
-            cryptonote::print_money(coinbase["emission_amount"]),
-            cryptonote::print_money(coinbase["fee_amount"]));
+            cryptonote::print_money(coinbase["emission_amount"].get<uint64_t>()),
+            cryptonote::print_money(coinbase["fee_amount"].get<uint64_t>()));
     return true;
 }
 
@@ -1607,9 +1608,9 @@ bool rpc_command_executor::print_blockchain_dynamic_stats(uint64_t nblocks) {
             info["difficulty"].get<uint64_t>(),
             info["cumulative_difficulty"].get<uint64_t>(),
             info["target"].get<int>(),
-            cryptonote::print_money(feres["fee_per_byte"]),
+            cryptonote::print_money(feres["fee_per_byte"].get<uint64_t>()),
             hfinfo["enabled"].get<bool>() ? "byte" : "kB",
-            cryptonote::print_money(feres["fee_per_output"]));
+            cryptonote::print_money(feres["fee_per_output"].get<uint64_t>()));
 
     if (nblocks > 0) {
         if (nblocks > height)
@@ -1805,11 +1806,13 @@ static void append_printable_service_node_list_entry(
 
         if (detailed_view) {
             stream << indent2 << "Total Contributed/Staking Requirement: "
-                   << cryptonote::print_money(entry["total_contributed"].get<uint64_t>()) << "/"
-                   << cryptonote::print_money(entry["staking_requirement"].get<uint64_t>()) << "\n";
+                   << cryptonote::print_money(entry["total_contributed"].get<oxen::uint128>())
+                   << "/"
+                   << cryptonote::print_money(entry["staking_requirement"].get<oxen::uint128>())
+                   << "\n";
             if (auto it = entry.find("total_reserved"); it != entry.end())
                 stream << indent2
-                       << "Total Reserved: " << cryptonote::print_money(it->get<uint64_t>())
+                       << "Total Reserved: " << cryptonote::print_money(it->get<oxen::uint128>())
                        << "\n";
         }
     }
@@ -2002,14 +2005,20 @@ static void append_printable_service_node_list_entry(
             auto addr = contributor["address"].get<std::string_view>();
             // FIXME: case-format an ETH address instead of going all lower-case?
             stream << indent3 << (addr.size() == 40 ? "0x" : "") << addr;
-            auto amount = contributor["amount"].get<uint64_t>();
+            auto amount = contributor["amount"].get<oxen::uint128>();
             auto reserved = contributor.value("reserved", amount);
             stream << " (" << cryptonote::print_money(amount, cryptonote::strip_zeros::yes);
             if (reserved != amount)
                 stream << " / " << cryptonote::print_money(reserved, cryptonote::strip_zeros::yes);
             if (!is_funded || n_contributors > 1) {
-                auto required = entry["staking_requirement"].get<uint64_t>();
-                stream << " = " << std::round(reserved / (double)required * 10000.) / 100. << "%";
+                auto required = entry["staking_requirement"].get<oxen::uint128>();
+                auto as_double = [](const oxen::uint128& x) {
+                    return std::ldexp(static_cast<double>(x.hi()), 64) +
+                           static_cast<double>(x.lo());
+                };
+                stream << " = "
+                       << std::round(as_double(reserved) / as_double(required) * 10000.) / 100.
+                       << "%";
             }
             stream << ")\n";
         }
@@ -2094,8 +2103,8 @@ bool rpc_command_executor::print_sn(const std::vector<std::string>& args, bool s
             return false;
 
         for (auto& entry : (*maybe_sns)["service_node_states"]) {
-            if (entry["total_contributed"].get<uint64_t>() ==
-                entry["staking_requirement"].get<uint64_t>())
+            if (entry["total_contributed"].get<oxen::uint128>() ==
+                entry["staking_requirement"].get<oxen::uint128>())
                 registered.push_back(std::move(entry));
             else
                 awaiting.push_back(std::move(entry));
@@ -2109,8 +2118,8 @@ bool rpc_command_executor::print_sn(const std::vector<std::string>& args, bool s
         auto& sn = (*maybe_sn)["service_node_state"];
         my_sn_pk = sn["service_node_pubkey"];
         if (sn.find("registration_height") != sn.end()) {
-            if (sn["total_contributed"].get<uint64_t>() ==
-                sn["staking_requirement"].get<uint64_t>())
+            if (sn["total_contributed"].get<oxen::uint128>() ==
+                sn["staking_requirement"].get<oxen::uint128>())
                 registered.push_back(std::move(sn));
             else
                 awaiting.push_back(std::move(sn));
@@ -2134,10 +2143,10 @@ bool rpc_command_executor::print_sn(const std::vector<std::string>& args, bool s
     std::sort(awaiting.begin(), awaiting.end(), [](const json& a, const json& b) {
         auto a_res = a.find("total_reserved");
         auto b_res = b.find("total_reserved");
-        uint64_t total_a = (a_res == a.end() ? a["total_contributed"] : *a_res).get<uint64_t>();
-        uint64_t total_b = (b_res == b.end() ? b["total_contributed"] : *b_res).get<uint64_t>();
-        uint64_t a_remaining = a["staking_requirement"].get<uint64_t>() - total_a;
-        uint64_t b_remaining = b["staking_requirement"].get<uint64_t>() - total_b;
+        auto total_a = (a_res == a.end() ? a["total_contributed"] : *a_res).get<oxen::uint128>();
+        auto total_b = (b_res == b.end() ? b["total_contributed"] : *b_res).get<oxen::uint128>();
+        auto a_remaining = a["staking_requirement"].get<oxen::uint128>() - total_a;
+        auto b_remaining = b["staking_requirement"].get<oxen::uint128>() - total_b;
 
         if (b_remaining == a_remaining)
             return b["portions_for_operator"].get<uint64_t>() <

@@ -4946,9 +4946,10 @@ bool simple_wallet::show_balance_unlocked(bool detailed) {
             for (auto& stake : stakes)
                 for (auto& contr : stake["contributors"])
                     if (contr["address"].get<std::string>() == my_addr) {
-                        total_staked += contr["amount"].get<uint64_t>();
+                        const auto amount = tools::sn_rpc_amount(contr["amount"]);
+                        total_staked += amount;
                         if (stake["requested_unlock_height"].get<uint64_t>() > 0)
-                            stakes_unlocking += contr["amount"].get<uint64_t>();
+                            stakes_unlocking += amount;
                     }
             success_msg_writer() << fmt::format(
                     fmt::runtime(tr("Total staked: {}, {} unlocking")),
@@ -6131,12 +6132,12 @@ bool simple_wallet::query_locked_stakes(bool print_details, bool print_key_image
                 a.locked_contributions.push_back(std::move(b));
             }
             a.address = contributor["address"].get<std::string>();
-            a.amount = contributor["amount"].get<uint64_t>();
+            a.amount = tools::sn_rpc_amount(contributor["amount"]);
             entry.contributors.push_back(std::move(a));
         }
         entry.service_node_pubkey = node_info["service_node_pubkey"].get<std::string>();
         entry.requested_unlock_height = node_info["requested_unlock_height"].get<uint64_t>();
-        entry.staking_requirement = node_info["staking_requirement"].get<uint64_t>();
+        entry.staking_requirement = tools::sn_rpc_amount(node_info["staking_requirement"]);
         sns.push_back(std::move(entry));
     }
 

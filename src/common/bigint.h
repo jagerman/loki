@@ -5,7 +5,10 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <stdexcept>
+
+#include "uint128.h"
 
 namespace tools {
 
@@ -71,17 +74,15 @@ std::array<std::byte, Bytes> encode_integer_le(uint64_t high, uint64_t low) {
     return result;
 }
 
-// Opposite of the above: these decodes an array of big-endian encoded bytes to an unsigned 128-bit
-// quantity, returned as a pair of uint64_t (the first element of the pair is the high value).
-// Throws if the value doesn't fit in a uint64_t.
+// Decodes an array of big-endian encoded bytes to an oxen::uint128.  Throws if the value doesn't
+// fit in 128 bits.
 template <size_t Bytes>
     requires(Bytes >= 16)
-std::pair<uint64_t, uint64_t> decode_integer_be128(const std::array<std::byte, Bytes>& be_val) {
+oxen::uint128 decode_integer_be128(const std::array<std::byte, Bytes>& be_val) {
     for (size_t i = 0; i < Bytes - 16; i++)
         if (be_val[i] != std::byte{0})
-            throw std::overflow_error{"integer too large for u128"};
-    return {oxenc::load_big_to_host<uint64_t>(be_val.data() + (be_val.size() - 16)),
-            oxenc::load_big_to_host<uint64_t>(be_val.data() + (be_val.size() - 8))};
+            throw std::overflow_error{"Big endian integer too large for u128"};
+    return oxen::uint128::from_be(std::span{be_val}.template last<16>());
 }
 
 // Opposite of the above: these decodes an array of big-endian encoded bytes to an unsigned 128-bit

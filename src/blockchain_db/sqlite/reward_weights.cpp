@@ -3,6 +3,7 @@
 #include <common/format.h>
 #include <cryptonote_core/service_node_list.h>
 
+#include <bit>
 #include <cassert>
 #include <map>
 #include <stdexcept>
@@ -34,6 +35,30 @@ node_recipients reward_recipients(
             r.sole = info.operator_address;
     }
     return r;
+}
+
+unsigned stake_fraction_shift(const oxen::uint128& requirement) {
+    return static_cast<unsigned>(std::bit_width(requirement.hi()));
+}
+
+bool stake_fraction_rounds_up(const oxen::uint128& requirement) {
+    const auto s = stake_fraction_shift(requirement);
+    return requirement >> s << s != requirement;
+}
+
+oxen::uint128 stake_fraction(const oxen::uint128& amount, const oxen::uint128& requirement) {
+    assert(requirement > 0 && amount <= requirement);
+    const auto s = stake_fraction_shift(requirement);
+    if (s == 0)
+        return (amount << 64) / requirement.lo();
+    // R* >> s, from 2^63 up to 2^64 inclusive; amount·2^(64−s) fits, as amount ≤ R < 2^(64+s).
+    const oxen::uint128 divisor =
+            (requirement >> s) + (stake_fraction_rounds_up(requirement) ? 1u : 0u);
+    const oxen::uint128 numerator = amount << (64 - s);
+    // A divisor of 2^64 (the top 64 bits of R all set, and some below them) divides by a shift
+    if (divisor.hi())
+        return numerator >> 64;
+    return numerator / divisor.lo();
 }
 
 rewards_address contributor_recipient(
@@ -73,12 +98,12 @@ static std::vector<std::pair<rewards_address, oxen::uint128>> node_shares(
     const oxen::uint128 after_fee = REWARD_WEIGHT_WHOLE - fee;
     oxen::uint128 node_total = fee;
     for (size_t i = 0; i < info.contributors.size(); i++) {
-        const auto frac =
-                (oxen::uint128{info.contributors[i].amount} << 64) / info.staking_requirement;
-        if (frac > REWARD_WEIGHT_WHOLE)
+        const auto& amount = info.contributors[i].amount;
+        if (amount > info.staking_requirement)
             throw std::runtime_error{
                     "Service node {} has contributions exceeding its staking requirement"_format(
                             pubkey)};
+        const auto frac = stake_fraction(amount, info.staking_requirement);
         // mulhi(2^64 - fee, frac), either of which can be the whole 2^64
         const oxen::uint128 share =
                 frac == REWARD_WEIGHT_WHOLE ? after_fee : after_fee.mul_frac(frac.lo());

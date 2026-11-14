@@ -256,9 +256,9 @@ struct pulse_sort_key {
 struct eth_stake {
     crypto::ed25519_public_key sn;
     eth::address addr;
-    cryptonote::reward_money amount;       // Original stake amount
-    cryptonote::reward_money liquidation;  // Liquidation penalty on `amount` if applicable
-    uint32_t block_height;                 // Block that the exit event was mined in
+    oxen::uint128 amount;       // Original stake amount, atomic
+    oxen::uint128 liquidation;  // Liquidation penalty on `amount` if applicable
+    uint32_t block_height;      // Block that the exit event was mined in
     uint32_t tx_index;  // Index of transaction in the block that the exit event was mined in
     uint32_t contributor_index;  // Index of the contributor in the event the exit stake is for
 };
@@ -323,15 +323,15 @@ struct service_node_info  // registration information
 
     struct contributor_t {
         uint8_t version = 2;
-        uint64_t amount = 0;
-        uint64_t reserved = 0;
+        oxen::uint128 amount;
+        oxen::uint128 reserved;
         cryptonote::account_public_address address{};
         eth::address ethereum_address{};
         eth::address ethereum_beneficiary{};
         std::vector<contribution_t> locked_contributions;
 
         contributor_t() = default;
-        contributor_t(uint64_t reserved_, const cryptonote::account_public_address& address_) :
+        contributor_t(oxen::uint128 reserved_, const cryptonote::account_public_address& address_) :
                 reserved(reserved_), address(address_) {
             *this = {};
             reserved = reserved_;
@@ -375,9 +375,9 @@ struct service_node_info  // registration information
                                       // when you were last activated (i.e. as of
                                       // `active_since_height`)
     std::vector<contributor_t> contributors;
-    uint64_t total_contributed = 0;
-    uint64_t total_reserved = 0;
-    uint64_t staking_requirement = 0;
+    oxen::uint128 total_contributed;
+    oxen::uint128 total_reserved;
+    oxen::uint128 staking_requirement;
     // Before HF23 a fee_portions; from HF23 (which converts every node's) a fee_basis_points.
     operator_fee fee = fee_portions{};
     swarm_id_t swarm_id = 0;
@@ -1684,7 +1684,7 @@ registration_details convert_registration_args(
 void validate_registration(
         cryptonote::hf hf_version,
         cryptonote::network_type nettype,
-        uint64_t staking_requirement,
+        oxen::uint128 staking_requirement,
         uint64_t block_timestamp,
         const registration_details& registration);
 void validate_registration_signature(const registration_details& registration);
