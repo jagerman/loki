@@ -996,10 +996,10 @@ class service_node_list {
     size_t active_service_nodes_count() const;
 
     void set_my_service_node_keys(const service_node_keys* keys);
-    // Sets how many blocks of quorum history to keep stored, for historic get_quorum lookups: 0 =
-    // none beyond what consensus needs (default), 1 = unlimited, N = the last N blocks.  The
-    // quorums are rows of the blockchain database, read when looked up.
-    void set_quorum_history_storage(uint64_t hist_size);
+    // Sets whether to keep the quorums of every height stored forever, for historic get_quorum
+    // lookups, rather than only what consensus needs (the default).  The quorums are rows of the
+    // blockchain database, read when looked up.
+    void set_full_history(bool full);
     bool store(uint64_t state_height = 0);
 
     uptime_proof::Proof generate_uptime_proof(
@@ -1617,7 +1617,7 @@ class service_node_list {
 
     mutable std::recursive_mutex m_sn_mutex;
     const service_node_keys* m_service_node_keys;
-    uint64_t m_store_quorum_history = 0;
+    bool m_full_history = false;
     mutable std::shared_mutex m_x25519_map_mutex;
 
     /// Maps x25519 pubkeys to registration pubkeys + last block seen value (used for expiry)

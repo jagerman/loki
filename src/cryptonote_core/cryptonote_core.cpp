@@ -225,13 +225,13 @@ static const command_line::arg_descriptor<std::string> arg_reorg_notify = {
 static const command_line::arg_flag arg_keep_alt_blocks{
         "keep-alt-blocks", "Keep alternative blocks on restart"};
 
-static const command_line::arg_descriptor<uint64_t> arg_store_quorum_history = {
-        "store-quorum-history",
-        "Store the service node quorum history for the last N blocks to allow historic quorum "
-        "lookups (e.g. by a block explorer).  Specify the number of blocks of history to store, "
-        "or 1 to store the entire history.  Takes a few kB of blockchain database storage per "
-        "block; the history is kept from when this is first set (or from a rescan).",
-        0};
+static const command_line::arg_flag arg_full_history{
+        "full-history",
+        "Keep the full history of service node quorums forever, for historic lookups (e.g. by a "
+        "block explorer) that a node otherwise can't answer beyond the recent blocks it needs.  "
+        "Takes a few kB of blockchain database storage per block.  The history is kept from when "
+        "this is first set (or from a rescan).  Needs a blockchain database that keeps the full "
+        "blockchain history (--history full)."};
 static const command_line::arg_flag arg_disable_ip_check = {
         "disable-ip-check", "Disable the periodic Service Node IP check"};
 static const command_line::arg_descriptor<std::vector<std::string>> arg_force_unreachable = {
@@ -378,7 +378,7 @@ void core::init_options(boost::program_options::options_description& desc) {
     command_line::add_arg(desc, arg_reorg_notify);
     command_line::add_arg(desc, arg_keep_alt_blocks);
 
-    command_line::add_arg(desc, arg_store_quorum_history);
+    command_line::add_arg(desc, arg_full_history);
     command_line::add_arg(desc, arg_omq_quorumnet_public);
     command_line::add_arg(desc, arg_disable_ip_check);
     command_line::add_arg(desc, arg_force_unreachable);
@@ -772,8 +772,7 @@ bool core::init(
     }
 
     // Service Nodes
-    service_node_list.set_quorum_history_storage(
-            command_line::get_arg(vm, arg_store_quorum_history));
+    service_node_list.set_full_history(command_line::get_arg(vm, arg_full_history));
 
     // NOTE: Implicit dependency. Service node list needs to be hooked before checkpoints.
     blockchain.hook_blockchain_detached(
@@ -1124,9 +1123,23 @@ std::unique_ptr<BlockchainDB> core::init_blockchain_db(
         return nullptr;
     }
 
-    // The history the database keeps is stored in it; the option only changes that.
+    // The history the database keeps is stored in it; the option only changes that.  Checked
+    // against --full-history before it is changed, so that a refused start changes nothing.
     try {
-        if (auto history = requested_history(vm, m_nettype))
+        auto history = requested_history(vm, m_nettype);
+        if (uint64_t kept = history.value_or(db->history());
+            kept && command_line::get_arg(vm, arg_full_history)) {
+            log::error(
+                    globallogcat,
+                    "--{} cannot be used with a blockchain database that keeps only the last {} "
+                    "blocks of history (--{}): a pruned node can neither hold the full history "
+                    "nor rebuild it, as it doesn't keep the blocks it would come from",
+                    arg_full_history.name,
+                    kept,
+                    arg_history.name);
+            return nullptr;
+        }
+        if (history)
             db->set_history(*history);
     } catch (const DB_ERROR& e) {
         log::error(globallogcat, "{}", e.what());

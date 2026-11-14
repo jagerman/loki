@@ -354,15 +354,15 @@ uint64_t oldest_retained_archive(const cryptonote::network_config& netconf, uint
 }
 
 // Returns the lowest height whose archived state is retained once the chain reaches `height`: the
-// oldest retained archive height, less the quorums before it that restoring it needs, or further
-// back when the stored quorums of the last `quorum_history` heights are to be kept.
+// oldest retained archive height, less the quorums before it that restoring it needs; or 0 when the
+// full quorum history is kept.
 static uint64_t archive_cull_height(
-        const cryptonote::network_config& netconf, uint64_t height, uint64_t quorum_history) {
+        const cryptonote::network_config& netconf, uint64_t height, bool full_history) {
+    if (full_history)
+        return 0;
     uint64_t cull_height = oldest_retained_archive(netconf, height);
     if (cull_height >= PREDECESSOR_QUORUMS)
         cull_height -= PREDECESSOR_QUORUMS;
-    if (quorum_history)
-        cull_height = std::min(cull_height, height > quorum_history ? height - quorum_history : 0);
     return cull_height;
 }
 
@@ -695,10 +695,8 @@ void service_node_list::set_my_service_node_keys(const service_node_keys* keys) 
     m_service_node_keys = keys;
 }
 
-void service_node_list::set_quorum_history_storage(uint64_t hist_size) {
-    if (hist_size == 1)
-        hist_size = std::numeric_limits<uint64_t>::max();
-    m_store_quorum_history = hist_size;
+void service_node_list::set_full_history(bool full) {
+    m_full_history = full;
 }
 
 bool service_node_list::is_service_node(
@@ -4965,14 +4963,14 @@ block_add_result service_node_list::process_block(
         const uint64_t keep_quorum_min = archive_height - PREDECESSOR_QUORUMS;
         const uint64_t keep_quorum_max = archive_height - 1;
 
-        // NOTE: Store the current SNL state into our archived storage if we are eligible.  With a
-        // quorum history requested (--store-quorum-history), the quorums of every height are
-        // stored, to be looked up from the database on demand (see get_quorum).
+        // NOTE: Store the current SNL state into our archived storage if we are eligible.  Under
+        // --full-history, the quorums of every height are stored, to be looked up from the
+        // database on demand (see get_quorum).
         const bool full = m_state.height == archive_height;
         const bool quorums_only =
                 !full &&
                 ((m_state.height >= keep_quorum_min && m_state.height <= keep_quorum_max) ||
-                 m_store_quorum_history);
+                 m_full_history);
         const bool store = full || quorums_only;
 
         // NOTE: During a rescan, don't bother archiving states that will have been culled by the
@@ -4980,7 +4978,7 @@ block_add_result service_node_list::process_block(
         if (store && m_state.height >= archive_cull_height(
                                                netconf,
                                                blockchain.get_current_blockchain_height() - 1,
-                                               m_store_quorum_history)) {
+                                               m_full_history)) {
             cryptonote::db_wtxn_guard txn_guard{blockchain.db()};
             if (quorums_only) {
                 auto copy = state_t(this);
@@ -5042,9 +5040,9 @@ block_add_result service_node_list::process_block(
 
     // NOTE: Cull archive history.  The cull height only advances once per archive interval, so we
     // only touch the DB at the block where it does rather than opening a write txn on every block.
-    if (uint64_t cull_height = archive_cull_height(netconf, m_state.height, m_store_quorum_history);
+    if (uint64_t cull_height = archive_cull_height(netconf, m_state.height, m_full_history);
         m_state.height > 0 &&
-        cull_height != archive_cull_height(netconf, m_state.height - 1, m_store_quorum_history)) {
+        cull_height != archive_cull_height(netconf, m_state.height - 1, m_full_history)) {
         ZoneScopedN("Cull archive history");
         cryptonote::db_wtxn_guard txn_guard{blockchain.db()};
         blockchain.db().delete_service_node_archives(0, cull_height);
@@ -6196,15 +6194,16 @@ void service_node_list::store_state_snapshot() {
     assert(height % STATE_SNAPSHOT_INTERVAL == 0);
 
     // Kept: the full states of the last two snapshots, which can be restored from, each with the
-    // quorums of the heights before it; and the quorums --store-quorum-history asks for.  (The
-    // full state of the snapshot before those is still inside the window, but some of the quorums
-    // before it aren't, so it isn't restorable; its own quorums are needed by the one after it.)
+    // quorums of the heights before it; and every quorum under --full-history.  (The full state of
+    // the snapshot before those is still inside the window, but some of the quorums before it
+    // aren't, so it isn't restorable; its own quorums are needed by the one after it.)
     // A node keeping a limited history keeps every snapshot within that history instead, so that a
     // rewind to anywhere in it can be restored to, as it has no archive to fall back on.
     constexpr uint64_t keep_window = STATE_SNAPSHOT_INTERVAL + PREDECESSOR_QUORUMS;
     const uint64_t history_window = kept_history_window();
-    const uint64_t keep_quorums_window =
-            history_window ? history_window : std::max(keep_window, m_store_quorum_history);
+    const uint64_t keep_quorums_window = history_window ? history_window
+                                       : m_full_history ? std::numeric_limits<uint64_t>::max()
+                                                        : keep_window;
 
     // A rescan doesn't write snapshots that it would delete again before reaching the top of the
     // chain.  (It still deletes what drops out of the window, so nothing gets left behind.)
@@ -7472,7 +7471,7 @@ bool service_node_list::load(const uint64_t current_height) {
     if (std::string legacy_blob; db.get_service_node_data(legacy_blob, true /*long_term*/)) {
         cryptonote::db_wtxn_guard txn_guard{db};
         const uint64_t cull_height = archive_cull_height(
-                get_config(blockchain.nettype()), m_state.height, m_store_quorum_history);
+                get_config(blockchain.nettype()), m_state.height, m_full_history);
         while (!legacy_archive.empty()) {
             auto node = legacy_archive.extract(legacy_archive.begin());
             if (node.value().height >= cull_height)

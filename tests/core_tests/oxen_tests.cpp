@@ -464,9 +464,9 @@ bool oxen_history_window_reorg_rewards::generate(std::vector<test_event_entry>& 
   return true;
 }
 
-// NOTE: - A node asked to keep a quorum history (--store-quorum-history) keeps the quorums of every
-// height from then on as rows of the blockchain database, which historic lookups read; before
-// that, only the few before each stored state that consensus needs are kept.
+// NOTE: - A node set to keep the full history (--full-history) keeps the quorums of every height
+// from then on as rows of the blockchain database, which historic lookups read; before that, only
+// the few before each stored state that consensus needs are kept.
 bool oxen_quorum_history::generate(std::vector<test_event_entry>& events)
 {
   auto hard_forks = oxen_generate_hard_fork_table(hf::hf15_ons);
@@ -479,7 +479,7 @@ bool oxen_quorum_history::generate(std::vector<test_event_entry>& events)
   const uint64_t enabled = gen.height();
   oxen_register_callback(events, "enable_quorum_history", [](cryptonote::core &c, size_t ev_index)
   {
-    c.service_node_list.set_quorum_history_storage(1);
+    c.service_node_list.set_full_history(true);
     return true;
   });
   gen.add_n_blocks(400);
