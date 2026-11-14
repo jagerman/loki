@@ -28,4 +28,31 @@ TEST(wallet_sn_amounts, refuses_what_it_cant_hold) {
     EXPECT_THROW(sn_rpc_amount(json(nullptr)), std::runtime_error);
 }
 
+// A contributor staked through the contract (an Ethereum address) has no locked contributions
+// listed; an OXEN-address one has them, and a reserved spot counts until it is contributed in full.
+TEST(wallet_sn_amounts, existing_contributions) {
+    const json eth_contributor{
+            {"address", "0x87A8B87480388d30d907f26Bfa381eC2fa26b9dD"},
+            {"amount", "0x16bcc41e9000"},
+            {"beneficiary", "0x87A8B87480388d30d907f26Bfa381eC2fa26b9dD"}};
+    EXPECT_EQ(tools::sn_locked_contributions(eth_contributor), json::array());
+    EXPECT_EQ(tools::sn_existing_contributions(json::array({eth_contributor})), 0u);
+
+    const json locked = json::array(
+            {json{{"amount", uint64_t{100}}, {"key_image", "aa"}},
+             json{{"amount", uint64_t{200}}, {"key_image", "bb"}}});
+    const json oxen_contributor{
+            {"address", "LOxenAddress"}, {"amount", "0x12c"}, {"locked_contributions", locked}};
+    const json reserving{
+            {"address", "LOxenAddress2"},
+            {"amount", "0x0"},
+            {"reserved", "0x64"},
+            {"locked_contributions", json::array()}};
+    EXPECT_EQ(tools::sn_locked_contributions(oxen_contributor), locked);
+    EXPECT_EQ(
+            tools::sn_existing_contributions(
+                    json::array({oxen_contributor, reserving, eth_contributor})),
+            3u);
+}
+
 }  // namespace

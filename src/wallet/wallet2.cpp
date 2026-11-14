@@ -122,6 +122,23 @@ uint64_t sn_rpc_amount(const nlohmann::json& amount) {
     return v->lo();
 }
 
+const nlohmann::json& sn_locked_contributions(const nlohmann::json& contributor) {
+    static const auto none = nlohmann::json::array();
+    auto it = contributor.find("locked_contributions");
+    return it == contributor.end() ? none : *it;
+}
+
+size_t sn_existing_contributions(const nlohmann::json& contributors) {
+    size_t count = 0;
+    for (const auto& contributor : contributors) {
+        count += sn_locked_contributions(contributor).size();
+        if (auto it = contributor.find("reserved");
+            it != contributor.end() && sn_rpc_amount(*it) > sn_rpc_amount(contributor.at("amount")))
+            count++;
+    }
+    return count;
+}
+
 namespace {
     static auto logcat = log::Cat("wallet.wallet2");
 
@@ -7499,7 +7516,7 @@ bool wallet2::is_transfer_unlocked(
                 if (primary_address != contributor.at("address").get<std::string_view>())
                     continue;
 
-                for (auto const& contribution : contributor.at("locked_contributions")) {
+                for (auto const& contribution : sn_locked_contributions(contributor)) {
                     auto input_ki = contribution.at("key_image").get<std::string_view>();
                     crypto::key_image check_image;
                     if (!tools::try_load_from_hex_guts(input_ki, check_image)) {
@@ -9026,15 +9043,8 @@ wallet2::stake_result wallet2::check_stake_allowed(
     if (amount == 0)
         amount = staking_req * fraction;
 
-    size_t total_existing_contributions = 0;  // Count both contributions and reserved spots
     const auto& contributors = snode_info.at("contributors");
-    for (auto const& contributor : contributors) {
-        total_existing_contributions +=
-                contributor.at("locked_contributions").size();  // contribution
-        if (auto it = contributor.find("reserved");
-            it != contributor.end() && sn_rpc_amount(*it) > sn_rpc_amount(contributor.at("amount")))
-            total_existing_contributions++;  // reserved contributor spot
-    }
+    const size_t total_existing_contributions = sn_existing_contributions(contributors);
 
     uint64_t max_contrib_total = staking_req - total_res;
 
@@ -9426,7 +9436,7 @@ wallet2::request_stake_unlock_result wallet2::can_request_stake_unlock(
                 continue;
 
             found = true;
-            contributions = contributor["locked_contributions"];
+            contributions = sn_locked_contributions(contributor);
             break;
         }
 

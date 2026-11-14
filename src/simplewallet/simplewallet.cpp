@@ -6128,7 +6128,7 @@ bool simple_wallet::query_locked_stakes(bool print_details, bool print_key_image
         sn_entry entry;
         for (const auto& contributor : node_info["contributors"]) {
             service_node_contributor a;
-            for (const auto& contribution : contributor["locked_contributions"]) {
+            for (const auto& contribution : tools::sn_locked_contributions(contributor)) {
                 service_node_contribution b;
                 b.key_image = contribution["key_image"].get<std::string>();
                 b.amount = contribution["amount"].get<uint64_t>();

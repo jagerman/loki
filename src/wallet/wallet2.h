@@ -257,6 +257,14 @@ enum tx_priority {
 // more (which only a node staked in another token can have) throws rather than truncating.
 uint64_t sn_rpc_amount(const nlohmann::json& amount);
 
+// A contributor's locked contributions from the daemon's get_service_nodes: an empty array for one
+// with none listed, as the daemon lists them only for a contributor with an OXEN address.
+const nlohmann::json& sn_locked_contributions(const nlohmann::json& contributor);
+
+// The contributions of a get_service_nodes entry's `contributors` that the minimum contribution is
+// computed from: each locked contribution, and each reserved spot not yet contributed in full.
+size_t sn_existing_contributions(const nlohmann::json& contributors);
+
 class wallet_keys_unlocker;
 class wallet2 {
     friend class ::Serialization_portability_wallet_Test;
