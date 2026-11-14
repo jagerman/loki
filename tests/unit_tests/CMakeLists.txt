@@ -28,6 +28,7 @@
 
 add_executable(unit_tests
   accrued_history.cpp
+  accrued_rewards_compat.cpp
   account.cpp
   account_kv.cpp
   apply_permutation.cpp

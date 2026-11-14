@@ -43,6 +43,7 @@
 #include <type_traits>
 #include <variant>
 
+#include "accrued_rewards_compat.h"
 #include "blockchain_db/sqlite/rewards_db.h"
 #include "bls/bls_aggregator.h"
 #include "bls/bls_crypto.h"
@@ -4062,27 +4063,10 @@ void core_rpc_server::invoke(GET_ACCRUED_REWARDS& rpc, rpc_context) {
         height = all.height;
     }
 
-    if (rpc.request.oxen10_compat) {
-        // Oxen 10.x wallets expect `"addresses": [...], "amounts": [...]`
-        // serialization didn't support dicts, so rewrite it if this came through the old endpoint
-        // name to maintain compatibility.  Only OXEN addresses' entries (with an `amount`) go in:
-        // an ETH address's are per currency.
-        auto& addrs = rpc.response["addresses"];
-        auto& amts = rpc.response["amounts"];
-        for (auto& it : array) {
-            nlohmann::json::iterator address = it.find("address");
-            nlohmann::json::iterator amount = it.find("amount");
-            if (address == it.end() || amount == it.end())
-                continue;
-            assert(address->is_string());
-            assert(amount->is_number_unsigned());
-            addrs.emplace_back(address->get<std::string>());
-            amts.emplace_back(amount->get<uint64_t>());
-        }
-        rpc.response.erase("balances");
-    } else {
+    if (rpc.request.oxen10_compat)
+        to_oxen10_batched_earnings(rpc.response);
+    else
         rpc.response["height"] = height;
-    }
 
     rpc.response["status"] = STATUS_OK;
 }
