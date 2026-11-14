@@ -1874,11 +1874,10 @@ bool Blockchain::validate_block_rewards(
         }
 
         // From HF23 the block has no reward or l2_reward: each currency's rate in its l2_rates must
-        // be within a block's step of its rate in the block before it.
+        // be within a block's step of the currency's previous rate.
         if (b.major_version >= feature::CURRENCY_RATES) {
             try {
-                check_rates(
-                        block_rates(*m_db, height - 1, rewards_db().currency_count()), b.l2_rates);
+                check_rates(next_block_rate_context().prev, b.l2_rates);
             } catch (const std::exception& e) {
                 log::error(logverify, "Block at height {} is invalid: {}", height, e.what());
                 return false;
@@ -2108,6 +2107,16 @@ std::vector<oxen::uint128> cryptonote::pool_rewards(
     return rewards;
 }
 
+rate_context Blockchain::next_block_rate_context() {
+    // So that everything read is as of one top block (the template and block validation already
+    // hold this; a pulse validator doesn't)
+    std::unique_lock lock{*this};
+    rate_context ctx;
+    ctx.tokens = rewards_db().currency_tokens();
+    ctx.prev = block_rates(*m_db, m_db->height() - 1, ctx.tokens.size());
+    return ctx;
+}
+
 std::pair<uint64_t, uint64_t> Blockchain::l2_reward_range(uint64_t height) const {
     auto eth_begins = hard_fork_begins(m_nettype, feature::ETH_BLS);
     if (!eth_begins || height < *eth_begins)
@@ -2265,9 +2274,18 @@ bool Blockchain::create_block_template_internal(
             return false;
         }
 
-        if (hf_version >= feature::CURRENCY_RATES)
-            b.l2_rates = block_rates(*m_db, height - 1, rewards_db().currency_count());
-        else {
+        if (hf_version >= feature::CURRENCY_RATES) {
+            auto reading = m_l2_tracker->get_reward_rates(b.l2_height);
+            if (!reading) {
+                log::error(
+                        logcat,
+                        "L2 Tracker has no reward rates reading for L2 height {}; unable to create "
+                        "a block",
+                        b.l2_height);
+                return false;
+            }
+            b.l2_rates = next_block_rate_context().expected_rates(*reading);
+        } else {
             auto actual_reward = m_l2_tracker->get_reward_rate(b.l2_height);
             if (!actual_reward) {
                 log::error(

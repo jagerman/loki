@@ -238,6 +238,9 @@ class RewardsDB {
     // The number of currencies (the `currencies` table): their indices are 0 to this, exclusive.
     size_t currency_count() const;
 
+    // The token address of each currency (the `currencies` table), by currency index.
+    std::vector<eth::address> currency_tokens() const;
+
     // A row of `currencies`
     struct currency_row {
         eth::address token;

@@ -60,6 +60,7 @@ using io_service = io_context;
 #include "cryptonote_basic/cryptonote_basic.h"
 #include "cryptonote_basic/difficulty.h"
 #include "cryptonote_basic/verification_context.h"
+#include "cryptonote_core/currency_rates.h"
 #include "cryptonote_core/oxen_name_system.h"
 #include "cryptonote_protocol/cryptonote_protocol_defs.h"
 #include "cryptonote_tx_utils.h"
@@ -1273,6 +1274,13 @@ class Blockchain {
      * @returns pair of [min, max] l2_reward values, or [0,0] if this is not a ETH_BLS block height.
      */
     std::pair<uint64_t, uint64_t> l2_reward_range(uint64_t height) const;
+
+    /**
+     * @brief what the rates of the next block (at the current blockchain height) go by: each
+     * currency's token, from the rewards database, and its previous rate, its rate in the top
+     * block (block_rates).
+     */
+    rate_context next_block_rate_context();
 
 #ifndef IN_UNIT_TESTS
   private:

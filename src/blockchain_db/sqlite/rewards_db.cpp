@@ -1275,6 +1275,15 @@ size_t RewardsDB::currency_count() const {
     return currencies.size();
 }
 
+std::vector<eth::address> RewardsDB::currency_tokens() const {
+    std::shared_lock lock{mutex};
+    std::vector<eth::address> tokens;
+    tokens.reserve(currencies.size());
+    for (const auto& c : currencies)
+        tokens.push_back(c.token);
+    return tokens;
+}
+
 // The row at the current height, which (as the values every block builds on) must be known.
 template <typename History, typename Key>
 static auto current_row(const History& history, const Key& key, uint64_t height) {

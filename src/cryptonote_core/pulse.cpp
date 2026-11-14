@@ -7,6 +7,7 @@
 #include "common/lock.h"
 #include "common/random.h"
 #include "common/tracy_shim.h"
+#include "common/uint128_format.h"
 #include "cryptonote_basic/cryptonote_basic.h"
 #include "cryptonote_basic/hardfork.h"
 #include "cryptonote_config.h"
@@ -299,6 +300,10 @@ namespace {
 
         round_state goto_preparing_for_next_round();
         round_state goto_wait_for_next_block_and_clear_round_data();
+
+        // Whether an HF23+ block template's l2_rates are exactly those for the reading at its
+        // l2_height (logging why not).
+        bool l2_rates_acceptable(const cryptonote::block& block);
 
         // Whether the block template's l2_height and l2_reward pass check_l2_reward (logging why
         // not, if not).
@@ -1932,7 +1937,7 @@ namespace {
 
         using outcome = l2_reward_verdict::outcome;
         switch (verdict.result) {
-            case outcome::accept: return true;
+            case outcome::accept: return has_l2_reward || l2_rates_acceptable(block);
             case outcome::above_synced:
                 log::error(
                         logcat,
@@ -1977,6 +1982,31 @@ namespace {
                         max_reward);
                 break;
         }
+        return false;
+    }
+
+    bool pulse_impl::l2_rates_acceptable(const cryptonote::block& block) {
+        const auto reading = core.l2_tracker().get_reward_rates(block.l2_height);
+        if (!reading) {
+            log::warning(
+                    logcat,
+                    "{}Rejecting block: the reward rates reading for its L2 height {} is not "
+                    "available to check its l2_rates",
+                    *this,
+                    block.l2_height);
+            return false;
+        }
+        const auto expected = core.blockchain.next_block_rate_context().expected_rates(*reading);
+        if (block.l2_rates == expected)
+            return true;
+        log::warning(
+                logcat,
+                "{}Rejecting block: its l2_rates [{}] are not the expected [{}] for the reading at "
+                "its L2 height {}",
+                *this,
+                fmt::join(block.l2_rates, " "),
+                fmt::join(expected, " "),
+                block.l2_height);
         return false;
     }
 

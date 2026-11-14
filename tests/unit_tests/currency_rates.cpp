@@ -2,9 +2,12 @@
 
 #include <gtest/gtest.h>
 
+#include <random>
+
 #include "blockchain_db/testdb.h"
 #include "common/uint128_format.h"
 #include "cryptonote_core/blockchain.h"
+#include "l2_tracker/l2_tracker.h"
 #include "serialization/binary_utils.h"
 
 namespace {
@@ -139,6 +142,57 @@ TEST(currency_rates, pool_rewards) {
     EXPECT_EQ(pool_rewards(db, 45, 3), (rates{900u, 2000u, 50u}));
     db.add({uint128{1100u}, uint128{2000u}, uint128{50u}});
     EXPECT_EQ(pool_rewards(db, 46, 3), (rates{1100u, 2000u, 50u}));
+}
+
+eth::address token(uint8_t i) {
+    eth::address a{};
+    a.data_[0] = 0xee;
+    a.data_[19] = i;
+    return a;
+}
+
+// A block's expected rates for a reading: each currency's reading (0 if absent) clamped into the
+// step range of its previous rate.
+TEST(currency_rates, expected_rates) {
+    const uint128 r{1'000'000'000'000u};
+    cryptonote::rate_context ctx{{token(0), token(1), token(2)}, {r, r, uint128{}}};
+    using reading = std::vector<eth::currency_rate>;
+
+    // Unchanged, and within the step either way
+    EXPECT_EQ(ctx.expected_rates(reading{{token(0), r}, {token(1), r}}), (rates{r, r, 0u}));
+    EXPECT_EQ(
+            ctx.expected_rates(reading{{token(0), r + 5}, {token(1), r - 7}}),
+            (rates{r + 5, r - 7, 0u}));
+    // Beyond the step: clamped to it; from 0 nothing moves
+    EXPECT_EQ(
+            ctx.expected_rates(reading{{token(0), r * 2}, {token(1), uint128{1u}}, {token(2), r}}),
+            (rates{r + r / 50000, r - r / 25000, 0u}));
+    // A currency the reading doesn't list reads as 0; a token only in the reading is ignored; of a
+    // token listed twice the first counts
+    EXPECT_EQ(
+            ctx.expected_rates(reading{{token(5), 5u}, {token(1), r + 1}, {token(1), r + 2}}),
+            (rates{r - r / 25000, r + 1, 0u}));
+    // A rate below 25,000 can't step down, so a currency the reading drops keeps its rate
+    cryptonote::rate_context small{{token(0)}, {uint128{100u}}};
+    EXPECT_EQ(small.expected_rates(reading{}), (rates{100u}));
+    // At the largest rate the range still holds it
+    const uint128 max{~uint64_t{0}, ~uint64_t{0}};
+    cryptonote::rate_context top{{token(0)}, {max}};
+    EXPECT_EQ(top.expected_rates(reading{{token(0), max}}), (rates{max}));
+    EXPECT_EQ(top.expected_rates(reading{}), (rates{max - max / 25000}));
+
+    // Whatever the reading, the expected rates are valid ones
+    std::mt19937_64 rng{42};
+    for (int i = 0; i < 1000; i++) {
+        cryptonote::rate_context rc{{token(0), token(1), token(2)}, {}};
+        for (int c = 0; c < 3; c++)
+            rc.prev.push_back(uint128{rng(), rng()} >> (rng() % 128));
+        reading rd;
+        for (uint8_t c = 0; c < 3; c++)
+            if (rng() % 4)
+                rd.push_back({token(c), uint128{rng(), rng()} >> (rng() % 128)});
+        EXPECT_NO_THROW(cryptonote::check_rates(rc.prev, rc.expected_rates(rd)));
+    }
 }
 
 }  // namespace
