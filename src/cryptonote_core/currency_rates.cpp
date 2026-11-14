@@ -89,13 +89,71 @@ std::vector<oxen::uint128> rate_context::expected_rates(
     std::vector<oxen::uint128> rates;
     rates.reserve(tokens.size());
     for (size_t c = 0; c < tokens.size(); c++) {
-        auto it = std::find_if(reading.begin(), reading.end(), [&](const auto& r) {
-            return r.token == tokens[c];
-        });
         const auto [lo, hi] = rate_step_range(prev[c]);
-        rates.push_back(std::clamp(it == reading.end() ? oxen::uint128{} : it->per_block, lo, hi));
+        rates.push_back(std::clamp(*reading_of(reading, tokens[c]), lo, hi));
     }
     return rates;
+}
+
+oxen::uint128 rate_context::prev_of(const eth::address& token) const {
+    auto it = std::ranges::find(tokens, token);
+    return it == tokens.end() ? oxen::uint128{} : prev[it - tokens.begin()];
+}
+
+std::optional<oxen::uint128> rate_context::reading_of(
+        std::span<const eth::currency_rate> reading, const eth::address& token) const {
+    if (auto it = std::ranges::find(reading, token, &eth::currency_rate::token);
+        it != reading.end())
+        return it->per_block;
+    if (std::ranges::find(tokens, token) != tokens.end())
+        return oxen::uint128{};
+    return std::nullopt;
+}
+
+std::vector<eth::currency_rate> rate_context::token_readings(
+        std::span<const eth::currency_rate> reading) const {
+    std::vector<eth::currency_rate> result;
+    for (const auto& t : tokens)
+        result.push_back({t, *reading_of(reading, t)});
+    for (const auto& r : reading)
+        if (std::ranges::find(result, r.token, &eth::currency_rate::token) == result.end()) {
+            const auto rate = *reading_of(reading, r.token);
+            if (rate_vote_valid(r.token, rate, tokens))
+                result.push_back({r.token, rate});
+        }
+    return result;
+}
+
+std::vector<bool> rate_context::vote_bits(std::span<const eth::currency_rate> reading) const {
+    std::vector<bool> bits;
+    for (const auto& [id, vote] : votes)
+        if (!vote.passed)
+            bits.push_back(rate_vote_yes(
+                    vote.rate,
+                    reading_of(reading, vote.token).value_or(oxen::uint128{}),
+                    prev_of(vote.token)));
+    return bits;
+}
+
+std::vector<eth::currency_rate> rate_context::proposals(
+        std::span<const eth::currency_rate> reading, uint32_t trigger_bp) const {
+    std::vector<eth::currency_rate> result;
+    for (const auto& [token, rate] : token_readings(reading)) {
+        if (!differs_by_more_than(rate, prev_of(token), trigger_bp))
+            continue;
+        const rate_vote* pending = nullptr;
+        size_t pending_count = 0;
+        for (const auto& [id, vote] : votes)
+            if (!vote.passed && vote.token == token) {
+                pending = &vote;
+                pending_count++;
+            }
+        if (pending_count > 1 ||
+            (pending && !differs_by_more_than(rate, pending->rate, trigger_bp)))
+            continue;
+        result.push_back({token, rate});
+    }
+    return result;
 }
 
 }  // namespace cryptonote

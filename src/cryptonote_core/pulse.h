@@ -2,17 +2,23 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string_view>
 
 #include "common/formattable.h"
 #include "crypto/crypto.h"                      // crypto::hash ...
 #include "cryptonote_basic/cryptonote_basic.h"  // pulse_random_value
 #include "cryptonote_config.h"                  // cryptonote::network_type ...
+#include "l2_tracker/events.h"
 
 namespace cryptonote {
 class core;
 class Blockchain;
 };  // namespace cryptonote
+
+namespace eth {
+struct currency_rate;
+}
 
 namespace pulse {
 using clock = std::chrono::system_clock;
@@ -174,6 +180,25 @@ l2_reward_verdict check_l2_reward(const l2_reward_check& check);
 // The l2_height part of check_l2_reward alone (ignoring the l2_reward fields), which is all of it
 // that applies from HF23, whose blocks have no l2_reward.
 l2_reward_verdict check_l2_height(const l2_reward_check& check);
+
+// Whether a pulse validator signs a block (whose l2_height is `block_l2_height`) including the pool
+// rate vote `vote`, given `reading`, the cryptonote::rate_context::token_readings for its reading
+// of the pool at that height's slot: only for an exact proposal of one of them (so 0 for a currency
+// the pool doesn't list, nothing for a token that is neither listed nor a currency, and never 0 for
+// a token that isn't a currency), from our chain, for the block's own l2_height (which keeps a
+// later proposal of the same rate a different transaction).
+bool rate_proposal_acceptable(
+        const eth::event::PoolRateVote& vote,
+        uint64_t chain_id,
+        uint64_t block_l2_height,
+        std::span<const eth::currency_rate> reading);
+
+// The pool rate votes that a pulse validator, given `reading` as for rate_proposal_acceptable,
+// adds to its mempool when a block at l2_height `block_l2_height` includes them: one per entry of
+// `reading`, from our chain (`chain_id`), for that l2_height.  The producer doesn't relay its
+// proposals, so this has to include every one it makes that rate_proposal_acceptable accepts.
+std::vector<eth::event::PoolRateVote> rate_proposal_candidates(
+        uint64_t chain_id, uint64_t block_l2_height, std::span<const eth::currency_rate> reading);
 
 }  // namespace pulse
 

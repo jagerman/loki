@@ -2245,6 +2245,53 @@ bool Blockchain::create_block_template_internal(
     if (hf_version >= cryptonote::feature::ETH_BLS) {
         b.l2_height = m_l2_tracker->get_safe_height();
         l2_mempool_max = b.l2_height;
+
+        eth::L2Tracker::L2Heights l2_heights = m_l2_tracker->get_l2_heights();
+        if (l2_heights.synced < b.l2_height) {  // Haven't synced the logs for this height yet
+            log::error(
+                    logcat,
+                    "Block template uses L2 height {} which is not synced in the L2 tracker yet. "
+                    "The L2 tracker's current latest/synced height is {}/{}",
+                    b.l2_height,
+                    l2_heights.latest,
+                    l2_heights.synced);
+            return false;
+        }
+    }
+
+    std::optional<std::vector<eth::currency_rate>> reading;
+    std::optional<rate_context> rates;
+    if (hf_version >= feature::CURRENCY_RATES) {
+        reading = m_l2_tracker->get_reward_rates(b.l2_height);
+        if (!reading) {
+            log::error(
+                    logcat,
+                    "L2 Tracker has no reward rates reading for L2 height {}; unable to create "
+                    "a block",
+                    b.l2_height);
+            return false;
+        }
+        rates = next_block_rate_context();
+
+        // Our proposals go in our own mempool (not relayed: pulse validators make the same ones
+        // from their own reading) before filling the template, which then takes them (see
+        // tx_memory_pool::is_transaction_ready_to_go) within the block weight limit.
+        const auto& netconf = get_config(m_nettype);
+        for (const auto& [token, rate] :
+             rates->proposals(*reading, netconf.POOL_RATE_VOTE_TRIGGER_BP)) {
+            eth::event::PoolRateVote vote{netconf.ETHEREUM_CHAIN_ID, b.l2_height};
+            vote.token = token;
+            vote.rate = rate;
+            auto tx = eth::make_event_tx(hf_version, vote);
+            tx_verification_context tvc{};
+            if (!tx_pool.have_tx(get_transaction_hash(tx)) &&
+                !tx_pool.add_tx(tx, tvc, tx_pool_options::new_tx(true), hf_version))
+                log::error(
+                        logcat,
+                        "Failed to add our proposal {} to the mempool: {}",
+                        vote.to_string(),
+                        print_tx_verification_context(tvc));
+        }
     }
 
     // Add transactions in mempool to block
@@ -2286,33 +2333,7 @@ bool Blockchain::create_block_template_internal(
     }
 
     if (hf_version >= cryptonote::feature::ETH_BLS) {
-        eth::L2Tracker::L2Heights l2_heights = m_l2_tracker->get_l2_heights();
-        if (l2_heights.synced < b.l2_height) {  // Haven't synced the logs for this height yet
-            log::error(
-                    logcat,
-                    "Block template uses L2 height {} which is not synced in the L2 tracker yet. "
-                    "The L2 tracker's current latest/synced height is {}/{}",
-                    b.l2_height,
-                    l2_heights.latest,
-                    l2_heights.synced);
-            return false;
-        }
-
-        if (hf_version >= feature::CURRENCY_RATES) {
-            auto reading = m_l2_tracker->get_reward_rates(b.l2_height);
-            if (!reading) {
-                log::error(
-                        logcat,
-                        "L2 Tracker has no reward rates reading for L2 height {}; unable to create "
-                        "a block",
-                        b.l2_height);
-                return false;
-            }
-            auto ctx = next_block_rate_context();
-            b.l2_rates = ctx.expected_rates(*reading);
-            // This node votes no on every pending pool rate vote.
-            b.l2_rate_votes.assign(pending_count(ctx.votes), false);
-        } else {
+        if (hf_version < feature::CURRENCY_RATES) {
             auto actual_reward = m_l2_tracker->get_reward_rate(b.l2_height);
             if (!actual_reward) {
                 log::error(
@@ -2328,6 +2349,9 @@ bool Blockchain::create_block_template_internal(
             auto l2r_range = l2_reward_range(height);
             b.l2_reward = std::clamp(*actual_reward, l2r_range.first, l2r_range.second);
             b.reward = eth_consensus_reward(height);
+        } else {
+            b.l2_rates = rates->expected_rates(*reading);
+            b.l2_rate_votes = rates->vote_bits(*reading);
         }
         b.l2_votes = service_node_list.l2_pending_state_votes();
         b._height = height;

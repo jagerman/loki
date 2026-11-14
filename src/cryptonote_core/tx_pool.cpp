@@ -50,6 +50,7 @@
 #include "cryptonote_basic/tx_extra.h"
 #include "cryptonote_config.h"
 #include "cryptonote_core/ethereum_transactions.h"
+#include "cryptonote_core/pulse.h"
 #include "cryptonote_core/service_node_list.h"
 #include "cryptonote_tx_utils.h"
 
@@ -1465,6 +1466,34 @@ bool tx_memory_pool::on_blockchain_inc(block const& blk) {
     if (pool_txs.empty())
         return true;
 
+    // Takes `pool_tx` out of the pool, unless an alt block keeps it (we need it in case we switch
+    // to the alt chain).
+    auto drop = [this](const transaction& pool_tx) {
+        crypto::hash tx_hash;
+        if (!get_transaction_hash(pool_tx, tx_hash)) {
+            log::error(
+                    logcat,
+                    "Failed to get transaction hash from txpool to check if we can prune it");
+            return;
+        }
+        txpool_tx_meta_t meta;
+        if (!m_blockchain.db().get_txpool_tx_meta(tx_hash, meta)) {
+            log::error(
+                    logcat,
+                    "Failed to get tx meta from txpool to check if we can prune {}",
+                    tx_hash);
+            return;
+        }
+        if (meta.kept_by_block)
+            return;
+        transaction tx;
+        std::string blob;
+        size_t tx_weight;
+        uint64_t fee;
+        bool relayed, do_not_relay, double_spend_seen;
+        take_tx(tx_hash, tx, blob, tx_weight, fee, relayed, do_not_relay, double_spend_seen);
+    };
+
     // NOTE: For transactions in the pool, on new block received, if a Service
     // Node changed state any older state changes that the node cannot
     // transition to now are invalid and cannot be used, so take them out from
@@ -1500,28 +1529,6 @@ bool tx_memory_pool::on_blockchain_inc(block const& blk) {
                         state_change.block_height,
                         state_change.service_node_index,
                         service_node_pubkey)) {
-                crypto::hash tx_hash;
-                if (!get_transaction_hash(pool_tx, tx_hash)) {
-                    log::error(
-                            logcat,
-                            "Failed to get transaction hash from txpool to check if we can prune a "
-                            "state change");
-                    continue;
-                }
-
-                txpool_tx_meta_t meta;
-                if (!m_blockchain.db().get_txpool_tx_meta(tx_hash, meta)) {
-                    log::error(
-                            logcat,
-                            "Failed to get tx meta from txpool to check if we can prune a state "
-                            "change");
-                    continue;
-                }
-
-                if (meta.kept_by_block)  // Do not prune transaction if kept by block (belongs to
-                                         // alt block, so we need incase we switch to alt-chain)
-                    continue;
-
                 std::vector<service_nodes::service_node_pubkey_info> service_node_array =
                         service_node_list.get_service_node_list_state({service_node_pubkey});
                 if (service_node_array.empty() ||
@@ -1529,22 +1536,17 @@ bool tx_memory_pool::on_blockchain_inc(block const& blk) {
                             m_blockchain.nettype(),
                             blk.major_version,
                             state_change.block_height,
-                            state_change.state)) {
-                    transaction tx;
-                    std::string blob;
-                    size_t tx_weight;
-                    uint64_t fee;
-                    bool relayed, do_not_relay, double_spend_seen;
-                    take_tx(tx_hash,
-                            tx,
-                            blob,
-                            tx_weight,
-                            fee,
-                            relayed,
-                            do_not_relay,
-                            double_spend_seen);
-                }
+                            state_change.state))
+                    drop(pool_tx);
             }
+        } else if (pool_tx.type == txtype::ethereum_pool_rate_vote) {
+            // A proposal is only valid in a block at its own l2_height.  Consensus doesn't stop a
+            // later block having a lower l2_height than this one (within the validators' lag
+            // allowance), but no one needs our copy for that: a producer makes its proposals again
+            // for each template, and a pulse validator the ones a template includes.
+            if (auto l2_height = eth::extract_event_l2_height(pool_tx);
+                l2_height && *l2_height < blk.l2_height)
+                drop(pool_tx);
         }
     }
 
@@ -1794,12 +1796,25 @@ bool tx_memory_pool::is_transaction_ready_to_go(
     // leader) that we would ourselves reject.  This is important for purge pseudo-events (which can
     // go into the mempool but might be affected by subsequent SN changes that no longer warrant its
     // inclusion), but could also matter in weird cases (and never hurts) for other events.
+    //
+    // A pool rate vote isn't an L2 log event, so what we would sign is pulse's signing rule for it;
+    // that admits only a proposal for exactly the block's l2_height (`l2_max`).
     if (is_l2_event_tx(tx.type)) {
         auto* l2_tracker = m_blockchain.maybe_l2_tracker();
-        if (!l2_tracker ||
-            !std::visit(
-                    [&l2_tracker](const auto& e) { return l2_tracker->get_vote_for(e); },
-                    eth::extract_event(tx)))
+        if (!l2_tracker)
+            return false;
+        auto event = eth::extract_event(tx);
+        if (auto* vote = std::get_if<eth::event::PoolRateVote>(&event)) {
+            auto reading = l2_max ? l2_tracker->get_reward_rates(*l2_max) : std::nullopt;
+            return reading &&
+                   pulse::rate_proposal_acceptable(
+                           *vote,
+                           get_config(m_blockchain.nettype()).ETHEREUM_CHAIN_ID,
+                           *l2_max,
+                           m_blockchain.next_block_rate_context().token_readings(*reading));
+        }
+        if (!std::visit(
+                    [&l2_tracker](const auto& e) { return l2_tracker->get_vote_for(e); }, event))
             return false;
     }
 

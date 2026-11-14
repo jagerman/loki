@@ -8,6 +8,7 @@
 #include <cryptonote_basic/cryptonote_format_utils.h>
 #include <cryptonote_basic/hardfork.h>
 #include <cryptonote_core/cryptonote_core.h>
+#include <cryptonote_core/ethereum_transactions.h>
 #include <fmt/color.h>
 #include <logging/oxen_logger.h>
 #include <oxenmq/oxenmq.h>
@@ -997,15 +998,12 @@ void L2Tracker::add_to_mempool(const event::StateChangeVariant& tx_variant) {
     using namespace cryptonote;
 
     const auto hf_version = core.blockchain.get_network_version();
-    transaction tx;
-    tx.version = transaction_prefix::get_max_version_for_hf(hf_version);
-
-    std::visit(
-            [&tx]<typename T>(const T& arg) {
-                if constexpr (!std::is_same_v<T, std::monostate>) {
-                    tx.type = arg.txtype;
-                    add_l2_event_to_tx_extra(tx.extra, arg);
-                }
+    transaction tx = std::visit(
+            [hf_version]<typename T>(const T& arg) {
+                if constexpr (std::is_same_v<T, std::monostate>)
+                    return transaction{};
+                else
+                    return eth::make_event_tx(hf_version, arg);
             },
             tx_variant);
     const size_t tx_weight = get_transaction_weight(tx);

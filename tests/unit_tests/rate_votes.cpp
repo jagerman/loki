@@ -1,8 +1,14 @@
 #include <gtest/gtest.h>
 
+#include <random>
+#include <set>
+
 #include "common/uint128_format.h"
 #include "cryptonote_basic/cryptonote_format_utils.h"
 #include "cryptonote_core/currency_rates.h"
+#include "cryptonote_core/ethereum_transactions.h"
+#include "cryptonote_core/pulse.h"
+#include "l2_tracker/l2_tracker.h"
 #include "sn_state_driver.h"
 
 namespace {
@@ -50,6 +56,33 @@ struct vote_driver : sn_state_driver {
 
     // The previous rates of the next block.
     rates prev() const { return previous_rates(state.height + 1, state); }
+
+    // What the next block's rates go by, as Blockchain::next_block_rate_context gives it.
+    cryptonote::rate_context ctx() const { return {tokens, prev(), votes()}; }
+
+    // The next block as a producer following the policy makes it for `reading`: its rates the
+    // expected ones, its votes truthful, and its proposals (pool rate vote transactions, for the
+    // block's l2_height and our chain) the policy's, which go in `txs`.
+    cryptonote::block policy_block(
+            const std::vector<eth::currency_rate>& reading,
+            std::vector<cryptonote::transaction>& txs) const {
+        const auto chain_id =
+                cryptonote::get_config(cryptonote::network_type::FAKECHAIN).ETHEREUM_CHAIN_ID;
+        const auto rc = ctx();
+        auto b = next_block();
+        b.l2_rates = rc.expected_rates(reading);
+        b.l2_rate_votes = rc.vote_bits(reading);
+        txs.clear();
+        for (const auto& [t, x] : rc.proposals(reading, 30)) {
+            eth::event::PoolRateVote vote{chain_id, b.l2_height};
+            vote.token = t;
+            vote.rate = x;
+            txs.push_back(eth::make_event_tx(b.major_version, vote));
+            b.tx_hashes.push_back(cryptonote::get_transaction_hash(txs.back()));
+        }
+        b.tx_eth_count = txs.size();
+        return b;
+    }
 
     // The next block, voting `yes` (or not) on every pending vote and including `txs`.
     cryptonote::block block(bool yes, const std::vector<cryptonote::transaction>& txs = {}) const {
@@ -350,6 +383,323 @@ TEST(rate_votes, zero_for_a_new_token) {
         d.add(d.block(true));
     // It is from the block after the one its vote passed in
     EXPECT_NO_THROW(d.add(d.block(true, {zero_new}), {zero_new}));
+}
+
+// A block votes yes on a proposal only if it brings the rate closer to the reading.
+TEST(rate_votes, vote_rule) {
+    using cryptonote::rate_vote_yes;
+    EXPECT_TRUE(
+            rate_vote_yes(90u, 70u, 100u));  // the rate at 100 and the reading at 70: 90 is closer
+    EXPECT_TRUE(rate_vote_yes(60u, 70u, 100u));   // and so is 60 (overshooting by less)
+    EXPECT_FALSE(rate_vote_yes(40u, 70u, 100u));  // 40 overshoots by as much: not closer
+    EXPECT_FALSE(rate_vote_yes(30u, 70u, 100u));
+    EXPECT_FALSE(rate_vote_yes(110u, 70u, 100u));
+    EXPECT_TRUE(rate_vote_yes(110u, 130u, 100u));  // and upwards
+    EXPECT_FALSE(rate_vote_yes(5u, 0u, 0u));       // nothing beats an exact rate
+    EXPECT_TRUE(rate_vote_yes(0u, 0u, 5u));
+    EXPECT_TRUE(rate_vote_yes(5u, 7u, 0u));  // a new currency's rate from 0
+}
+
+// "Differs by more than t basis points" is relative to the value compared against; from 0, any
+// change does.
+TEST(rate_votes, trigger) {
+    using cryptonote::differs_by_more_than;
+    EXPECT_FALSE(differs_by_more_than(0u, 0u, 30));
+    EXPECT_TRUE(differs_by_more_than(1u, 0u, 30));
+    EXPECT_FALSE(differs_by_more_than(10'030u, 10'000u, 30));
+    EXPECT_TRUE(differs_by_more_than(10'031u, 10'000u, 30));
+    EXPECT_FALSE(differs_by_more_than(9'970u, 10'000u, 30));
+    EXPECT_TRUE(differs_by_more_than(9'969u, 10'000u, 30));
+    EXPECT_TRUE(differs_by_more_than(0u, 1u, 30));
+    // No overflow at the top of the range
+    const uint128 max{~uint64_t{0}, ~uint64_t{0}};
+    EXPECT_FALSE(differs_by_more_than(max, max - max / 10000 * 30, 30 + 1));
+    EXPECT_TRUE(differs_by_more_than(max / 2, max, 30));
+}
+
+crypto::hash txid(uint8_t i) {
+    crypto::hash h{};
+    h.data()[0] = i;
+    return h;
+}
+
+using reading = std::vector<eth::currency_rate>;
+
+// Each pending vote is voted on against the reading of its token (0 if unlisted) and its token's
+// previous rate (0 if not a currency); a passed vote gets no vote, and one of 0 for a token that
+// isn't a currency is never voted for.
+TEST(rate_votes, vote_bits) {
+    vote_driver d;
+    cryptonote::rate_context rc{d.tokens, {0u, 1000u}, {}};
+    rc.votes[txid(1)] = {.token = d.fold(), .rate = 900u};
+    rc.votes[txid(2)] = {.token = token(4), .rate = 50u};
+    rc.votes[txid(3)] = {.token = d.fold(), .rate = 1u, .passed = true};
+    rc.votes[txid(4)] = {.token = token(5), .rate = 0u};
+    // The FOLD vote (900, against FOLD's 1000), the new token's (50, against 0), and the 0 one
+    EXPECT_EQ(
+            rc.vote_bits(reading{{d.fold(), 800u}, {token(4), 60u}}),
+            (std::vector<bool>{true, true, false}));
+    EXPECT_EQ(
+            rc.vote_bits(reading{{d.fold(), 1000u}, {token(4), 10u}, {token(5), 0u}}),
+            (std::vector<bool>{false, false, false}));
+    // Neither listed: FOLD reads as 0, which 900 is closer to than 1000 is; the new token has no
+    // reading, read as 0, which 50 isn't closer to than 0
+    EXPECT_EQ(rc.vote_bits(reading{}), (std::vector<bool>{true, false, false}));
+    // A rate that a vote passed for in the block before is the previous rate it is voted against
+    rc.prev[FOLD] = 800u;
+    EXPECT_EQ(rc.vote_bits(reading{{d.fold(), 1000u}}), (std::vector<bool>{true, false, false}));
+}
+
+// The producer policy: propose the reading where it differs by more than the trigger from the
+// previous rate and, if one vote for the token is pending, from that vote's rate; never with two
+// pending (a passed vote isn't pending); never 0 for a token that isn't a currency.
+TEST(rate_votes, proposals) {
+    vote_driver d;
+    const auto fold = d.fold();
+    cryptonote::rate_context rc{d.tokens, {0u, 1'000'000u}, {}};
+    using r = std::vector<eth::currency_rate>;
+    // Within the trigger: nothing; beyond it: the reading, 0 included
+    EXPECT_EQ(rc.proposals(r{{fold, 1'003'000u}}, 30), r{});
+    EXPECT_EQ(rc.proposals(r{{fold, 1'003'001u}}, 30), (r{{fold, 1'003'001u}}));
+    EXPECT_EQ(rc.proposals(r{{fold, 0u}}, 30), (r{{fold, 0u}}));
+    // A currency the reading doesn't list reads as 0; a new token from the reading is proposed,
+    // but not at 0
+    EXPECT_EQ(rc.proposals(r{{token(5), 7u}}, 30), (r{{fold, 0u}, {token(5), 7u}}));
+    EXPECT_EQ(rc.proposals(r{{fold, 1'000'000u}, {token(5), 0u}}, 30), r{});
+    // One pending vote for FOLD at 2,000,000: a reading near it isn't proposed again, one far from
+    // both is; a passed one doesn't count
+    rc.votes[txid(1)] = {.token = fold, .rate = 2'000'000u};
+    rc.votes[txid(2)] = {.token = fold, .rate = 7u, .passed = true};
+    EXPECT_EQ(rc.proposals(r{{fold, 2'005'000u}}, 30), r{});
+    EXPECT_EQ(rc.proposals(r{{fold, 1'500'000u}}, 30), (r{{fold, 1'500'000u}}));
+    // The trigger goes by the previous rate, which a passed vote sets
+    rc.prev[FOLD] = 1'500'000u;
+    EXPECT_EQ(rc.proposals(r{{fold, 1'500'000u}}, 30), r{});
+    // Two pending: nothing more
+    rc.votes[txid(3)] = {.token = fold, .rate = 1'500'000u};
+    EXPECT_EQ(rc.proposals(r{{fold, 3'000'000u}}, 30), r{});
+}
+
+// A pulse validator signs a proposal only if it is exactly one of the rates given, from our chain,
+// for the block's l2_height.
+TEST(rate_votes, signing_rule) {
+    const reading rd{{token(1), 100u}, {token(2), 200u}, {token(1), 300u}};
+    auto vote = [](uint64_t chain, uint64_t l2_height, uint8_t t, uint64_t x) {
+        eth::event::PoolRateVote v{chain, l2_height};
+        v.token = token(t);
+        v.rate = x;
+        return v;
+    };
+    EXPECT_TRUE(pulse::rate_proposal_acceptable(vote(42, 1000, 1, 100), 42, 1000, rd));
+    EXPECT_TRUE(pulse::rate_proposal_acceptable(vote(42, 1000, 2, 200), 42, 1000, rd));
+    EXPECT_FALSE(pulse::rate_proposal_acceptable(vote(41, 1000, 1, 100), 42, 1000, rd));
+    EXPECT_FALSE(pulse::rate_proposal_acceptable(vote(42, 999, 1, 100), 42, 1000, rd));
+    EXPECT_FALSE(pulse::rate_proposal_acceptable(vote(42, 1000, 1, 101), 42, 1000, rd));
+    EXPECT_FALSE(pulse::rate_proposal_acceptable(vote(42, 1000, 1, 300), 42, 1000, rd));
+    EXPECT_FALSE(pulse::rate_proposal_acceptable(vote(42, 1000, 3, 0), 42, 1000, rd));
+}
+
+eth::event::PoolRateVote rate_vote_event(
+        uint64_t chain_id, uint64_t l2_height, const eth::address& t, const uint128& x) {
+    eth::event::PoolRateVote v{chain_id, l2_height};
+    v.token = t;
+    v.rate = x;
+    return v;
+}
+
+// The reading of each token: the listed rate, else 0 for a currency (every one, SESH and FOLD
+// included), else none; and the token readings, currencies first, without a token that isn't a
+// currency at 0.
+TEST(rate_votes, token_readings) {
+    vote_driver d;
+    auto tokens = d.tokens;
+    tokens.push_back(token(7));
+    const cryptonote::rate_context rc{tokens, {0u, 0u, 1000u}, {}};
+    const auto sesh = tokens[0];
+    using r = std::vector<eth::currency_rate>;
+    const r rd{{token(3), 5u}, {d.fold(), 7u}, {d.fold(), 8u}, {token(7), 0u}, {token(6), 0u}};
+    EXPECT_EQ(rc.reading_of(rd, d.fold()), uint128{7u});
+    EXPECT_EQ(rc.reading_of(rd, token(7)), uint128{});
+    EXPECT_EQ(rc.reading_of(rd, token(3)), uint128{5u});
+    EXPECT_EQ(rc.reading_of(rd, token(6)), uint128{});
+    EXPECT_EQ(rc.reading_of(rd, sesh), uint128{});
+    EXPECT_EQ(rc.reading_of(rd, token(4)), std::nullopt);
+    EXPECT_EQ(rc.token_readings(r{}), (r{{sesh, 0u}, {d.fold(), 0u}, {token(7), 0u}}));
+    EXPECT_EQ(
+            rc.token_readings(rd), (r{{sesh, 0u}, {d.fold(), 7u}, {token(7), 0u}, {token(3), 5u}}));
+}
+
+// What a pulse validator signs (and so what a template takes from the mempool, which goes by the
+// same rule), given the token readings: a currency the reading doesn't list only at 0; a token that
+// is neither listed nor a currency not at all; a listed token only at exactly its reading, 0
+// included for a currency, never for a token that isn't one.
+TEST(rate_votes, signing_rule_unlisted) {
+    vote_driver d;
+    const cryptonote::rate_context rc{d.tokens, {1000u, 1000u}, {}};
+    const auto sesh = d.tokens[0];
+    auto acceptable = [&](const reading& rd,
+                          const eth::address& t,
+                          const uint128& x,
+                          uint64_t l2_height = 1000) {
+        return pulse::rate_proposal_acceptable(
+                rate_vote_event(42, l2_height, t, x), 42, 1000, rc.token_readings(rd));
+    };
+    const reading rd{{token(1), 5u}, {sesh, 0u}, {token(2), 0u}};
+    // FOLD, unlisted: 0 only
+    EXPECT_TRUE(acceptable(rd, d.fold(), 0u));
+    EXPECT_FALSE(acceptable(rd, d.fold(), 1u));
+    EXPECT_FALSE(acceptable(rd, d.fold(), 1000u));
+    EXPECT_FALSE(acceptable(rd, d.fold(), 0u, 999));
+    // Neither listed nor a currency: nothing
+    EXPECT_FALSE(acceptable(rd, token(3), 0u));
+    EXPECT_FALSE(acceptable(rd, token(3), 5u));
+    // Listed: exactly the reading, 0 included for a currency
+    EXPECT_TRUE(acceptable(rd, sesh, 0u));
+    EXPECT_FALSE(acceptable(rd, sesh, 1000u));
+    EXPECT_TRUE(acceptable(rd, token(1), 5u));
+    EXPECT_FALSE(acceptable(rd, token(1), 0u));
+    // A token that isn't a currency, listed at 0: not even 0
+    EXPECT_FALSE(acceptable(rd, token(2), 0u));
+}
+
+// Whatever the state and the reading, every proposal the producer policy makes is one that a pulse
+// validator with the same reading signs and adds to its mempool when the block includes it, and a
+// valid transaction; and no block gets two for one token (which consensus forbids).
+TEST(rate_votes, proposals_are_signed) {
+    vote_driver d;
+    const auto chain_id =
+            cryptonote::get_config(cryptonote::network_type::FAKECHAIN).ETHEREUM_CHAIN_ID;
+    std::mt19937_64 rng{42};
+    auto random_rate = [&](const uint128& near) -> uint128 {
+        switch (rng() % 4) {
+            case 0: return uint128{};
+            case 1: return uint128{rng(), rng()} >> (rng() % 128);
+            default: return near + near / 10000 * (rng() % 64) - near / 10000 * (rng() % 64);
+        }
+    };
+    size_t proposed = 0, unlisted_currencies = 0, zero_ratings = 0;
+    for (int i = 0; i < 1000; i++) {
+        cryptonote::rate_context rc{d.tokens, {}, {}};
+        rc.tokens.push_back(token(9));
+        rc.tokens.push_back(token(8));
+        for (size_t c = 0; c < rc.tokens.size(); c++)
+            rc.prev.push_back(random_rate(uint128{rng()} << 40));
+        auto prev_of = [&](const eth::address& t) {
+            auto it = std::ranges::find(rc.tokens, t);
+            return it == rc.tokens.end() ? uint128{} : rc.prev[it - rc.tokens.begin()];
+        };
+        std::vector<eth::address> tokens{token(1), token(2)};
+        tokens.insert(tokens.end(), rc.tokens.begin(), rc.tokens.end());
+        for (size_t v = rng() % 4; v > 0; v--) {
+            crypto::hash id;
+            for (auto& b : id)
+                b = static_cast<unsigned char>(rng());
+            const auto& t = tokens[rng() % tokens.size()];
+            rc.votes.emplace(
+                    id,
+                    cryptonote::rate_vote{
+                            .token = t,
+                            .rate = random_rate(prev_of(t) + 1'000'000),
+                            .passed = rng() % 4 == 0});
+        }
+        reading rd;
+        for (const auto& t : tokens)
+            for (int n = rng() % 2 + (rng() % 8 == 0); n > 0; n--)
+                rd.push_back({t, random_rate(prev_of(t) + 1'000'000)});
+        std::shuffle(rd.begin(), rd.end(), rng);
+        auto listing = [&](const eth::address& t) {
+            return std::ranges::find(rd, t, &eth::currency_rate::token);
+        };
+        for (const auto& t : rc.tokens)
+            if (listing(t) == rd.end())
+                unlisted_currencies++;
+
+        const uint64_t l2_height = rng() % 1'000'000;
+        const auto readings = rc.token_readings(rd);
+        const auto candidates = pulse::rate_proposal_candidates(chain_id, l2_height, readings);
+        std::set<eth::address> seen;
+        for (const auto& [t, x] : rc.proposals(rd, rng() % 100)) {
+            const auto vote = rate_vote_event(chain_id, l2_height, t, x);
+            EXPECT_TRUE(pulse::rate_proposal_acceptable(vote, chain_id, l2_height, readings));
+            EXPECT_NE(std::find(candidates.begin(), candidates.end(), vote), candidates.end());
+            EXPECT_TRUE(cryptonote::rate_vote_valid(t, x, rc.tokens));
+            EXPECT_TRUE(seen.insert(t).second);
+            proposed++;
+            if (auto it = listing(t); it != rd.end())
+                EXPECT_EQ(x, it->per_block);
+            else {
+                EXPECT_EQ(x, uint128{});
+                EXPECT_NE(prev_of(t), uint128{});
+                zero_ratings++;
+            }
+        }
+    }
+    // Make sure the random cases include plenty of unlisted currencies, and proposals for them
+    EXPECT_GT(proposed, 500);
+    EXPECT_GT(unlisted_currencies, 1000);
+    EXPECT_GT(zero_ratings, 100);
+}
+
+// From a reading to a new rate: producers following the policy propose it once, every block votes
+// truthfully on it, it passes, and the next header carries it.
+TEST(rate_votes, policy_end_to_end) {
+    vote_driver d;
+    const uint128 R = uint128{42u} * 1'000'000'000'000'000'000u;
+    const reading rd{{d.fold(), R}};
+    size_t proposed = 0;
+    std::vector<cryptonote::transaction> txs;
+    for (int i = 0; i < 60 && d.prev()[FOLD] != R; i++) {
+        auto b = d.policy_block(rd, txs);
+        proposed += txs.size();
+        d.add(b, txs);
+    }
+    EXPECT_EQ(proposed, 1);
+    EXPECT_EQ(d.prev()[FOLD], R);
+    auto b = d.policy_block(rd, txs);
+    EXPECT_EQ(b.l2_rates[FOLD], R);
+    EXPECT_TRUE(txs.empty());
+    d.add(b, txs);
+    EXPECT_TRUE(d.votes().empty());
+    EXPECT_TRUE(d.ctx().proposals(rd, 30).empty());
+}
+
+// A currency the pool stops listing: producers propose 0 for it, validators sign that, every block
+// votes yes, and once it passes the currency stays registered at rate 0, paying 0 from the second
+// block after.
+TEST(rate_votes, unlisted_end_to_end) {
+    vote_driver d;
+    const uint128 x{1'000'000'000'000u};
+    d.pass(d.fold(), x);
+    for (size_t i = 0; i < WINDOW + 1; i++)
+        d.add(d.block(true));
+    const reading rd{{d.tokens[0], 0u}};
+    std::vector<cryptonote::transaction> txs;
+    std::vector<eth::address> proposed;
+    service_nodes::block_add_result last;
+    for (int i = 0; i < 60 && d.prev()[FOLD] != 0; i++) {
+        auto b = d.policy_block(rd, txs);
+        const auto readings = d.ctx().token_readings(rd);
+        for (const auto& tx : txs) {
+            eth::event::PoolRateVote vote;
+            ASSERT_TRUE(eth::extract_event(tx, vote, nullptr));
+            ASSERT_TRUE(pulse::rate_proposal_acceptable(
+                    vote,
+                    cryptonote::get_config(cryptonote::network_type::FAKECHAIN).ETHEREUM_CHAIN_ID,
+                    b.l2_height,
+                    readings));
+            proposed.push_back(vote.token);
+        }
+        last = d.add(b, txs);
+    }
+    EXPECT_EQ(proposed, std::vector{d.fold()});
+    EXPECT_EQ(d.prev()[FOLD], uint128{});
+    EXPECT_EQ(d.tokens.size(), 2);
+    // The block it passed in and the one after still pay (from the headers before)...
+    EXPECT_GT(last.payouts[FOLD], uint128{});
+    EXPECT_GT(d.add(d.policy_block(rd, txs), txs).payouts[FOLD], uint128{});
+    // ...and the next pays nothing
+    EXPECT_EQ(d.add(d.policy_block(rd, txs), txs).payouts[FOLD], uint128{});
+    EXPECT_TRUE(d.ctx().proposals(rd, 30).empty());
 }
 
 }  // namespace

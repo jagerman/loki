@@ -48,6 +48,16 @@ bool validate_event_tx(
     return true;
 }
 
+// A transaction carrying `evt`, as a node makes it for an event it adds to its own mempool.
+template <std::derived_from<event::L2StateChange> Event>
+cryptonote::transaction make_event_tx(cryptonote::hf hf_version, const Event& evt) {
+    cryptonote::transaction tx;
+    tx.version = cryptonote::transaction::get_max_version_for_hf(hf_version);
+    tx.type = Event::txtype;
+    cryptonote::add_l2_event_to_tx_extra(tx.extra, evt);
+    return tx;
+}
+
 bool validate_event_tx(
         cryptonote::txtype txtype,
         cryptonote::hf hf_version,

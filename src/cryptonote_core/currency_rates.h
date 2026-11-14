@@ -1,6 +1,7 @@
 #pragma once
 
 #include <map>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -36,6 +37,25 @@ constexpr std::pair<oxen::uint128, oxen::uint128> rate_step_range(const oxen::ui
 // rate for each currency, each within rate_step_range of its previous rate.  Throws
 // std::runtime_error naming the first that isn't.
 void check_rates(std::span<const oxen::uint128> prev, std::span<const oxen::uint128> rates);
+
+// The truthful vote on a pool rate vote proposing rate `x`: yes if and only if `x` is closer to the
+// pool's reading `reading` than the currency's previous rate `prev` is.
+constexpr bool rate_vote_yes(
+        const oxen::uint128& x, const oxen::uint128& reading, const oxen::uint128& prev) {
+    auto distance = [](const oxen::uint128& a, const oxen::uint128& b) {
+        return a > b ? a - b : b - a;
+    };
+    return distance(x, reading) < distance(prev, reading);
+}
+
+// Whether `x` differs from `v` by more than `bp` basis points of `v` (|x - v|·10000 > bp·v), for bp
+// up to 10000; from v = 0, any nonzero x does.
+constexpr bool differs_by_more_than(const oxen::uint128& x, const oxen::uint128& v, uint32_t bp) {
+    const auto diff = x > v ? x - v : v - x;
+    // ⌊v·bp / 10000⌋ without overflow; diff exceeds v·bp/10000 exactly when it exceeds this
+    const auto limit = v / 10000 * bp + (v % 10000) * bp / 10000;
+    return diff > limit;
+}
 
 // A pool rate vote: the proposal, in a block's transaction, that a currency's rate become `rate`,
 // creating the currency if its token isn't one yet.  Every block after the one that included it
@@ -149,10 +169,41 @@ struct rate_context {
     rate_votes votes;
 
     // The l2_rates that the next block must have for `reading`, the pool's reading at the slot of
-    // the block's l2_height: each currency's rate in the reading (its first, if listed more than
-    // once; 0 if not listed), clamped into rate_step_range of its previous rate.  (A producer sets
-    // exactly these, and a pulse validator signs only a block with them.)
+    // the block's l2_height: each currency's reading_of, clamped into rate_step_range of its
+    // previous rate.  (A producer sets exactly these, and a pulse validator signs only a block with
+    // them.)
     std::vector<oxen::uint128> expected_rates(std::span<const eth::currency_rate> reading) const;
+
+    // The reading of `token` in `reading`, the pool's reading: its rate there if the reading lists
+    // it (of a token listed more than once, the first); otherwise 0 if it is a currency (one the
+    // pool no longer reports is read as reporting 0); otherwise none.
+    std::optional<oxen::uint128> reading_of(
+            std::span<const eth::currency_rate> reading, const eth::address& token) const;
+
+    // The rates that pool rate votes in the next block may propose for `reading`, the pool's
+    // reading at the slot of the block's l2_height: each token's reading_of, for every currency
+    // in index order, then each token only the reading lists in the reading's order, except a
+    // token that isn't a currency at 0 (as rate_vote_valid refuses a vote of 0 for one).  The
+    // producer policy proposes from these, and a pulse validator signs only these.
+    std::vector<eth::currency_rate> token_readings(
+            std::span<const eth::currency_rate> reading) const;
+
+    // The next block's votes (its l2_rate_votes) for `reading`: on each pending vote, in `votes`
+    // order, rate_vote_yes of its rate against the reading_of its token (0 for a token with none)
+    // and the token's previous rate (0 for a token that isn't a currency).
+    std::vector<bool> vote_bits(std::span<const eth::currency_rate> reading) const;
+
+    // The pool rate votes that a block producer proposes in the next block for `reading` (policy,
+    // not consensus): of the token_readings, in their order, each whose rate differs by more than
+    // `trigger_bp` basis points from the token's previous rate (0 for a token that isn't a
+    // currency), if at most one vote for the token is pending and the rate differs by more than
+    // that from that vote's rate too.
+    std::vector<eth::currency_rate> proposals(
+            std::span<const eth::currency_rate> reading, uint32_t trigger_bp) const;
+
+  private:
+    // `token`'s previous rate: 0 if it isn't a currency.
+    oxen::uint128 prev_of(const eth::address& token) const;
 };
 
 }  // namespace cryptonote
