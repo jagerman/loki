@@ -83,9 +83,23 @@ enum struct difficulty_calc_mode {
 
 difficulty_calc_mode difficulty_mode(network_type nettype, uint64_t height);
 
+// The LWMA difficulty of the block at `height` on `nettype`, from the timestamps and cumulative
+// difficulties of the window of blocks before it (the first DIFFICULTY_WINDOW + 1 of those given):
+//
+//     ⌊ N·T·k·0.998 / (Σ i·t_i) / (Σ 1/D_i) ⌋,   k = N(N+1)/2,
+//
+// over the window's N solve times t_i (at most 7T, and for use_old_lwma at least -7T) and
+// difficulties D_i, with T the target block time.  It is computed in integers: each 1/D_i rounded
+// down to a multiple of 2^-120, their sum to its top 64 bits, and the quotient down; a weighted
+// average solve time (Σ i·t_i)/k that rounds to less than T/20 (or 1 second, for a T under 20)
+// counts as that.  The result is at least 1, and capped as `mode` says.  On mainnet, at the heights
+// in double_rounding::LWMA_DIFFICULTY_ROUNDED_UP, it is one more: the double arithmetic that
+// originally computed it rounded differently there.
 difficulty_type next_difficulty_v2(
         std::vector<std::uint64_t> timestamps,
         std::vector<difficulty_type> cumulative_difficulties,
-        size_t target_second,
-        difficulty_calc_mode mode);
+        size_t target_seconds,
+        difficulty_calc_mode mode,
+        network_type nettype,
+        uint64_t height);
 }  // namespace cryptonote

@@ -4038,7 +4038,9 @@ void BlockchainLMDB::fixup(cryptonote::network_type nettype) {
                                 timestamps,
                                 difficulties,
                                 tools::to_seconds(conf.TARGET_BLOCK_TIME),
-                                difficulty_mode(nettype, curr_height + 1));
+                                difficulty_mode(nettype, curr_height + 1),
+                                nettype,
+                                curr_height + 1);
                     }
                 }
 

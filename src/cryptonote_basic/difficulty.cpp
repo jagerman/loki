@@ -32,12 +32,14 @@
 #include "difficulty.h"
 
 #include <algorithm>
+#include <bit>
+#include <limits>
 
-#include "common/oxen.h"
-#include "common/x87_precision.h"
+#include "common/uint128.h"
 #include "crypto/hash.h"
 #include "crypto/int-util.h"
 #include "cryptonote_config.h"
+#include "double_rounding.h"
 #include "hardfork.h"
 
 namespace cryptonote {
@@ -144,66 +146,53 @@ difficulty_type next_difficulty_v2(
         std::vector<std::uint64_t> timestamps,
         std::vector<difficulty_type> cumulative_difficulties,
         size_t target_seconds,
-        difficulty_calc_mode mode) {
-    const int64_t T = static_cast<int64_t>(target_seconds);
-    size_t N = old::DIFFICULTY_WINDOW;
-
+        difficulty_calc_mode mode,
+        network_type nettype,
+        uint64_t height) {
     // Return a difficulty of 1 for first 4 blocks if it's the start of the chain.
-    if (timestamps.size() < 4) {
+    if (timestamps.size() < 4)
         return 1;
+    const uint64_t N = std::min<uint64_t>(old::DIFFICULTY_WINDOW, timestamps.size() - 1);
+    const auto T = static_cast<int64_t>(target_seconds);
+    const auto k = static_cast<int64_t>(N * (N + 1) / 2);
+
+    int64_t weighted_solve_times = 0;
+    oxen::uint128 inverse_sum;  // Σ 1/D_i in units of 2^-120, each term rounded down
+    for (uint64_t i = 1; i <= N; i++) {
+        int64_t solve_time =
+                static_cast<int64_t>(timestamps[i]) - static_cast<int64_t>(timestamps[i - 1]);
+        if (mode == difficulty_calc_mode::use_old_lwma)
+            solve_time = std::max(solve_time, -7 * T);
+        solve_time = std::min(solve_time, 7 * T);
+        weighted_solve_times += solve_time * static_cast<int64_t>(i);
+        const uint64_t difficulty = cumulative_difficulties[i] - cumulative_difficulties[i - 1];
+        if (difficulty == 0)
+            return 1;
+        inverse_sum += (oxen::uint128{1u} << 120) / difficulty;
     }
-    // Otherwise, use a smaller N if the start of the chain is less than N+1.
-    else if (timestamps.size() - 1 < N) {
-        N = timestamps.size() - 1;
-    } else {
-        // Otherwise make sure timestamps and cumulative_difficulties are correct size.
-        timestamps.resize(N + 1);
-        cumulative_difficulties.resize(N + 1);
-    }
+    // A weighted average solve time (weighted_solve_times / k) that rounds to less than T/20 counts
+    // as T/20, or as 1 second for a T under 20 seconds.
+    const int64_t min_solve_time = std::max<int64_t>(T / 20, 1);
+    if (2 * weighted_solve_times < (2 * min_solve_time - 1) * k)
+        weighted_solve_times = min_solve_time * k;
 
-    uint64_t next_difficulty;
-    {
-        oxen::x87_double_precision fp_guard;
-        fp_guard.fence(N);
+    // ⌊N·T·k·0.998 · 2^120 / inverse_sum / weighted_solve_times⌋ in 128 bits: the numerator is
+    // shifted up and inverse_sum down by as much as keeps the first within 128 bits and the second
+    // within 64.  inverse_sum keeps all 64 of those bits unless the difficulties average above
+    // about 2^36 (every mainnet window keeps them all), losing one per doubling beyond that.
+    auto bit_width = [](const oxen::uint128& x) -> uint64_t {
+        return x.hi() ? 64 + std::bit_width(x.hi()) : std::bit_width(x.lo());
+    };
+    const oxen::uint128 numerator{N * target_seconds * static_cast<uint64_t>(k) * 998};
+    const uint64_t shift = std::min(127 - bit_width(numerator), 64 + 120 - bit_width(inverse_sum));
+    const uint64_t divisor = (inverse_sum >> (120 - shift)).to_u64();
+    const oxen::uint128 quotient =
+            (numerator << shift) / divisor / (1000 * static_cast<uint64_t>(weighted_solve_times));
+    uint64_t next_difficulty = quotient.hi() ? std::numeric_limits<uint64_t>::max() : quotient.lo();
 
-        // To get an average solvetime to within +/- ~0.1%, use an adjustment factor.
-        // adjust=0.999 for 80 < N < 120(?)
-        const double adjust = 0.998;
-        // The divisor k normalizes the LWMA sum to a standard LWMA.
-        const double k = N * (N + 1) / 2;
-
-        double LWMA(0), sum_inverse_D(0), harmonic_mean_D(0), nextDifficulty(0);
-        int64_t solveTime(0);
-        uint64_t difficulty(0);
-
-        // Loop through N most recent blocks. N is most recently solved block.
-        for (int64_t i = 1; i <= (int64_t)N; i++) {
-            solveTime =
-                    static_cast<int64_t>(timestamps[i]) - static_cast<int64_t>(timestamps[i - 1]);
-
-            if (mode == difficulty_calc_mode::use_old_lwma)
-                solveTime = std::max<int64_t>(solveTime, (-7 * T));
-            solveTime = std::min<int64_t>(solveTime, (T * 7));
-
-            difficulty = cumulative_difficulties[i] - cumulative_difficulties[i - 1];
-            LWMA += (solveTime * i) / k;
-            sum_inverse_D += 1 / static_cast<double>(difficulty);
-        }
-
-        harmonic_mean_D = N / sum_inverse_D;
-
-        // Keep LWMA sane in case something unforeseen occurs.
-        if (static_cast<int64_t>(oxen::round(LWMA)) < T / 20)
-            LWMA = static_cast<double>(T / 20);
-
-        nextDifficulty = harmonic_mean_D * T / LWMA * adjust;
-
-        // No limits should be employed, but this is correct way to employ a 20% symmetrical limit:
-        // nextDifficulty=max(previous_Difficulty*0.8,min(previous_Difficulty/0.8,
-        // next_Difficulty));
-        next_difficulty = static_cast<uint64_t>(nextDifficulty);
-        fp_guard.fence(next_difficulty);
-    }
+    if (nettype == network_type::MAINNET)
+        next_difficulty = double_rounding::rounded_as_doubles(
+                next_difficulty, height, double_rounding::LWMA_DIFFICULTY_ROUNDED_UP);
 
     if (next_difficulty == 0)
         next_difficulty = 1;

@@ -5,14 +5,15 @@
 #include <cstdint>
 #include <span>
 
-// The pre-HF13 staking requirement and the HF8-HF14 base block reward are defined by integer
-// formulas (see their doc comments).  Before those, oxend computed them with double arithmetic,
-// which rounded a little differently: on mainnet it came out one atomic unit above the integer
-// formula's value at the heights in the *_ROUNDED_UP lists below, and one below at the heights in
-// the *_ROUNDED_DOWN one.  Those values are in the chain, so at exactly those mainnet heights the
-// formulas give what the doubles gave.  The lists are complete and closed: they are the result of
-// checking every mainnet height at which each formula applies, and neither applies on mainnet
-// after its hard fork (HF13 and HF15).  No other network has any.
+// The pre-HF13 staking requirement, the HF8-HF14 base block reward and the LWMA difficulty are
+// defined by integer formulas (see their doc comments).  Before those, oxend computed them with
+// double arithmetic, which rounded a little differently: on mainnet it came out one unit above the
+// integer formula's value at the heights in the *_ROUNDED_UP lists below, and one below at the
+// heights in the *_ROUNDED_DOWN one.  Those values are in the chain, so at exactly those mainnet
+// heights the formulas give what the doubles gave.  The lists are complete and closed: they are the
+// result of checking every mainnet height at which each formula gave a value in the chain, and the
+// staking requirement and the reward apply on mainnet at no later height; the difficulty of any
+// later mined block is the LWMA's integer value.  No other network has any.
 namespace cryptonote::double_rounding {
 
 inline constexpr std::array<uint32_t, 430> STAKING_REQUIREMENT_ROUNDED_UP{
@@ -68,6 +69,8 @@ inline constexpr std::array<uint32_t, 69> STAKING_REQUIREMENT_ROUNDED_DOWN{
 };
 
 inline constexpr std::array<uint32_t, 1> BLOCK_REWARD_V8_ROUNDED_UP{73822};
+
+inline constexpr std::array<uint32_t, 1> LWMA_DIFFICULTY_ROUNDED_UP{521570};
 
 static_assert(std::ranges::is_sorted(STAKING_REQUIREMENT_ROUNDED_UP));
 static_assert(std::ranges::is_sorted(STAKING_REQUIREMENT_ROUNDED_DOWN));

@@ -1449,7 +1449,9 @@ difficulty_type Blockchain::get_difficulty_for_next_block(bool pulse) {
             m_cache.m_timestamps,
             m_cache.m_difficulties,
             tools::to_seconds(get_config(m_nettype).TARGET_BLOCK_TIME),
-            difficulty_mode(m_nettype, chain_height));
+            difficulty_mode(m_nettype, chain_height),
+            m_nettype,
+            chain_height);
 
     m_cache.m_timestamps_and_difficulties_height = chain_height;
 
@@ -1756,7 +1758,9 @@ difficulty_type Blockchain::get_difficulty_for_alternative_chain(
             timestamps,
             cumulative_difficulties,
             tools::to_seconds(get_config(m_nettype).TARGET_BLOCK_TIME),
-            difficulty_mode(m_nettype, height));
+            difficulty_mode(m_nettype, height),
+            m_nettype,
+            height);
 }
 //------------------------------------------------------------------
 // This function does a sanity check on basic things that all miner

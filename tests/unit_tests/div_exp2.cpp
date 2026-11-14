@@ -31,6 +31,7 @@ TEST(double_rounding, sizes) {
     EXPECT_EQ(STAKING_REQUIREMENT_ROUNDED_UP.size(), 430);
     EXPECT_EQ(STAKING_REQUIREMENT_ROUNDED_DOWN.size(), 69);
     EXPECT_EQ(BLOCK_REWARD_V8_ROUNDED_UP.size(), 1);
+    EXPECT_EQ(LWMA_DIFFICULTY_ROUNDED_UP.size(), 1);
 }
 
 }  // namespace
