@@ -544,30 +544,36 @@ static std::vector<service_nodes::pubkey_and_sninfo> sort_and_filter(
     return result;
 }
 
-size_t service_node_list::state_t::active_service_nodes_count() const {
+size_t service_node_list::state_t::active_service_nodes_count(hf hf_version) const {
     ZoneScoped;
     return std::count_if(
-            service_nodes_infos.begin(), service_nodes_infos.end(), [](const auto& info) {
-                return info.second->is_active();
+            service_nodes_infos.begin(), service_nodes_infos.end(), [hf_version](const auto& info) {
+                return info.second->is_active(hf_version);
             });
 }
 
-std::vector<pubkey_and_sninfo> service_node_list::state_t::active_service_nodes_infos() const {
+std::vector<pubkey_and_sninfo> service_node_list::state_t::active_service_nodes_infos(
+        hf hf_version) const {
     ZoneScoped;
     return sort_and_filter(
             service_nodes_infos,
-            [](const service_node_info& info) { return info.is_active(); },
+            [hf_version](const service_node_info& info) { return info.is_active(hf_version); },
             /*reserve=*/true);
 }
 
-std::vector<pubkey_and_sninfo> service_node_list::state_t::decommissioned_service_nodes_infos()
-        const {
-    return sort_and_filter(
-            service_nodes_infos,
-            [](const service_node_info& info) {
-                return info.is_decommissioned() && info.is_fully_funded();
-            },
-            /*reserve=*/false);
+std::vector<pubkey_and_sninfo> service_node_list::active_service_nodes_infos() const {
+    std::unique_lock lock{m_sn_mutex};
+    return m_state.active_service_nodes_infos(blockchain.get_network_version(m_state.height));
+}
+
+size_t service_node_list::active_service_nodes_count() const {
+    std::unique_lock lock{m_sn_mutex};
+    return m_state.active_service_nodes_count(blockchain.get_network_version(m_state.height));
+}
+
+payout service_node_list::get_next_block_leader() const {
+    std::lock_guard lock{m_sn_mutex};
+    return m_state.get_next_block_leader(blockchain.get_network_version(m_state.height + 1));
 }
 
 std::vector<pubkey_and_sninfo> service_node_list::state_t::payable_service_nodes_infos(
@@ -707,10 +713,15 @@ bool service_node_list::is_service_node(
     return check(*it->second);
 }
 bool service_node_list::is_active_service_node(const crypto::public_key& pubkey) const {
-    return is_service_node(pubkey, [](const auto& sni) { return sni.is_active(); });
+    // (is_service_node calls the check with the lock held)
+    return is_service_node(pubkey, [this](const auto& sni) {
+        return sni.is_active(blockchain.get_network_version(m_state.height));
+    });
 }
 bool service_node_list::is_funded_service_node(const crypto::public_key& pubkey) const {
-    return is_service_node(pubkey, [](const auto& sni) { return sni.is_fully_funded(); });
+    return is_service_node(pubkey, [this](const auto& sni) {
+        return sni.is_fully_funded(blockchain.get_network_version(m_state.height));
+    });
 }
 
 bool service_node_list::is_key_image_locked(
@@ -2753,7 +2764,7 @@ bool service_node_list::state_t::process_contribution_tx(
     }
 
     const service_node_info& curinfo = *iter->second;
-    if (curinfo.is_fully_funded()) {
+    if (curinfo.is_fully_funded(hf_version)) {
         log::info(
                 logcat,
                 "TX: Service node: {} is already fully funded, but contribution received on "
@@ -2926,7 +2937,7 @@ bool service_node_list::state_t::process_contribution_tx(
             "Contribution of {} received for service node {}",
             stake.transferred,
             stake.service_node_pubkey);
-    if (info.is_fully_funded()) {
+    if (info.is_fully_funded(hf_version)) {
         info.active_since_height = block_height;
         return true;
     }
@@ -4197,7 +4208,7 @@ void service_node_list::state_t::block_updater::precompute_pre_block_data() {
                 pre_block_precomputed.expired_nodes.push_back(key);
         }
 
-        if (!info->is_active())
+        if (!info->is_active(hf_version))
             continue;
 
         pre_block_precomputed.active_snode_size++;
@@ -4256,7 +4267,7 @@ void service_node_list::state_t::block_updater::precompute_pre_block_data() {
 
 void service_node_list::state_t::block_updater::select_winner_and_pulse_quorum() {
     ZoneScopedN("Get winner and generate pulse quorum");
-    winner_pubkey = state.get_next_block_leader().key;
+    winner_pubkey = state.get_next_block_leader(hf_version).key;
     if (hf_version < hf::hf16_pulse)
         return;
 
@@ -4329,7 +4340,7 @@ void service_node_list::state_t::block_updater::apply_hardfork_transitions() {
     if (hf20_height && state.height == *hf20_height) {
         auto info_iter = state.service_nodes_infos.begin();
         while (info_iter != state.service_nodes_infos.end()) {
-            if (!info_iter->second->is_fully_funded()) {
+            if (!info_iter->second->is_fully_funded(hf_version)) {
                 log::info(
                         globallogcat,
                         fg(fmt::terminal_color::yellow) | fmt::emphasis::bold,
@@ -4450,7 +4461,7 @@ void service_node_list::state_t::block_updater::expire_key_images_and_nodes() {
         else
             log::info(logcat, "Service node expired: {} at block height: {}", pubkey, state.height);
 
-        need_swarm_update += i->second->is_active();
+        need_swarm_update += i->second->is_active(hf_version);
         state.erase_info(i, recently_removed_node::type_t::voluntary_exit);
     }
     TracyCZoneEnd(expire_nodes);
@@ -4718,11 +4729,11 @@ void service_node_list::state_t::block_updater::build_post_block_lists() {
     post_block_active_snode_list.reserve(state.service_nodes_infos.size());
     for (auto it : state.service_nodes_infos) {
         const service_node_info* info = it.second.get();
-        if (info->is_active())
+        if (info->is_active(hf_version))
             post_block_active_snode_list.emplace_back(it);
 
         if (hf_version >= hf::hf12_checkpointing) {
-            if (info->is_decommissioned() && info->is_fully_funded())
+            if (info->is_decommissioned() && info->is_fully_funded(hf_version))
                 post_block_decomm_snode_list.push_back(it.first);
         }
     }
@@ -5268,7 +5279,7 @@ bool service_node_list::can_detach_to(uint64_t height) const {
             });
 }
 
-service_nodes::payout service_node_list::state_t::get_next_block_leader() const {
+service_nodes::payout service_node_list::state_t::get_next_block_leader(hf hf_version) const {
     ZoneScoped;
 
     // TODO: This function should calculate all the metadata we need for the
@@ -5295,7 +5306,7 @@ service_nodes::payout service_node_list::state_t::get_next_block_leader() const 
                 crypto::null<crypto::public_key>);
         for (const auto& info_it : service_nodes_infos) {
             const auto& sninfo = *info_it.second;
-            if (sninfo.is_active()) {
+            if (sninfo.is_active(hf_version)) {
                 auto waiting_since = std::make_tuple(
                         sninfo.last_reward_block_height,
                         sninfo.last_reward_transaction_index,
@@ -5353,8 +5364,8 @@ std::optional<quorum> service_node_list::state_t::get_next_pulse_quorum(
         cryptonote::network_type nettype) const {
     std::optional<quorum> result;
 
-    auto winner_pubkey = get_next_block_leader().key;
-    auto active_snodes = active_service_nodes_infos();
+    auto winner_pubkey = get_next_block_leader(hf_version).key;
+    auto active_snodes = active_service_nodes_infos(hf_version);
     result = generate_pulse_quorum(
             nettype,
             winner_pubkey,
@@ -5388,7 +5399,7 @@ std::optional<quorum> service_node_list::state_t::get_pulse_quorum() const {
         return std::nullopt;
     }
 
-    auto active_snodes = prev_state->active_service_nodes_infos();
+    auto active_snodes = prev_state->active_service_nodes_infos(block.major_version);
     auto quorum = generate_pulse_quorum(
             bc.nettype(),
             get_block_leader(&block),
@@ -5477,7 +5488,7 @@ void service_node_list::validate_miner_tx(const cryptonote::miner_tx_info& info)
     // Get the expected *block* leader, i.e. the leader of the block's pulse round 0, but *not*
     // necessarily the pulse leader (if this is a backup round).  If they differ then the block
     // leader gets the SN reward, while the round leader gets any tx fees.
-    const auto block_leader = m_state.get_next_block_leader();
+    const auto block_leader = m_state.get_next_block_leader(hf_version);
 
     // NOTE: Basic queued service node list winner checks
 
@@ -5527,7 +5538,7 @@ void service_node_list::validate_miner_tx(const cryptonote::miner_tx_info& info)
     // NOTE: Setup pulse components
     //
     if (block.has_pulse()) {
-        auto active_snodes = m_state.active_service_nodes_infos();
+        auto active_snodes = m_state.active_service_nodes_infos(hf_version);
         std::vector<crypto::hash> entropy = get_pulse_entropy_for_next_block(
                 blockchain.db(),
                 hf_version,
@@ -5848,7 +5859,8 @@ void service_node_list::alt_block_add(const cryptonote::block_add_info& info) {
 
     // NOTE: Generate the next Service Node list state from this Alt block.
     state_t alt_state = *starting_state;
-    auto alt_sn_count = alt_state.active_service_nodes_count();
+    auto alt_sn_count =
+            alt_state.active_service_nodes_count(blockchain.get_network_version(alt_state.height));
     alt_state.update_from_block(
             blockchain.db(),
             blockchain.maybe_rewards_db(),
@@ -7671,9 +7683,9 @@ bool make_registration_cmd(
     return true;
 }
 
-bool service_node_info::can_be_voted_on(uint64_t height) const {
+bool service_node_info::can_be_voted_on(hf hf_version, uint64_t height) const {
     // If the SN expired and was reregistered since the height we'll be voting on it prematurely
-    if (!is_fully_funded()) {
+    if (!is_fully_funded(hf_version)) {
         log::debug(logcat, "SN vote at height {} invalid: not fully funded", height);
         return false;
     } else if (height <= registration_height) {
@@ -7690,7 +7702,7 @@ bool service_node_info::can_be_voted_on(uint64_t height) const {
                 height,
                 last_decommission_height);
         return false;
-    } else if (is_active()) {
+    } else if (is_active(hf_version)) {
         assert(active_since_height >= 0);  // should be satisfied whenever is_active() is true
         if (height <= static_cast<uint64_t>(active_since_height)) {
             log::debug(
@@ -7712,7 +7724,7 @@ bool service_node_info::can_transition_to_state(
         uint64_t height,
         new_state proposed_state) const {
     if (hf_version >= hf::hf13_enforce_checkpoints) {
-        if (!can_be_voted_on(height)) {
+        if (!can_be_voted_on(hf_version, height)) {
             log::debug(
                     logcat, "SN state transition invalid: {} is not a valid vote height", height);
             return false;

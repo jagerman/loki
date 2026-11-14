@@ -3727,7 +3727,7 @@ bool oxen_pulse_non_participating_validator::generate(std::vector<test_event_ent
 
     service_nodes::quorum quorum = {};
     {
-      std::vector<service_nodes::pubkey_and_sninfo> active_snode_list = params.prev.service_node_state.active_service_nodes_infos();
+      std::vector<service_nodes::pubkey_and_sninfo> active_snode_list = params.prev.service_node_state.active_service_nodes_infos(params.hf_version);
       std::vector<crypto::hash> entropy = service_nodes::get_pulse_entropy_for_next_block(
               gen.db_,
               params.hf_version,

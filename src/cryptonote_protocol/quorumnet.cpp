@@ -184,11 +184,12 @@ namespace {
         std::vector<std::tuple<std::string, std::string, decltype(proof_info{}.proof->version)>>
                 remotes;
         remotes.reserve(candidates.size());
+        const auto hf_version = core.blockchain.get_network_version();
         core.service_node_list.for_each_service_node_info_and_proof(
                 candidates.begin(),
                 candidates.end(),
-                [&remotes](const auto& pubkey, const auto& info, const auto& proof) {
-                    if (!info.is_active()) {
+                [&remotes, hf_version](const auto& pubkey, const auto& info, const auto& proof) {
+                    if (!info.is_active(hf_version)) {
                         log::trace(logcat, "Not include inactive node {}", pubkey);
                         return;
                     }
@@ -343,12 +344,13 @@ namespace {
             }
 
             // Lookup the x25519 and ZMQ connection string for all peers
+            const auto hf_version = qnet.core.blockchain.get_network_version();
             qnet.core.service_node_list.for_each_service_node_info_and_proof(
                     need_remotes.begin(),
                     need_remotes.end(),
-                    [this](const auto& pubkey, const auto& info, const auto& proof) {
-                        if (info.is_active() && proof.pubkey_x25519 && proof.proof->qnet_port &&
-                            proof.proof->public_ip != oxen::quic::ipv4{})
+                    [this, hf_version](const auto& pubkey, const auto& info, const auto& proof) {
+                        if (info.is_active(hf_version) && proof.pubkey_x25519 &&
+                            proof.proof->qnet_port && proof.proof->public_ip != oxen::quic::ipv4{})
                             remotes.emplace(
                                     pubkey,
                                     std::make_pair(

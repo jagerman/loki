@@ -400,14 +400,24 @@ struct service_node_info  // registration information
 
     service_node_info() = default;
     bool operator==(const service_node_info&) const = default;
-    bool is_fully_funded() const { return total_contributed >= staking_requirement; }
+    // Whether the node is staked in full, at hard fork `hf_version`.  Partially funded nodes (a
+    // registration awaiting contributions) exist only in the OXEN model: they are removed at the
+    // first HF20 block, and from HF21 a registration only reaches oxend fully staked, so from HF21
+    // (feature::ETH_BLS) this is true without calculating anything.  (HF20 still checks, as the
+    // first HF20 block's leader and quorum selection run on the HF19 state, before the removal.)
+    bool is_fully_funded(cryptonote::hf hf_version) const {
+        return hf_version >= cryptonote::feature::ETH_BLS ||
+               total_contributed >= staking_requirement;
+    }
     bool is_decommissioned() const { return active_since_height < 0; }
 
-    bool is_active() const { return is_fully_funded() && !is_decommissioned(); }
+    bool is_active(cryptonote::hf hf_version) const {
+        return is_fully_funded(hf_version) && !is_decommissioned();
+    }
 
     bool is_payable(uint64_t at_height, cryptonote::network_type nettype) const {
         auto& netconf = get_config(nettype);
-        return is_active() &&
+        return is_active(cryptonote::get_network_version(nettype, at_height)) &&
                at_height >= active_since_height + netconf.SERVICE_NODE_PAYABLE_AFTER_BLOCKS &&
                staking_requirement > 0;
     }
@@ -417,7 +427,7 @@ struct service_node_info  // registration information
             cryptonote::hf hf_version,
             uint64_t block_height,
             new_state proposed_state) const;
-    bool can_be_voted_on(uint64_t block_height) const;
+    bool can_be_voted_on(cryptonote::hf hf_version, uint64_t block_height) const;
     size_t total_num_locked_contributions() const;
 
     template <class Archive>
@@ -694,10 +704,8 @@ class service_node_list {
     void init();
     void validate_miner_tx(const cryptonote::miner_tx_info& info) const;
     void alt_block_add(const cryptonote::block_add_info& info);
-    payout get_next_block_leader() const {
-        std::lock_guard lock{m_sn_mutex};
-        return m_state.get_next_block_leader();
-    }
+    // The next block's leader (see state_t::get_next_block_leader), at that block's hard fork.
+    payout get_next_block_leader() const;
 
     // Checks whether a service node is registered, with an optional additional check.  If the
     // service node is *not* registered at all, this returns false.  Otherwise, if `check` is
@@ -983,14 +991,9 @@ class service_node_list {
         }
     }
 
-    std::vector<pubkey_and_sninfo> active_service_nodes_infos() const {
-        std::unique_lock lock{m_sn_mutex};
-        return m_state.active_service_nodes_infos();
-    }
-    size_t active_service_nodes_count() const {
-        std::unique_lock lock{m_sn_mutex};
-        return m_state.active_service_nodes_count();
-    }
+    // The active nodes of the current state, and their number, at its hard fork
+    std::vector<pubkey_and_sninfo> active_service_nodes_infos() const;
+    size_t active_service_nodes_count() const;
 
     void set_my_service_node_keys(const service_node_keys* keys);
     // Sets how many blocks of quorum history to keep stored, for historic get_quorum lookups: 0 =
@@ -1260,10 +1263,10 @@ class service_node_list {
         // node's) fee becomes the basis points nearest to its portions, and its staking token SESH.
         void convert_infos_to_hf23(cryptonote::network_type nettype);
 
-        size_t active_service_nodes_count() const;
-        std::vector<pubkey_and_sninfo> active_service_nodes_infos() const;
-        std::vector<pubkey_and_sninfo> decommissioned_service_nodes_infos()
-                const;  // return: All nodes that are fully funded *and* decommissioned.
+        // The nodes that are active at hard fork `hf_version` (see service_node_info::is_active),
+        // and their number
+        size_t active_service_nodes_count(cryptonote::hf hf_version) const;
+        std::vector<pubkey_and_sninfo> active_service_nodes_infos(cryptonote::hf hf_version) const;
         std::vector<pubkey_and_sninfo> payable_service_nodes_infos(
                 uint64_t height, cryptonote::network_type nettype)
                 const;  // return: All nodes that are active and have been online for a period
@@ -1407,7 +1410,8 @@ class service_node_list {
         // Returns the block leader of the next block: that is, the round 0 pulse quorum leader, and
         // (before HF19) the service node that earns the service node reward for the next block.
         // Returns a payout with a null key if the next block cannot be a pulse block.
-        payout get_next_block_leader() const;
+        // `hf_version` is the next block's hard fork.
+        payout get_next_block_leader(cryptonote::hf hf_version) const;
 
         // Returns the pubkey of the block leader of *this* block: that is, the round 0 pulse quorum
         // leader, and (before HF19) the service node that earned the service node reward for this

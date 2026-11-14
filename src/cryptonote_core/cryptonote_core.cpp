@@ -544,7 +544,7 @@ static std::string time_ago_str(time_t now, time_t then) {
 // Returns a bool on whether the service node is currently active
 bool core::is_active_sn() const {
     auto info = get_my_sn_info();
-    return (info && info->is_active());
+    return (info && info->is_active(blockchain.get_network_version()));
 }
 
 // Returns the service nodes info
@@ -577,9 +577,10 @@ std::string core::get_status_string() const {
             s += "not registered";
         else {
             auto& info = *states[0].info;
-            if (!info.is_fully_funded())
+            const auto hf_version = blockchain.get_network_version();
+            if (!info.is_fully_funded(hf_version))
                 s += "awaiting contr.";
-            else if (info.is_active())
+            else if (info.is_active(hf_version))
                 s += "active";
             else if (info.is_decommissioned())
                 s += "decomm.";

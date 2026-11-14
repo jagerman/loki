@@ -643,8 +643,9 @@ void transition(
         }
 
         // Partially funded nodes at the time of transition just get dropped and will have to be
-        // re-registered via a SESH multi-contributor contract.
-        if (!sni->is_fully_funded()) {
+        // re-registered via a SESH multi-contributor contract.  (The records are those of the last
+        // HF20 state, so they are checked at its hard fork, not this block's.)
+        if (!sni->is_fully_funded(cryptonote::get_network_version(net, snl_state.height - 1))) {
             log::debug(
                     logcat,
                     "Node {} (ed) not transitioning because it is not fully funded",

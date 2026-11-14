@@ -1863,7 +1863,7 @@ namespace {
         }
 
         std::shared_ptr<const service_nodes::service_node_info> info = list_state[0].info;
-        if (!info->is_active()) {
+        if (!info->is_active(curr_block.hardfork)) {
             log::warning(
                     logcat,
                     "{}Block producer (us) is not an active service node, waiting until next round",

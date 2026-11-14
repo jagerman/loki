@@ -438,7 +438,8 @@ void quorum_cop::process_quorums(cryptonote::block const& block) {
                             const auto& node_key = worker_it->pubkey;
                             const auto& info = *worker_it->info;
 
-                            if (!info.can_be_voted_on(m_obligations_height))
+                            if (!info.can_be_voted_on(
+                                        obligations_height_hf_version, m_obligations_height))
                                 continue;
 
                             auto test_results = check_service_node(
@@ -570,8 +571,9 @@ void quorum_cop::process_quorums(cryptonote::block const& block) {
                                 continue;
                             }
 
-                            if (info.is_active() && (vote_for_state == new_state::deregister ||
-                                                     vote_for_state == new_state::decommission)) {
+                            if (info.is_active(obligations_height_hf_version) &&
+                                (vote_for_state == new_state::deregister ||
+                                 vote_for_state == new_state::decommission)) {
                                 if (++deactivate_count > netconf.MAX_DEACTIVATE_PER_BLOCK) {
                                     log::debug(
                                             logcat,
@@ -619,13 +621,15 @@ void quorum_cop::process_quorums(cryptonote::block const& block) {
                                 m_core.service_node_list.get_service_node_list_state({my_keys.pub});
                         if (states_array.size()) {
                             const auto& info = *states_array[0].info;
-                            if (info.can_be_voted_on(m_obligations_height)) {
+                            if (info.can_be_voted_on(
+                                        obligations_height_hf_version, m_obligations_height)) {
                                 tested_myself_once_per_block = true;
                                 auto my_test_results = check_service_node(
                                         obligations_height_hf_version, my_keys.pub, info);
                                 const bool print_failings =
                                         info.is_decommissioned() ||
-                                        (info.is_active() && !my_test_results.passed() &&
+                                        (info.is_active(obligations_height_hf_version) &&
+                                         !my_test_results.passed() &&
                                          // Don't warn uptime proofs if the daemon is just recently
                                          // started and is candidate for testing (i.e. restarting
                                          // the daemon)
@@ -951,7 +955,7 @@ int64_t quorum_cop::calculate_decommission_credit(
     // otherwise we need to know how long since it last become active until now (or 0 if not staked
     // yet).
     int64_t blocks_up;
-    if (!info.is_fully_funded())
+    if (!info.is_fully_funded(cryptonote::get_network_version(nettype, current_height)))
         blocks_up = 0;
     else if (info.is_decommissioned())  // decommissioned; the negative of active_since_height tells
                                         // us when the period leading up to the current decommission

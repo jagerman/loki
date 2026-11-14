@@ -2878,6 +2878,7 @@ void core_rpc_server::fill_sn_response_entry(
     auto binary_format = (is_bt && !oxen10_compat_fields) ? json_binary_proxy::fmt::bt
                                                           : json_binary_proxy::fmt::hex;
     json_binary_proxy binary{entry, binary_format};
+    const auto hf_version = cryptonote::get_network_version(nettype(), top_height);
 
     set_if_requested(reqed, binary, "service_node_pubkey", sn_pubkey);
     if (info.bls_public_key) {
@@ -2912,15 +2913,16 @@ void core_rpc_server::fill_sn_response_entry(
             "last_reward_transaction_index",
             info.last_reward_transaction_index,
             "active",
-            info.is_active(),
+            info.is_active(hf_version),
             "payable",
             info.is_payable(top_height, nettype()),
             "funded",
-            info.is_fully_funded(),
+            info.is_fully_funded(hf_version),
             "state_height",
-            info.is_fully_funded() ? (info.is_decommissioned() ? info.last_decommission_height
-                                                               : info.active_since_height)
-                                   : info.last_reward_block_height,
+            info.is_fully_funded(hf_version)
+                    ? (info.is_decommissioned() ? info.last_decommission_height
+                                                : info.active_since_height)
+                    : info.last_reward_block_height,
             "earned_downtime_blocks",
             service_nodes::quorum_cop::calculate_decommission_credit(nettype(), info, top_height),
             "decommission_count",
@@ -3200,8 +3202,9 @@ void core_rpc_server::invoke(GET_SERVICE_NODES& sns, rpc_context) {
                 std::remove_if(
                         sn_infos.begin(),
                         sn_infos.end(),
-                        [](const service_nodes::service_node_pubkey_info& snpk_info) {
-                            return !snpk_info.info->is_active();
+                        [hf_version = m_core.blockchain.get_network_version()](
+                                const service_nodes::service_node_pubkey_info& snpk_info) {
+                            return !snpk_info.info->is_active(hf_version);
                         }),
                 sn_infos.end());
 

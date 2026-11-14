@@ -301,7 +301,7 @@ void oxen_chain_generator::add_n_blocks(int n)
 
 bool oxen_chain_generator::add_blocks_until_next_checkpointable_height()
 {
-  if (top().service_node_state.active_service_nodes_infos().size() < service_nodes::CHECKPOINT_QUORUM_SIZE)
+  if (top().service_node_state.active_service_nodes_infos(hardfork()).size() < service_nodes::CHECKPOINT_QUORUM_SIZE)
     return false;
 
   // NOTE: Add blocks until we get to the first height that has a checkpointing
@@ -998,7 +998,7 @@ bool oxen_chain_generator::block_begin(oxen_blockchain_entry &entry, oxen_create
   cryptonote::oxen_miner_tx_context miner_tx_context;
   service_nodes::quorum pulse_quorum;
   std::vector<service_nodes::pubkey_and_sninfo> active_snode_list =
-      params.prev.service_node_state.active_service_nodes_infos();
+      params.prev.service_node_state.active_service_nodes_infos(blk.major_version);
 
   bool pulse_block_is_possible = blk.major_version >= hf::hf16_pulse && active_snode_list.size() >=
       service_nodes::PULSE_MIN_ACTIVE_NODES(blk.major_version, get_config(cryptonote::network_type::FAKECHAIN).PULSE_NETWORK_MINIMUM);
@@ -1236,7 +1236,7 @@ oxen_create_block_params oxen_chain_generator::next_block_params() const
   result.miner_acc                = first_miner_;
   result.timestamp                = prev.block.timestamp + tools::to_seconds(get_config(cryptonote::network_type::FAKECHAIN).TARGET_BLOCK_TIME);
   result.hf_version               = get_hf_version_at(next_height);
-  result.block_leader             = prev.service_node_state.get_next_block_leader();
+  result.block_leader             = prev.service_node_state.get_next_block_leader(result.hf_version);
   result.total_fee                = 0; // Request chain generator to calculate the fee
   return result;
 }
