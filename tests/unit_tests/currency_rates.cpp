@@ -4,10 +4,13 @@
 
 #include <random>
 
+#include "../rewards_db_test.h"
 #include "blockchain_db/testdb.h"
 #include "common/uint128_format.h"
 #include "cryptonote_core/blockchain.h"
+#include "fakechain_forks.h"
 #include "l2_tracker/l2_tracker.h"
+#include "oxen_economy.h"
 #include "serialization/binary_utils.h"
 
 namespace {
@@ -105,6 +108,7 @@ struct headers_db : cryptonote::BaseTestDB {
     cryptonote::block get_block_from_height(uint64_t height, size_t*) const override {
         return blocks.at(height);
     }
+    uint64_t height() const override { return blocks.size(); }
 };
 
 // A block's rates as a given number of currencies: 0 for any it doesn't list, and all 0 before
@@ -149,6 +153,56 @@ eth::address token(uint8_t i) {
     a.data_[0] = 0xee;
     a.data_[19] = i;
     return a;
+}
+
+// A block's reward in each currency: what its pool emits and pays, FOLD's fixed emission, and what
+// its split credited and carried, both or neither as the rewards database holds them.
+TEST(currency_rates, block_rewards) {
+    using cryptonote::FOLD_CURRENCY;
+    using cryptonote::SESH_CURRENCY;
+    constexpr auto net = cryptonote::network_type::FAKECHAIN;
+    test::fakechain_forks forks{test::hf23_at(1)};
+    headers_db db;
+    db.blocks.emplace_back().major_version = cryptonote::hf::hf20_eth_transition;
+    test::RewardsDBTest rewards{net, ":memory:"};
+    for (uint64_t h = 1; h <= 20; h++) {
+        db.add({uint128{1000u + h}, uint128{}});
+        rewards.set_pending_credited(SESH_CURRENCY, 10u * h);
+        rewards.set_pending_credited(FOLD_CURRENCY, 20u * h);
+        rewards.set_pending_carry(SESH_CURRENCY, h);
+        rewards.publish_block();
+    }
+    const auto tokens = rewards.currency_tokens();
+
+    auto r = cryptonote::block_rewards(db, rewards, net, 20);
+    ASSERT_EQ(r.size(), 2u);
+    EXPECT_EQ(r[SESH_CURRENCY].token, tokens[SESH_CURRENCY]);
+    EXPECT_EQ(r[SESH_CURRENCY].pool_emission, uint128{1020u});
+    // The lowest rate of blocks 5 to 19
+    EXPECT_EQ(r[SESH_CURRENCY].pool_reward, uint128{1005u});
+    EXPECT_EQ(r[SESH_CURRENCY].fixed_reward, uint128{});
+    ASSERT_TRUE(r[SESH_CURRENCY].split);
+    EXPECT_EQ(r[SESH_CURRENCY].split->credited, uint128{200u});
+    EXPECT_EQ(r[SESH_CURRENCY].split->carried, uint128{20u});
+    EXPECT_EQ(r[FOLD_CURRENCY].token, tokens[FOLD_CURRENCY]);
+    EXPECT_EQ(r[FOLD_CURRENCY].pool_emission, uint128{});
+    EXPECT_EQ(r[FOLD_CURRENCY].pool_reward, uint128{});
+    EXPECT_EQ(r[FOLD_CURRENCY].fixed_reward, oxen::fold_base_emission(19));
+    ASSERT_TRUE(r[FOLD_CURRENCY].split);
+    EXPECT_EQ(r[FOLD_CURRENCY].split->credited, uint128{400u});
+    EXPECT_EQ(r[FOLD_CURRENCY].split->carried, uint128{});
+
+    // Below the heights the rewards hold in memory (13 to 20), with no full history: no record
+    auto old = cryptonote::block_rewards(db, rewards, net, 12);
+    ASSERT_EQ(old.size(), 2u);
+    EXPECT_FALSE(old[SESH_CURRENCY].split);
+    EXPECT_FALSE(old[FOLD_CURRENCY].split);
+    // (Its pool reward counts block 0, from before HF23, as a rate of 0)
+    EXPECT_EQ(old[SESH_CURRENCY].pool_reward, uint128{});
+    EXPECT_EQ(old[SESH_CURRENCY].pool_emission, uint128{1012u});
+
+    EXPECT_THROW(cryptonote::block_rewards(db, rewards, net, 21), std::out_of_range);
+    EXPECT_THROW(cryptonote::block_rewards(db, rewards, net, 0), std::invalid_argument);
 }
 
 // A block's expected rates for a reading: each currency's reading (0 if absent) clamped into the

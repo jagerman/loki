@@ -125,6 +125,32 @@ std::vector<oxen::uint128> pool_rewards(const BlockchainDB& db, uint64_t height,
 // it needs isn't in `db`.
 uint64_t eth_consensus_reward(const BlockchainDB& db, network_type nettype, uint64_t height);
 
+// A block's reward in one currency (see block_rewards)
+struct currency_block_reward {
+    eth::address token;
+    // The pool's rate in the block: its l2_rates entry (from HF23), or its l2_reward (HF21/22)
+    oxen::uint128 pool_emission;
+    // What the pool pays in the block: its pool_rewards (from HF23), or its eth_consensus_reward
+    // (HF21/22)
+    oxen::uint128 pool_reward;
+    // FOLD's fixed emission (from HF23); 0 otherwise
+    oxen::uint128 fixed_reward;
+    // What the block's reward split credited to wallets, and the carry after it, when the rewards
+    // database holds the block's record (see RewardsDB::block_record)
+    struct split_record {
+        oxen::uint128 credited;
+        oxen::uint128 carried;
+    };
+    std::optional<split_record> split;
+};
+
+// The reward of the block at `height` in `db`, by currency index: SESH's alone for an HF21/22
+// block, and from HF23 that of every currency in the block's l2_rates, each with the record in
+// `rewards`.  Throws std::out_of_range for a height that isn't in `db`, and std::invalid_argument
+// for one before HF21.
+std::vector<currency_block_reward> block_rewards(
+        const BlockchainDB& db, const RewardsDB& rewards, network_type nettype, uint64_t height);
+
 // Every currency's previous rate for the block at `height`, by currency index: the rate of the last
 // (in vote order) of `votes` for it that passed in the block before, if any, and otherwise its rate
 // in that block (block_rates).  `tokens` is every currency's token as of the block before, which

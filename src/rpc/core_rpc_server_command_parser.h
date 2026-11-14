@@ -20,6 +20,7 @@ void parse_request(CONTRACT_REGISTRATION& reg, rpc_input in);
 void parse_request(FLUSH_CACHE& flush_cache, rpc_input in);
 void parse_request(FLUSH_TRANSACTION_POOL& flush_transaction_pool, rpc_input in);
 void parse_request(GET_ACCRUED_REWARDS& rpc, rpc_input in);
+void parse_request(GET_BLOCK_REWARDS& rpc, rpc_input in);
 void parse_request(GET_ACCRUED_BATCHED_EARNINGS& rpc, rpc_input in);
 void parse_request(GET_BLOCK& get_block, rpc_input in);
 void parse_request(GET_BLOCK_HASH& bh, rpc_input in);

@@ -2351,6 +2351,80 @@ struct GET_ACCRUED_BATCHED_EARNINGS : GET_ACCRUED_REWARDS {
     static constexpr auto names() { return NAMES("get_accrued_batched_earnings"); }
 };
 
+/// RPC: blockchain/get_block_rewards
+///
+/// The reward of a block in each reward currency: what the currency's pool emits and pays in it,
+/// and (where this node holds them) what its reward split credited to wallets and carried to the
+/// next block.  Only for blocks from HF21.
+///
+/// Inputs:
+/// - `height` -- the block's height; the top block if omitted.
+///
+/// Outputs:
+/// - `status` -- generic RPC error code; "OK" means the request was successful.
+/// - `height` -- the block's height.
+/// - `rewards` -- a list with an entry for each reward currency existing as of the block, in
+///   currency index order: before HF23, SESH's alone.  The amounts are in the currency's atomic
+///   units, as "0x"-prefixed hex strings.  Each entry has:
+///   - `token` -- the currency's token address.
+///   - `pool_emission` -- the pool's rate in the block: the block's `l2_rates` entry (before HF23,
+///     the block's `l2_reward`).
+///   - `pool_reward` -- what the pool pays in the block: the lowest `pool_emission` of the 15
+///   blocks
+///     before it (before HF23, the block's reward).
+///   - `fixed_reward` -- FOLD's fixed emission in the block; omitted when 0 (and so before HF23).
+///   - `block_payout` -- what the block's reward split credited to wallets.
+///   - `carried` -- what the split didn't pay out (its roundings, or everything when there was too
+///     little to split), which is carried to the next block.  From HF23, `block_payout` =
+///     `pool_reward` + `fixed_reward` + the previous block's `carried` - `carried`.  Before HF23
+///     nothing is carried (`carried` is "0x0"), and `pool_reward` - `block_payout` is the old
+///     split's rounding: at HF22, which rounded each credit to the nearest unit, it can be
+///     negative.
+///
+///   `block_payout` and `carried` come together or not at all: both present means the node holds
+///   the block's record, neither present means it doesn't.  They are given for every block on a
+///   `--full-history` node, and otherwise only for the most recent few blocks that the node still
+///   holds in memory.
+///
+/// A pool rate vote that passes in block N sets that currency's previous rate for block N+1: N+1's
+/// header carries the voted rate, or one a single step from it.  A block's pool reward is the
+/// lowest pool emission of the 15 blocks before it, so the change reaches the payout from block
+/// N+2: a decrease (including to 0, which stops the currency's payouts) from N+2 itself, an
+/// increase once all 15 blocks before the block carry it.
+///
+/// Example output:
+///
+/// ```json
+/// {
+///   "height": 2300000,
+///   "rewards": [
+///     {
+///       "token": "0x10Ea9E5303670331Bdddfa66A4cEA47dae4fcF3b",
+///       "pool_emission": "0x7d8b8ff3a",
+///       "pool_reward": "0x7d8b8ff3a",
+///       "block_payout": "0x7d8b8ff31",
+///       "carried": "0x9"
+///     },
+///     {
+///       "token": "0x0123456789abcdef0123456789ABCDEF01234567",
+///       "pool_emission": "0x0",
+///       "pool_reward": "0x0",
+///       "fixed_reward": "0xde0b6b3a7640000",
+///       "block_payout": "0xde0b6b3a763fffd",
+///       "carried": "0x3"
+///     }
+///   ],
+///   "status": "OK"
+/// }
+/// ```
+struct GET_BLOCK_REWARDS : PUBLIC {
+    static constexpr auto names() { return NAMES("get_block_rewards"); }
+
+    struct request_parameters {
+        std::optional<uint64_t> height;
+    } request;
+};
+
 /// Dev-RPC: service_node/storage_server_ping
 ///
 /// Endpoint to receive an uptime ping from the connected storage server. This is used
@@ -3070,6 +3144,7 @@ using core_rpc_types = tools::type_list<
         GET_BLOCK_HEADERS_RANGE,
         GET_BLOCK_HEADER_BY_HASH,
         GET_BLOCK_HEADER_BY_HEIGHT,
+        GET_BLOCK_REWARDS,
         GET_CHECKPOINTS,
         GET_COINBASE_TX_SUM,
         GET_CONNECTIONS,

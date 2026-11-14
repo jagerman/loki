@@ -454,6 +454,10 @@ void parse_request(GET_ACCRUED_REWARDS& rpc, rpc_input in) {
     get_values(in, "addresses", rpc.request.addresses);
 }
 
+void parse_request(GET_BLOCK_REWARDS& rpc, rpc_input in) {
+    get_values(in, "height", rpc.request.height);
+}
+
 void parse_request(GET_ACCRUED_BATCHED_EARNINGS& rpc, rpc_input in) {
     rpc.request.oxen10_compat = true;
     get_values(in, "addresses", rpc.request.addresses);

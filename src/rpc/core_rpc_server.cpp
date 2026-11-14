@@ -4070,4 +4070,35 @@ void core_rpc_server::invoke(GET_ACCRUED_REWARDS& rpc, rpc_context) {
 
     rpc.response["status"] = STATUS_OK;
 }
+void core_rpc_server::invoke(GET_BLOCK_REWARDS& rpc, rpc_context) {
+    auto& chain = m_core.blockchain;
+    std::unique_lock lock{chain};
+    const uint64_t height = rpc.request.height.value_or(chain.get_current_blockchain_height() - 1);
+    std::vector<currency_block_reward> rewards;
+    try {
+        rewards = block_rewards(chain.db(), chain.rewards_db(), nettype(), height);
+    } catch (const std::out_of_range& e) {
+        throw rpc_error{ERROR_TOO_BIG_HEIGHT, e.what()};
+    } catch (const std::invalid_argument& e) {
+        throw rpc_error{ERROR_WRONG_PARAM, e.what()};
+    }
+
+    auto& list = rpc.response["rewards"];
+    list = json::array();
+    for (const auto& r : rewards) {
+        json entry{
+                {"token", "{}"_format(r.token)},
+                {"pool_emission", r.pool_emission},
+                {"pool_reward", r.pool_reward}};
+        if (r.fixed_reward != 0)
+            entry["fixed_reward"] = r.fixed_reward;
+        if (r.split) {
+            entry["block_payout"] = r.split->credited;
+            entry["carried"] = r.split->carried;
+        }
+        list.push_back(std::move(entry));
+    }
+    rpc.response["height"] = height;
+    rpc.response["status"] = STATUS_OK;
+}
 }  // namespace cryptonote::rpc

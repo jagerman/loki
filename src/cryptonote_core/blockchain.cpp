@@ -71,6 +71,7 @@
 #include "l2_tracker/events.h"
 #include "logging/oxen_logger.h"
 #include "oxen/log.hpp"
+#include "oxen_economy.h"
 #include "ringct/rctSigs.h"
 #include "ringct/rctTypes.h"
 #include "service_node_list.h"
@@ -2132,6 +2133,42 @@ std::vector<oxen::uint128> cryptonote::pool_rewards(
             rewards[c] = std::min(rewards[c], rates[c]);
     }
     return rewards;
+}
+
+std::vector<cryptonote::currency_block_reward> cryptonote::block_rewards(
+        const BlockchainDB& db, const RewardsDB& rewards, network_type nettype, uint64_t height) {
+    if (height >= db.height())
+        throw std::out_of_range{"Block {} isn't in the chain"_format(height)};
+    const auto header = db.get_block_header_from_height(height);
+    if (header.major_version < feature::ETH_BLS)
+        throw std::invalid_argument{"Block {} is from before HF21"_format(height)};
+
+    const auto tokens = rewards.currency_tokens();
+    std::vector<currency_block_reward> result;
+    if (header.major_version < feature::CURRENCY_RATES) {
+        result.push_back(
+                {.token = tokens.at(SESH_CURRENCY),
+                 .pool_emission = header.l2_reward,
+                 .pool_reward = eth_consensus_reward(db, nettype, height)});
+    } else {
+        const size_t count = header.l2_rates.size();
+        const auto pool = pool_rewards(db, height, count);
+        const auto hf23 = hard_fork_begins(nettype, feature::WEIGHTED_REWARD_SPLIT);
+        for (size_t c = 0; c < count; c++)
+            result.push_back(
+                    {.token = tokens.at(c),
+                     .pool_emission = header.l2_rates[c],
+                     .pool_reward = pool[c],
+                     .fixed_reward = c == FOLD_CURRENCY && hf23
+                                           ? oxen::fold_base_emission(height - *hf23)
+                                           : oxen::uint128{}});
+    }
+    if (auto record = rewards.block_record(height))
+        for (const auto& r : *record)
+            if (r.currency < result.size())
+                result[r.currency].split =
+                        currency_block_reward::split_record{r.credited, r.carried};
+    return result;
 }
 
 rate_context Blockchain::next_block_rate_context() {

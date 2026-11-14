@@ -35,6 +35,8 @@ public:
   using RewardsDB::add_delayed_payments;
   using RewardsDB::delayed_payments_due;
   using RewardsDB::stake_currency;
+  using RewardsDB::set_pending_carry;
+  using RewardsDB::set_pending_credited;
 
   // Helper functions, used in testing to assess the state of the database
   // The OXEN addresses with at least an atomic unit accrued for a batch payment.
