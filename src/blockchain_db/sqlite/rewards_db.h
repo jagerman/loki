@@ -99,6 +99,8 @@ struct accrued_rows {
 //   as the SN archive retains its full state there (see service_nodes::oldest_retained_archive), so
 //   that each of those is a height that both can be restored to;
 // - everything else is deleted.
+// Under full_history (--full-history) every snapshot is kept instead, along with every block's
+// record from HF21 (see block_record); without it, those records are deleted.
 // Delayed payments are kept until they have paid out at or before the oldest snapshot.
 //
 // Threads: the thread adding and removing blocks is the only one that changes anything; other
@@ -147,8 +149,9 @@ class RewardsDB {
 
     // Credits SESH (from HF21) or OXEN rewards (before HF21, as their accrued balances) to the
     // specified addresses.  Only the reward split before HF23 and the HF21 transition pay rewards
-    // this way: from HF23 split_rewards pays every currency.
-    void add_sn_rewards(hf hf_version, const block_payments& payments);
+    // this way: from HF23 split_rewards pays every currency.  Returns the SESH credited, in atomic
+    // units (the total rounded down, at HF21 where the credits are milli-atomic); 0 before HF21.
+    oxen::uint128 add_sn_rewards(hf hf_version, const block_payments& payments);
 
     // Credits returned stakes to the lifetime unlocked (and liquidated) stakes of each address in
     // their currency.
@@ -291,6 +294,22 @@ class RewardsDB {
     // The accrued rows at the current height.
     accrued_rows get_accrued_rows() const;
 
+    // What a block's reward split did in one currency: what it credited to wallets, and the
+    // currency's carry after it.
+    struct block_reward_record {
+        currency_index currency = 0;
+        oxen::uint128 credited;
+        oxen::uint128 carried;
+
+        bool operator==(const block_reward_record&) const = default;
+    };
+    // The record of the block at `height`, for SESH only before HF23, and from HF23 for every
+    // currency existing at that block (in currency index order); nullopt if it isn't held.  It is
+    // held for the in-memory heights processed since the rewards were last loaded from a snapshot
+    // (as a snapshot doesn't have what its own block credited), and under full_history for every
+    // block from HF21 processed with it; there are none before HF21.
+    std::optional<std::vector<block_reward_record>> block_record(uint64_t height) const;
+
     // The number of currencies (the `currencies` table): their indices are 0 to this, exclusive.
     size_t currency_count() const;
 
@@ -347,6 +366,10 @@ class RewardsDB {
     // archived (as the blocks to replay from an archived snapshot aren't kept).
     uint64_t kept_history = 0;
 
+    // Whether the full reward history is kept (--full-history): every snapshot, and every block's
+    // record (see block_record) in the database.  Without it, the stored history is deleted.
+    bool full_history = false;
+
     // Whether the rewards tables are in the blockchain database itself (as they are with the
     // sqlite blockchain backend), rather than in a database of their own.
     bool shares_blockchain_db = false;
@@ -381,12 +404,25 @@ class RewardsDB {
     // with the changes so far of the block being added; and a change to it.
     oxen::uint128 pending_carry(currency_index currency) const;
     void set_pending_carry(currency_index currency, const oxen::uint128& amount);
+    // What the reward split of the block being added credited in `currency`.
+    void set_pending_credited(currency_index currency, const oxen::uint128& amount);
+
+    // The HF23 reward split of the block at `block_height`: for each currency, its payout
+    // (`payouts` by currency index; none for a currency beyond its end), plus the base emission for
+    // FOLD, plus its carry, is credited to the lifetime_rewards of each wallet in `weights` by its
+    // weight, and whatever isn't (the roundings down, or all of it when it is below
+    // REWARD_SPLIT_MINIMUM) becomes the currency's carry.
+    void split_rewards(
+            uint64_t block_height,
+            std::span<const oxen::uint128> payouts,
+            const reward_weights& weights);
 
   private:
     struct pending_block {
         lifetime_changes lifetime;
         oxen_changes oxen;
         carry_changes carry;
+        std::map<currency_index, oxen::uint128> credited;
         std::vector<delayed_payment> delayed;
         // The currencies that the block's passing pool rate votes create, in index order.
         std::vector<currency_row> currencies;
@@ -396,6 +432,10 @@ class RewardsDB {
     lifetime_history lifetime;
     oxen_history oxen;
     carry_history carry;
+    // What each block's reward split credited in each currency, which only nonzero amounts have a
+    // row for; only known from credited_from (a height loaded from a snapshot isn't).
+    carry_history credits;
+    uint64_t credited_from = 0;
     // The delayed payments still to pay out at some height of the histories.
     std::vector<delayed_payment> delayed;
     // The currencies (the `currencies` table), by currency index.
@@ -421,6 +461,10 @@ class RewardsDB {
         std::optional<oxen_row> oxen;
     };
 
+    // The record (see block_record) of `height`, from HF21, from the in-memory histories, which
+    // must hold it with its credited amounts.
+    std::vector<block_reward_record> record_in_memory(uint64_t height) const;
+
     // The pending values, if any, after the changes so far.
     std::optional<lifetime_row> pending_lookup(const lifetime_key& key) const;
     std::optional<oxen_row> pending_lookup(const rewards_address& addr) const;
@@ -439,16 +483,6 @@ class RewardsDB {
             const cryptonote::block& block,
             const service_nodes::service_node_list::state_t& service_nodes_state,
             const service_nodes::block_add_result& block_add);
-
-    // The HF23 reward split of the block at `block_height`: for each currency, its payout
-    // (`payouts` by currency index; none for a currency beyond its end), plus the base emission for
-    // FOLD, plus its carry, is credited to the lifetime_rewards of each wallet in `weights` by its
-    // weight, and whatever isn't (the roundings down, or all of it when it is below
-    // REWARD_SPLIT_MINIMUM) becomes the currency's carry.
-    void split_rewards(
-            uint64_t block_height,
-            std::span<const oxen::uint128> payouts,
-            const reward_weights& weights);
 
     // Checks the block's batch payments against the accrued values, and subtracts them.
     bool validate_batch_payment(

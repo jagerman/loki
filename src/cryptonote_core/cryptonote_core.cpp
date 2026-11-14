@@ -227,11 +227,14 @@ static const command_line::arg_flag arg_keep_alt_blocks{
 
 static const command_line::arg_flag arg_full_history{
         "full-history",
-        "Keep the full history of service node quorums forever, for historic lookups (e.g. by a "
-        "block explorer) that a node otherwise can't answer beyond the recent blocks it needs.  "
-        "Takes a few kB of blockchain database storage per block.  The history is kept from when "
-        "this is first set (or from a rescan).  Needs a blockchain database that keeps the full "
-        "blockchain history (--history full)."};
+        "Keep the full history forever, for historic lookups (e.g. by a block explorer) that a "
+        "node otherwise can't answer beyond the recent blocks it needs: the service node quorums "
+        "of every block, every rewards snapshot, and what each block's reward split credited and "
+        "carried from HF21.  Takes a few kB of blockchain database storage per block.  The "
+        "history is kept from when this is first set (or from a rescan).  Running without it "
+        "discards the stored history (quorums and rewards), which then only a rescan brings "
+        "back.  Needs a blockchain database that keeps the full blockchain history (--history "
+        "full)."};
 static const command_line::arg_flag arg_disable_ip_check = {
         "disable-ip-check", "Disable the periodic Service Node IP check"};
 static const command_line::arg_descriptor<std::vector<std::string>> arg_force_unreachable = {
@@ -734,6 +737,7 @@ bool core::init(
     }
     auto rewards_db = std::make_unique<cryptonote::RewardsDB>(m_nettype, *rewards_sql);
     rewards_db->kept_history = db->history();
+    rewards_db->full_history = command_line::get_arg(vm, arg_full_history);
     rewards_db->shares_blockchain_db = !separate_sql;
 
     // We need this hook to get added before the block hook below, so that it fires first and

@@ -34,6 +34,7 @@
 #include <optional>
 #include <tuple>
 
+#include "blockchain_db/sqlite/reward_weights.h"
 #include "blockchain_db/sqlite/rewards_db.h"
 #include "blockchain_db/sqlite/snapshots.h"
 #include "common/format.h"
@@ -41,6 +42,7 @@
 #include "common/uint128.h"
 #include "crypto/literals.h"
 #include "cryptonote_core/oxen_name_system.h"
+#include "oxen_economy.h"
 
 #include "../rewards_db_test.h"
 #include "fakechain_forks.h"
@@ -417,6 +419,204 @@ TEST(SQLITE, RewardsCarry)
     EXPECT_NE(std::string_view{e.what()}.find("a zero carry has no row"), std::string_view::npos)
         << e.what();
   }
+}
+
+namespace {
+struct record_rewards : cryptonote::RewardsDB {
+  using RewardsDB::RewardsDB;
+  using RewardsDB::publish_block;
+  using RewardsDB::set_pending_carry;
+  using RewardsDB::set_pending_credited;
+  using RewardsDB::split_rewards;
+};
+using block_record = std::vector<cryptonote::RewardsDB::block_reward_record>;
+
+// HF21 from block 10, HF22 from 20, and (with_hf23) HF23 from 30
+std::vector<cryptonote::hard_fork> record_forks(bool with_hf23) {
+  using cryptonote::hf;
+  std::vector<cryptonote::hard_fork> forks{
+      {hf::hf7, 0, 0, 0}, {hf::hf21_eth, 0, 10, 0}, {hf::hf22_eth_fixup, 0, 20, 0}};
+  if (with_hf23)
+    forks.push_back({hf::hf23_larger_pulse, 0, 30, 0});
+  return forks;
+}
+
+int record_rows(session::sqlite::Database& sql) {
+  return sql.conn().prepared_get<int>("SELECT COUNT(*) FROM rewards_block");
+}
+
+std::vector<int64_t> snapshot_heights(session::sqlite::Database& sql) {
+  std::vector<int64_t> heights;
+  for (auto h : sql.conn().prepared_results<int64_t>(
+           "SELECT height FROM rewards_snapshot_heights ORDER BY height"))
+    heights.push_back(h);
+  return heights;
+}
+
+// Publishes the next block (before HF23), whose split credits its own height in SESH.
+void publish_crediting_height(record_rewards& r) {
+  r.set_pending_credited(cryptonote::SESH_CURRENCY, r.height + 1);
+  r.publish_block();
+}
+}  // namespace
+
+// A block's record is what its reward split credited in each currency, and the carry after it.
+// Before HF23 it is SESH's alone: the split's credits, whose total is rounded down to atomic units
+// at HF21 (where they are milli-atomic).  From HF23 every currency has one, zeros included.
+TEST(SQLITE, RewardsBlockRecordEras)
+{
+  using cryptonote::FOLD_CURRENCY;
+  using cryptonote::SESH_CURRENCY;
+  using cryptonote::hf;
+  test::fakechain_forks forks{record_forks(true)};
+  session::sqlite::Database sql{":memory:"};
+  record_rewards r{cryptonote::network_type::FAKECHAIN, sql};
+  r.full_history = true;
+  eth::address a{}, b{};
+  a.data_[0] = 0xa;
+  b.data_[0] = 0xb;
+
+  while (r.height < 9)
+    r.publish_block();
+  EXPECT_FALSE(r.block_record(9));
+  EXPECT_EQ(record_rows(sql), 0);
+
+  // HF21: 1.5 + 1.7 atomic is 3 credited (not the 1 + 1 of rounding each down)
+  cryptonote::block_payments pay;
+  pay[a].amount = cryptonote::reward_money::from_intermediate(1'500);
+  pay[b].amount = cryptonote::reward_money::from_intermediate(1'700);
+  const auto credited21 = r.add_sn_rewards(hf::hf21_eth, pay);
+  EXPECT_EQ(credited21, oxen::uint128{3u});
+  r.set_pending_credited(SESH_CURRENCY, credited21);
+  r.publish_block();  // 10
+  EXPECT_EQ(r.block_record(10), (block_record{{SESH_CURRENCY, 3u, 0u}}));
+
+  // A block whose split credits nothing has a record of nothing, as do credits from outside the
+  // split (such as the HF21 transition's)
+  pay.clear();
+  pay[a].amount = cryptonote::reward_money::from_coin(100);
+  r.add_sn_rewards(hf::hf21_eth, pay);
+  r.publish_block();  // 11
+  EXPECT_EQ(r.block_record(11), (block_record{{SESH_CURRENCY, 0u, 0u}}));
+
+  // HF22: atomic credits
+  while (r.height < 19)
+    r.publish_block();
+  pay.clear();
+  pay[a].amount = cryptonote::reward_money::from_coin(7);
+  pay[b].amount = cryptonote::reward_money::from_coin(5);
+  r.set_pending_credited(SESH_CURRENCY, r.add_sn_rewards(hf::hf22_eth_fixup, pay));
+  r.publish_block();  // 20
+  EXPECT_EQ(r.block_record(20), (block_record{{SESH_CURRENCY, 12u, 0u}}));
+  // FOLD, a currency throughout, has no part in a block before HF23
+  EXPECT_EQ(sql.conn().prepared_get<int>("SELECT COUNT(*) FROM rewards_block WHERE currency = ?",
+                                         static_cast<int>(FOLD_CURRENCY)), 0);
+
+  // HF23: split_rewards' credits, a third of each currency's amount to each of a and b, the rest
+  // (and the roundings) carried
+  while (r.height < 29)
+    r.publish_block();
+  const cryptonote::reward_weights weights{{a, cryptonote::REWARD_WEIGHT_WHOLE / 3u},
+                                           {b, cryptonote::REWARD_WEIGHT_WHOLE / 3u}};
+  const std::vector<oxen::uint128> payouts{oxen::uint128{3'000'000'000u}};
+  auto lifetime_rewards = [&](cryptonote::currency_index c) {
+    oxen::uint128 total;
+    for (const auto& addr : {a, b})
+      total += r.currency_wallet_infos(addr).second[c].lifetime_rewards;
+    return total;
+  };
+  block_record previous{{SESH_CURRENCY, 0u, 0u}, {FOLD_CURRENCY, 0u, 0u}};
+  for (uint64_t h = 30; h <= 31; h++) {
+    const oxen::uint128 rewards_before[2]{lifetime_rewards(SESH_CURRENCY), lifetime_rewards(FOLD_CURRENCY)};
+    r.split_rewards(h, payouts, weights);
+    r.publish_block();
+    auto record = r.block_record(h);
+    ASSERT_TRUE(record);
+    ASSERT_EQ(record->size(), 2u);
+    for (cryptonote::currency_index c : {SESH_CURRENCY, FOLD_CURRENCY}) {
+      const auto& rec = (*record)[c];
+      EXPECT_EQ(rec.currency, c);
+      EXPECT_GT(rec.credited, oxen::uint128{});
+      EXPECT_EQ(rec.credited, lifetime_rewards(c) - rewards_before[c]);
+      const oxen::uint128 fixed = c == FOLD_CURRENCY ? oxen::fold_base_emission(h - 30) : oxen::uint128{};
+      const oxen::uint128 payout = c == SESH_CURRENCY ? payouts[0] : oxen::uint128{};
+      EXPECT_EQ(rec.credited, payout + fixed + previous[c].carried - rec.carried) << "currency " << static_cast<int>(c);
+    }
+    previous = *record;
+  }
+
+  // A block that pays nothing still has every currency's record, its carry unchanged
+  r.publish_block();  // 32
+  EXPECT_EQ(r.block_record(32),
+            (block_record{{SESH_CURRENCY, 0u, previous[SESH_CURRENCY].carried},
+                          {FOLD_CURRENCY, 0u, previous[FOLD_CURRENCY].carried}}));
+  EXPECT_EQ(record_rows(sql), 20 + 3 * 2);
+}
+
+// Without full_history a block's record is only held for the in-memory heights processed since the
+// rewards were last loaded, and nothing is stored; with it, every block's record from HF21 and every
+// snapshot are kept, until a rewind takes them, or a start without it.
+TEST(SQLITE, RewardsBlockRecordHistory)
+{
+  using cryptonote::SESH_CURRENCY;
+  test::fakechain_forks forks{record_forks(false)};
+  {
+    session::sqlite::Database sql{":memory:"};
+    std::optional<record_rewards> r;
+    r.emplace(cryptonote::network_type::FAKECHAIN, sql);
+    while (r->height < 200)
+      publish_crediting_height(*r);
+    EXPECT_EQ(record_rows(sql), 0);
+    EXPECT_EQ(snapshot_heights(sql), (std::vector<int64_t>{60, 120, 180}));
+    EXPECT_EQ(r->block_record(200), (block_record{{SESH_CURRENCY, 200u, 0u}}));
+    EXPECT_EQ(r->block_record(193), (block_record{{SESH_CURRENCY, 193u, 0u}}));
+    EXPECT_FALSE(r->block_record(192));
+
+    // Restored from a snapshot, which has the carry but not what its own block credited
+    r->blockchain_detached(180);
+    EXPECT_FALSE(r->block_record(180));
+    publish_crediting_height(*r);
+    EXPECT_EQ(r->block_record(181), (block_record{{SESH_CURRENCY, 181u, 0u}}));
+
+    r.emplace(cryptonote::network_type::FAKECHAIN, sql);
+    EXPECT_EQ(r->height, 180);
+    EXPECT_FALSE(r->block_record(180));
+  }
+
+  session::sqlite::Database sql{":memory:"};
+  std::optional<record_rewards> r;
+  r.emplace(cryptonote::network_type::FAKECHAIN, sql);
+  r->full_history = true;
+  while (r->height < 400)
+    publish_crediting_height(*r);
+  EXPECT_EQ(record_rows(sql), 400 - 9);
+  EXPECT_EQ(snapshot_heights(sql), (std::vector<int64_t>{60, 120, 180, 240, 300, 360}));
+  EXPECT_FALSE(r->block_record(9));
+  EXPECT_EQ(r->block_record(10), (block_record{{SESH_CURRENCY, 10u, 0u}}));
+  EXPECT_EQ(r->block_record(250), (block_record{{SESH_CURRENCY, 250u, 0u}}));
+
+  // A rewind deletes the records above where it goes to, within memory or to a snapshot
+  r->blockchain_detached(395);
+  EXPECT_EQ(record_rows(sql), 395 - 9);
+  EXPECT_FALSE(r->block_record(396));
+  r->blockchain_detached(240);
+  EXPECT_EQ(record_rows(sql), 240 - 9);
+  EXPECT_EQ(snapshot_heights(sql), (std::vector<int64_t>{60, 120, 180, 240}));
+  EXPECT_EQ(r->block_record(240), (block_record{{SESH_CURRENCY, 240u, 0u}}));
+  EXPECT_FALSE(r->block_record(241));
+
+  r.emplace(cryptonote::network_type::FAKECHAIN, sql);
+  r->full_history = true;
+  EXPECT_EQ(r->block_record(240), (block_record{{SESH_CURRENCY, 240u, 0u}}));
+
+  // Run without it, the stored history goes at the next snapshot
+  r->full_history = false;
+  while (r->height < 300)
+    publish_crediting_height(*r);
+  EXPECT_EQ(record_rows(sql), 0);
+  EXPECT_EQ(snapshot_heights(sql), (std::vector<int64_t>{180, 240, 300}));
+  EXPECT_FALSE(r->block_record(240));
+  EXPECT_EQ(r->block_record(300), (block_record{{SESH_CURRENCY, 300u, 0u}}));
 }
 
 // The fixup's checksum at the hard-coded snapshot's height is that of the hard-coded snapshot.
