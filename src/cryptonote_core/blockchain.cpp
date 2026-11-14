@@ -1751,14 +1751,16 @@ difficulty_type Blockchain::get_difficulty_for_alternative_chain(
         }
     }
 
-    // calculate the difficulty target for the block and return it
-    uint64_t height =
-            (alt_chain.size() ? alt_chain.front().height : alt_block_height) + alt_chain.size() + 1;
+    // alt_chain is the block's predecessors on its branch, oldest first
+    const uint64_t height =
+            alt_chain.size() ? alt_chain.front().height + alt_chain.size() : alt_block_height;
     return next_difficulty_v2(
             timestamps,
             cumulative_difficulties,
             tools::to_seconds(get_config(m_nettype).TARGET_BLOCK_TIME),
-            difficulty_mode(m_nettype, height),
+            // The next block's height, unlike on the main chain; that differs only for single
+            // heights at the HF10, HF12 and HF16 boundaries, all long since checkpointed.
+            difficulty_mode(m_nettype, height + 1),
             m_nettype,
             height);
 }
