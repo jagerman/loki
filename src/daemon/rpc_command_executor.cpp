@@ -2149,8 +2149,7 @@ bool rpc_command_executor::print_sn(const std::vector<std::string>& args, bool s
         auto b_remaining = b["staking_requirement"].get<oxen::uint128>() - total_b;
 
         if (b_remaining == a_remaining)
-            return b["portions_for_operator"].get<uint64_t>() <
-                   a["portions_for_operator"].get<uint64_t>();
+            return b["operator_fee"].get<uint32_t>() < a["operator_fee"].get<uint32_t>();
 
         return b_remaining < a_remaining;
     });

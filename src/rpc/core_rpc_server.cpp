@@ -2931,9 +2931,11 @@ void core_rpc_server::fill_sn_response_entry(
             info.total_contributed,
             "staking_requirement",
             info.staking_requirement,
-            "portions_for_operator",
-            std::visit(
-                    [](const auto& f) { return service_nodes::to_portions(f).portions; }, info.fee),
+            "staking_token",
+            "{}"_format(
+                    info.staking_token ? info.staking_token
+                                       : tools::make_from_hex_guts<eth::address>(
+                                                 get_config(nettype()).ETHEREUM_SESH_TOKEN)),
             "operator_fee",
             std::visit([](const auto& f) { return service_nodes::fee_millionths(f); }, info.fee),
             "swarm_id",
@@ -3338,7 +3340,26 @@ void core_rpc_server::add_event_sn_info(
 }
 
 void core_rpc_server::add_event_details(
-        GET_PENDING_EVENTS& pending, json&& entry, const eth::event::NewServiceNodeBase& newsn) {
+        GET_PENDING_EVENTS& pending, json&& entry, const eth::event::NewServiceNodeV2& newsn) {
+    add_registration_details(
+            pending,
+            std::move(entry),
+            newsn,
+            tools::make_from_hex_guts<eth::address>(get_config(nettype()).ETHEREUM_SESH_TOKEN));
+}
+void core_rpc_server::add_event_details(
+        GET_PENDING_EVENTS& pending, json&& entry, const eth::event::NewServiceNodeV3& newsn) {
+    add_registration_details(
+            pending,
+            std::move(entry),
+            newsn,
+            tools::make_from_hex_guts<eth::address>(get_config(nettype()).ETHEREUM_FOLD_TOKEN));
+}
+void core_rpc_server::add_registration_details(
+        GET_PENDING_EVENTS& pending,
+        json&& entry,
+        const eth::event::NewServiceNodeBase& newsn,
+        const eth::address& staking_token) {
 
     // Try looking up the new SN pubkey; this will normally fail, but it's a rather interesting
     // result if it doesn't as it means we have some NewSN event conflicting with a registered
@@ -3350,6 +3371,7 @@ void core_rpc_server::add_event_details(
     auto res_hex = pending.response_hex["registrations"].back();
     res_hex["sn_pubkey"] = newsn.sn_pubkey;
     res_hex["signature"] = newsn.ed_signature;
+    res["staking_token"] = "{}"_format(staking_token);
     res["fee"] = newsn.fee * 0.01;
     res["contributors"] = json::array();
     auto& contr = res["contributors"];

@@ -1995,16 +1995,13 @@ struct GET_SERVICE_PRIVKEYS : NO_ARGS {
 ///     reservations (i.e. if it is greater than total_contributed).
 ///   - `staking_requirement` -- The total staking requirement that is/was required to be
 ///     contributed for this Service Node, as a hex string like `total_contributed`.
-///   - `portions_for_operator` -- The operator fee to take from the service node reward, as a
-///     fraction of 18446744073709551612 (2^64 - 4) (that is, this number corresponds to 100%).
-///     Note that some JSON parsers may silently change this value while parsing as typical values
-///     do not fit into a double without loss of precision.
+///   - `staking_token` -- The address of the token that the node is staked in, as a "0x"-prefixed
+///     hex string: SESH's for a node registered before HF23 or through the SESH lane, the new
+///     token's (FOLD) for one registered in it.
 ///   - `operator_fee` -- The operator fee expressed in millionths (and rounded to the nearest
 ///     integer value).  That is, 1000000 corresponds to a 100% fee, 34567 corresponds to a
-///     3.4567% fee.  Before HF23 this number is for human consumption; the actual value that
-///     matters for the blockchain is the precise `portions_for_operator` value.  From HF23 the fee
-///     is a whole number of basis points, this is exactly 100 times that, and
-///     `portions_for_operator` is the portions that it would have been stored as before.
+///     3.4567% fee.  Before HF23 the fee is stored in portions of 2^64 - 4, which this rounds;
+///     from HF23 it is a whole number of basis points, and this is exactly 100 times that.
 ///   - `swarm_id` -- The numeric identifier of the Service Node's current swarm.  Note that
 ///     returned values can exceed the precision available in a double value, which can result in
 ///     (changed) incorrect values by some JSON parsers.  Consider using `swarm` instead if you
@@ -2150,9 +2147,12 @@ struct GET_SERVICE_NODE_STATUS : NO_ARGS {
 ///   confirmed by the network.
 ///
 /// Outputs:
-/// - `registrations` -- array of unconfirmed registration events.  Once confirmed, these
-///   will become new active Oxen service nodes.  Each element is a dict containing fields:
+/// - `registrations` -- array of unconfirmed registration events, staked in SESH or (from HF23) in
+///   the new token.  Once confirmed, these will become new active Oxen service nodes.  Each element
+///   is a dict containing fields:
 ///   - `sn_pubkey` -- the service node pubkey of the registration.
+///   - `staking_token` -- the address of the token that the node is staked in (SESH's, or the new
+///     token's), as a "0x"-prefixed hex string.
 ///   - `bls_pubkey` -- the BLS pubkey of the registration.
 ///   - `signature` -- the Oxen Ed25519 signature (i.e. signed by the sn_pubkey) of the
 ///     registration.  (Note that this is note the same as the BLS signature, which is verified in
@@ -2675,7 +2675,9 @@ struct GET_SN_STATE_CHANGES : RPC_COMMAND {
 /// - `rewards_contract` -- the rewards contract address being queried
 /// - `latest_height` -- the latest L2 height retrieved
 /// - `synced_height` -- the L2 height up to which L2 events have been processed.
-/// - `registrations` -- recently observed L2 registration events
+/// - `registrations` -- recently observed L2 registration events, staked in SESH
+/// - `registrations_v3` -- recently observed L2 registration events staked in the new token (from
+///   HF23)
 /// - `unlocks` -- recently observed L2 unlock events
 /// - `exits` -- recently observed L2 exit events (both regular and liquidations)
 /// - `req_changes` -- recently objected L2 staking requirement changes.  This is typically empty,

@@ -36,14 +36,11 @@ constexpr fee_basis_points to_basis_points(fee_portions fee) {
 }
 
 // The portions that a fee in basis points was stored as before HF23: floor(bp * STAKING_PORTIONS /
-// STAKING_FEE_BASIS).  (With the identity overload, a fee of either kind as portions.)
+// STAKING_FEE_BASIS).
 constexpr fee_portions to_portions(fee_basis_points fee) {
     return {.portions = (oxen::uint128{fee.bp} * cryptonote::old::STAKING_PORTIONS /
                          cryptonote::STAKING_FEE_BASIS)
                                 .to_u64()};
-}
-constexpr fee_portions to_portions(fee_portions fee) {
-    return fee;
 }
 
 // A fraction of old::STAKING_PORTIONS in millionths, rounded to the nearest.
