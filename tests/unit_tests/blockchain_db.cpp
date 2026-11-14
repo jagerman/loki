@@ -1858,6 +1858,22 @@ TEST(BlockchainSQLite, rewards_snapshots_across_kept_history)
   }
 }
 
+// The rewards tables' foreign keys are enforced on the blockchain database's connections, both the
+// shared one that block processing writes on and the unique ones.
+TEST(BlockchainSQLite, rewards_foreign_keys)
+{
+  shared_sqlite s;
+  test_rewards rewards{network_type::FAKECHAIN, s.sql()};
+  for (bool unique : {false, true}) {
+    auto conn = unique ? s.sql().unique_conn() : s.sql().conn();
+    EXPECT_EQ(conn.prepared_get<int>("PRAGMA foreign_keys"), 1) << unique;
+    EXPECT_THROW(
+        conn.prepared_exec("INSERT INTO delayed_payments VALUES (12345, 0, x'01', 20, 10, 1, 0, 0, x'')"),
+        std::exception) << unique;
+  }
+  EXPECT_EQ(s.committed("SELECT COUNT(*) FROM delayed_payments"), 0);
+}
+
 TEST(BlockchainSQLite, rewards_failure_leaves_nothing_in_write_transaction)
 {
   shared_sqlite s;

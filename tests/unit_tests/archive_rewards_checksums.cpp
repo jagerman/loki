@@ -6,6 +6,7 @@
 #include "blockchain_db/sqlite/rewards_db.h"
 #include "blockchain_db/sqlite/snapshots.h"
 #include "common/guts.h"
+#include "common/uint128.h"
 #include "cryptonote_basic/hardfork.h"
 
 namespace {
@@ -17,10 +18,22 @@ namespace snapshots = cryptonote::snapshots;
 constexpr int64_t CSUM_MOD = 789012345678901;
 constexpr int64_t CORRECT_2240K_CHECKSUM = 69'742'265'256'895'630;
 
+// The id of `addr` in the addresses table, adding it if it isn't there.
+int64_t address_id(auto& conn, const eth::address& addr) {
+    conn.prepared_exec(
+            "INSERT OR IGNORE INTO addresses (address) VALUES (?)", tools::span_guts(addr));
+    return conn.template prepared_get<int64_t>(
+            "SELECT id FROM addresses WHERE address = ?", tools::span_guts(addr));
+}
+
+auto amount_blob(uint64_t amount) {
+    return oxen::to_be_minimal(oxen::uint128{amount});
+}
+
 // A rewards database at fixup version `version` with the compiled-in snapshot's rows at each of
 // `heights` (so that only a snapshot at 2,240,000 has its correct checksum, and one at any other
-// height of the checked ones fails), with each amount at the heights of `wrong_heights` one
-// higher, and a delayed payment added at each of `delayed_heights`.
+// height of the checked ones fails), with each claimable amount (through lifetime_rewards) at the
+// heights of `wrong_heights` one higher, and a delayed payment added at each of `delayed_heights`.
 void make_db(
         session::sqlite::Database& sql,
         const std::vector<int64_t>& heights,
@@ -33,43 +46,48 @@ void make_db(
     auto conn = sql.conn();
     SQLite::Transaction tx{conn.sql};
     for (auto h : heights) {
-        const int64_t error = std::ranges::count(wrong_heights, h);
+        const uint64_t error = std::ranges::count(wrong_heights, h);
         conn.prepared_exec("INSERT INTO rewards_snapshot_heights (height) VALUES (?)", h);
         for (const auto& r : snapshots::batched_payments)
             conn.prepared_exec(
-                    "INSERT INTO rewards_snapshots (height, address, amount, payout_offset,"
+                    "INSERT INTO rewards_snapshots (height, address, currency,"
                     " lifetime_locked_stakes, lifetime_unlocked_stakes,"
                     " lifetime_liquidated_stakes, lifetime_rewards)"
-                    " VALUES (?, ?, ?, NULL, ?, ?, ?, ?)",
+                    " VALUES (?, ?, 0, ?, ?, ?, ?)",
                     h,
-                    tools::span_guts(r.addr),
-                    r.amount + error,
-                    r.lifetime_locked_stakes,
-                    r.lifetime_unlocked_stakes,
-                    r.lifetime_liquidated_stakes,
-                    r.lifetime_rewards);
+                    address_id(conn, r.addr),
+                    amount_blob(r.lifetime_locked_stakes).span(),
+                    amount_blob(r.lifetime_unlocked_stakes).span(),
+                    amount_blob(r.lifetime_liquidated_stakes).span(),
+                    amount_blob(r.lifetime_rewards + error).span());
     }
     for (auto h : delayed_heights)
         conn.prepared_exec(
-                "INSERT INTO delayed_payments (eth_address, amount, payout_height, height,"
-                " block_height, block_tx_index, contributor_index)"
-                " VALUES (?, 1000, ?, ?, ?, 0, 0)",
-                tools::span_guts(snapshots::batched_payments[0].addr),
+                "INSERT INTO delayed_payments (address, currency, amount, payout_height, height,"
+                " block_height, block_tx_index, contributor_index, liquidation_amount)"
+                " VALUES (?, 0, ?, ?, ?, ?, 0, 0, ?)",
+                address_id(conn, snapshots::batched_payments[0].addr),
+                amount_blob(1000).span(),
                 h + 21'600,
                 h,
-                h - 4);
+                h - 4,
+                amount_blob(0).span());
     conn.prepared_exec(
             "UPDATE properties SET value = ? WHERE key = 'rewards_fixup_version'", version);
     tx.commit();
 }
 
-using row = std::tuple<int64_t, std::string, int64_t, int64_t>;
+using row = std::tuple<int64_t, std::string, std::string>;
 
 std::vector<row> dump(session::sqlite::Database& sql) {
     std::vector<row> rows;
-    for (auto r : sql.conn().prepared_results<int64_t, std::string, int64_t, int64_t>(
-                 "SELECT height, hex(address), amount, lifetime_rewards FROM rewards_snapshots"
-                 " ORDER BY height, address"))
+    for (auto r : sql.conn().prepared_results<int64_t, std::string, std::string>(
+                 "SELECT s.height, hex(a.address), hex(lifetime_locked_stakes) || ' ' ||"
+                 " hex(lifetime_unlocked_stakes) || ' ' || hex(lifetime_liquidated_stakes) || ' ' "
+                 "||"
+                 " hex(lifetime_rewards)"
+                 " FROM rewards_snapshots s JOIN addresses a ON a.id = s.address"
+                 " ORDER BY s.height, a.address"))
         rows.push_back(r);
     return rows;
 }
@@ -93,9 +111,18 @@ std::optional<int64_t> fixup_version(session::sqlite::Database& sql) {
             "SELECT value FROM properties WHERE key = 'rewards_fixup_version'");
 }
 
+// The sum, over the snapshot's rows at `height` (at or above HF22), of each claimable amount
+// (unlocked stakes plus rewards) modulo CSUM_MOD, or nullopt if there are none.
 std::optional<int64_t> checksum(session::sqlite::Database& sql, int64_t height) {
-    return sql.conn().prepared_get<std::optional<int64_t>>(
-            "SELECT SUM(amount % ?) FROM rewards_snapshots WHERE height = ?", CSUM_MOD, height);
+    std::optional<int64_t> sum;
+    for (auto [unlocked, rewards] :
+         sql.conn().prepared_results<session::sqlite::blob, session::sqlite::blob>(
+                 "SELECT lifetime_unlocked_stakes, lifetime_rewards FROM rewards_snapshots"
+                 " WHERE height = ?",
+                 height))
+        *(sum ? &*sum : &sum.emplace()) += static_cast<int64_t>(
+                (*oxen::from_be_minimal(unlocked) + *oxen::from_be_minimal(rewards)) % CSUM_MOD);
+    return sum;
 }
 
 uint64_t hf19() {

@@ -28,8 +28,16 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cctype>
+#include <tuple>
+
 #include "blockchain_db/sqlite/rewards_db.h"
+#include "blockchain_db/sqlite/snapshots.h"
+#include "common/format.h"
 #include "common/guts.h"
+#include "common/uint128.h"
+#include "crypto/literals.h"
 #include "cryptonote_core/oxen_name_system.h"
 
 #include "../rewards_db_test.h"
@@ -43,6 +51,60 @@ bool has_table(session::sqlite::Database& db, std::string_view name) {
 std::optional<int64_t> int_property(session::sqlite::Database& db, std::string_view key) {
   return db.conn().prepared_maybe_get<int64_t>("SELECT value FROM properties WHERE key = ?", key);
 }
+
+std::optional<oxen::uint128> stored_blob_amount(session::sqlite::Database& db, const std::string& query) {
+  for (auto b : db.conn().prepared_results<session::sqlite::blob>(query))
+    return oxen::from_be_minimal(b);
+  return std::nullopt;
+}
+
+// The lifetime_rewards of the (only) snapshot row at `height`
+std::optional<oxen::uint128> lifetime_rewards_at(session::sqlite::Database& db, int64_t height) {
+  return stored_blob_amount(db, "SELECT lifetime_rewards FROM rewards_snapshots WHERE height = {}"_format(height));
+}
+
+// The rewards tables as version 1 (11.7 releases) had them
+constexpr auto V1_REWARDS_TABLES = R"(
+CREATE TABLE properties (key TEXT PRIMARY KEY, value ANY) STRICT;
+INSERT INTO properties (key, value) VALUES ('rewards_fixup_version', 2);
+CREATE TABLE rewards_snapshot_heights (height INTEGER PRIMARY KEY) STRICT;
+CREATE TABLE rewards_snapshots (
+  height                     INTEGER NOT NULL REFERENCES rewards_snapshot_heights(height) ON DELETE CASCADE,
+  address                    BLOB NOT NULL,
+  amount                     INTEGER NOT NULL,
+  payout_offset              INTEGER,
+  lifetime_locked_stakes     INTEGER NOT NULL,
+  lifetime_unlocked_stakes   INTEGER NOT NULL,
+  lifetime_liquidated_stakes INTEGER NOT NULL,
+  lifetime_rewards           INTEGER NOT NULL,
+  PRIMARY KEY(height, address)
+  CHECK(amount >= 0)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE delayed_payments(
+  eth_address        BLOB    NOT NULL,
+  amount             INTEGER NOT NULL,
+  payout_height      INTEGER NOT NULL,
+  height             INTEGER NOT NULL,
+  block_height       INTEGER NOT NULL,
+  block_tx_index     INTEGER NOT NULL,
+  contributor_index  INTEGER NOT NULL,
+  liquidation_amount INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(block_height, block_tx_index, contributor_index)
+) STRICT;
+CREATE INDEX delayed_payments_height_idx ON delayed_payments(height);
+CREATE INDEX delayed_payments_payout_height_idx ON delayed_payments(payout_height);
+CREATE INDEX delayed_payments_eth_address_idx ON delayed_payments(eth_address);
+INSERT INTO rewards_snapshot_heights VALUES (900), (1000);
+-- An OXEN batch balance (from before HF21)
+INSERT INTO rewards_snapshots VALUES (900,
+  x'00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000007',
+  5000, 3, 0, 0, 0, 0);
+INSERT INTO rewards_snapshots VALUES
+  (1000, x'0123456789012345678901234567890123456789', 150, NULL, 300, 100, 0, 50),
+  (1000, x'abcdefabcdefabcdefabcdefabcdefabcdefabcd', 7, NULL, 0, 0, 0, 7);
+INSERT INTO delayed_payments VALUES
+  (x'0123456789012345678901234567890123456789', 200, 1100, 990, 77, 1, 0, 20);
+)";
 
 }
 
@@ -74,11 +136,11 @@ INSERT INTO batch_db_info(height) VALUES(1234);
 CREATE TRIGGER make_recent AFTER UPDATE ON batch_db_info FOR EACH ROW BEGIN SELECT 1; END;
 INSERT INTO batched_payments_accrued (address, amount, lifetime_rewards)
   VALUES (x'0123456789012345678901234567890123456789', 42, 42);
-INSERT INTO batched_payments_accrued_recent (address, amount, height)
-  VALUES (x'0123456789012345678901234567890123456789', 40, 1200),
-         (x'0123456789012345678901234567890123456789', 41, 1233);
-INSERT INTO batched_payments_accrued_archive (address, amount, height)
-  VALUES (x'0123456789012345678901234567890123456789', 30, 1000);
+INSERT INTO batched_payments_accrued_recent (address, amount, height, lifetime_rewards)
+  VALUES (x'0123456789012345678901234567890123456789', 40, 1200, 40),
+         (x'0123456789012345678901234567890123456789', 41, 1233, 41);
+INSERT INTO batched_payments_accrued_archive (address, amount, height, lifetime_rewards)
+  VALUES (x'0123456789012345678901234567890123456789', 30, 1000, 30);
 PRAGMA user_version = 1;
 )");
 
@@ -99,14 +161,190 @@ PRAGMA user_version = 1;
            "SELECT height FROM rewards_snapshot_heights ORDER BY height"))
     heights.push_back(h);
   EXPECT_EQ(heights, (std::vector<int64_t>{1000, 1200, 1234}));
-  EXPECT_EQ(sql.conn().prepared_get<int64_t>(
-                "SELECT amount FROM rewards_snapshots WHERE height = 1200"), 40);
+  EXPECT_EQ(lifetime_rewards_at(sql, 1200), oxen::uint128{40});
+  EXPECT_EQ(int_property(sql, "rewards_schema_version"), 2);
 
   auto rows = rewardsDB.get_accrued_rows();
   EXPECT_TRUE(rows.oxen.empty());
   ASSERT_EQ(rows.lifetime.size(), 1);
   EXPECT_EQ(rows.lifetime[0].first.currency, cryptonote::SESH_CURRENCY);
   EXPECT_EQ(rows.lifetime[0].second.lifetime_rewards, oxen::uint128{42});
+}
+
+// A database with the version 1 tables gets the current ones: the lifetime rows as SESH, without
+// their amount, with the address in `addresses`; the OXEN batch balances in their own table; the
+// delayed payments as SESH.
+TEST(SQLITE, RewardsV1Upgrade)
+{
+  session::sqlite::Database sql{":memory:"};
+  sql.conn().sql.exec(V1_REWARDS_TABLES);
+  cryptonote::RewardsDB rewardsDB(cryptonote::network_type::FAKECHAIN, sql);
+  auto conn = sql.conn();
+
+  EXPECT_EQ(rewardsDB.height, 1000);
+  EXPECT_EQ(int_property(sql, "rewards_schema_version"), 2);
+  EXPECT_EQ(int_property(sql, "rewards_fixup_version"), 2);
+  for (auto old : {"rewards_snapshots_v1", "delayed_payments_v1"})
+    EXPECT_FALSE(has_table(sql, old)) << old;
+  EXPECT_FALSE(conn.index_exists("delayed_payments_eth_address_idx"));
+  for (auto idx : {"delayed_payments_height_idx", "delayed_payments_payout_height_idx",
+                   "delayed_payments_address_idx"})
+    EXPECT_TRUE(conn.index_exists(idx)) << idx;
+
+  const auto& netconf = cryptonote::get_config(cryptonote::network_type::FAKECHAIN);
+  std::vector<std::tuple<int64_t, std::string, int64_t>> currencies;
+  for (auto [id, addr, h] : conn.prepared_results<int64_t, std::string, int64_t>(
+           "SELECT id, '0x' || lower(hex(address)), height FROM currencies ORDER BY id"))
+    currencies.emplace_back(id, addr, h);
+  auto lower = [](std::string_view s) {
+    std::string r{s};
+    std::ranges::transform(r, r.begin(), [](char c) { return std::tolower(c); });
+    return r;
+  };
+  EXPECT_EQ(currencies, (std::vector<std::tuple<int64_t, std::string, int64_t>>{
+                            {0, lower(netconf.ETHEREUM_SESH_TOKEN), 0},
+                            {1, lower(netconf.ETHEREUM_FOLD_TOKEN), 0}}));
+
+  // The OXEN row, with its amount and offset; it isn't loaded, being below the newest snapshot
+  EXPECT_EQ((conn.prepared_get<int64_t, int64_t, int64_t>(
+                "SELECT height, amount, payout_offset FROM rewards_snapshots_oxen")),
+            (std::tuple<int64_t, int64_t, int64_t>{900, 5000, 3}));
+
+  // The lifetime rows, as minimal blobs (an empty one for 0)
+  EXPECT_EQ(conn.prepared_get<int>("SELECT COUNT(*) FROM rewards_snapshots WHERE currency = 0"), 2);
+  EXPECT_EQ(conn.prepared_get<int>("SELECT COUNT(*) FROM rewards_snapshots WHERE currency != 0"), 0);
+  EXPECT_EQ(conn.prepared_get<int>(
+                "SELECT length(lifetime_liquidated_stakes) FROM rewards_snapshots s"
+                " JOIN addresses a ON a.id = s.address"
+                " WHERE a.address = x'0123456789012345678901234567890123456789'"),
+            0);
+  EXPECT_EQ(conn.prepared_get<std::string>(
+                "SELECT hex(lifetime_locked_stakes) FROM rewards_snapshots s"
+                " JOIN addresses a ON a.id = s.address"
+                " WHERE a.address = x'0123456789012345678901234567890123456789'"),
+            "012C");
+  // The delayed payment's address is the same row
+  EXPECT_EQ(conn.prepared_get<int>("SELECT COUNT(*) FROM addresses"), 2);
+  EXPECT_EQ(conn.prepared_get<std::string>("SELECT hex(amount) || '/' || hex(liquidation_amount)"
+                                           " FROM delayed_payments WHERE currency = 0"),
+            "C8/14");
+
+  auto rows = rewardsDB.get_accrued_rows();
+  EXPECT_TRUE(rows.oxen.empty());
+  ASSERT_EQ(rows.lifetime.size(), 2);
+  const auto& [key, row] = rows.lifetime[0];
+  using namespace crypto::literals;
+  EXPECT_EQ(std::get<eth::address>(key.address), "0x0123456789012345678901234567890123456789"_eth);
+  EXPECT_EQ(key.currency, cryptonote::SESH_CURRENCY);
+  EXPECT_EQ(row, (cryptonote::lifetime_row{.lifetime_locked_stakes = 300,
+                                            .lifetime_unlocked_stakes = 100,
+                                            .lifetime_liquidated_stakes = 0,
+                                            .lifetime_rewards = 50}));
+  auto delayed = rewardsDB.get_delayed_payments();
+  ASSERT_EQ(delayed.size(), 1);
+  EXPECT_EQ(delayed.begin()->second.amount, cryptonote::reward_money::from_db_atomic(200));
+  EXPECT_EQ(delayed.begin()->second.liquidation, cryptonote::reward_money::from_db_atomic(20));
+
+  // Opening it again changes nothing
+  cryptonote::RewardsDB again(cryptonote::network_type::FAKECHAIN, sql);
+  EXPECT_EQ(again.get_accrued_rows().lifetime, rows.lifetime);
+}
+
+// A version 1 table holding a value that the current ones can't (a negative amount) fails the
+// upgrade, naming it, and leaves the tables as they were.
+TEST(SQLITE, RewardsV1UpgradeRejectsNegative)
+{
+  session::sqlite::Database sql{":memory:"};
+  auto conn = sql.conn();
+  conn.sql.exec(V1_REWARDS_TABLES);
+  conn.sql.exec("UPDATE rewards_snapshots SET lifetime_rewards = -1 WHERE amount = 7");
+  try {
+    cryptonote::RewardsDB rewardsDB(cryptonote::network_type::FAKECHAIN, sql);
+    FAIL() << "the upgrade didn't fail";
+  } catch (const std::exception& e) {
+    EXPECT_NE(std::string_view{e.what()}.find("rewards_snapshots.lifetime_rewards holds a negative value"),
+              std::string_view::npos)
+        << e.what();
+  }
+  EXPECT_EQ(int_property(sql, "rewards_schema_version"), std::nullopt);
+  EXPECT_FALSE(has_table(sql, "currencies"));
+  EXPECT_FALSE(has_table(sql, "rewards_snapshots_oxen"));
+  EXPECT_EQ(conn.prepared_get<int>("SELECT COUNT(*) FROM rewards_snapshots WHERE amount = 150"), 1);
+  EXPECT_TRUE(conn.index_exists("delayed_payments_eth_address_idx"));
+}
+
+// Amounts are stored as minimal-length blobs, of up to 128 bits; any other stored form fails the
+// load, naming where it is.
+TEST(SQLITE, RewardsStoredAmounts)
+{
+  session::sqlite::Database sql{":memory:"};
+  std::optional<cryptonote::RewardsDB> rewardsDB;
+  rewardsDB.emplace(cryptonote::network_type::FAKECHAIN, sql);
+  auto conn = sql.conn();
+  const auto big = oxen::uint128{1u, 5u};  // 2^64 + 5
+  conn.prepared_exec("INSERT INTO rewards_snapshot_heights (height) VALUES (10)");
+  conn.prepared_exec("INSERT INTO addresses (id, address) VALUES (1, x'0123456789012345678901234567890123456789')");
+  conn.prepared_exec(
+      "INSERT INTO rewards_snapshots VALUES (10, 1, 0, x'', x'', x'', ?)",
+      oxen::to_be_minimal(big).span());
+  rewardsDB.emplace(cryptonote::network_type::FAKECHAIN, sql);
+  ASSERT_EQ(rewardsDB->get_accrued_rows().lifetime.size(), 1);
+  EXPECT_EQ(rewardsDB->get_accrued_rows().lifetime[0].second.lifetime_rewards, big);
+  rewardsDB.reset();
+
+  for (std::string_view bad : {"x'0001'", "x'0102030405060708090a0b0c0d0e0f1011'"}) {
+    conn.sql.exec("UPDATE rewards_snapshots SET lifetime_unlocked_stakes = {}"_format(bad));
+    try {
+      cryptonote::RewardsDB r(cryptonote::network_type::FAKECHAIN, sql);
+      ADD_FAILURE() << bad << " was accepted";
+    } catch (const std::exception& e) {
+      EXPECT_NE(std::string_view{e.what()}.find("Invalid stored amount in rewards_snapshots.lifetime_unlocked_stakes"),
+                std::string_view::npos)
+          << e.what();
+    }
+  }
+}
+
+// The rewards tables' foreign keys are enforced (as they are on every session::sqlite connection).
+TEST(SQLITE, RewardsForeignKeys)
+{
+  session::sqlite::Database sql{":memory:"};
+  cryptonote::RewardsDB rewardsDB(cryptonote::network_type::FAKECHAIN, sql);
+  auto conn = sql.conn();
+  EXPECT_EQ(conn.prepared_get<int>("PRAGMA foreign_keys"), 1);
+  conn.prepared_exec("INSERT INTO rewards_snapshot_heights (height) VALUES (10)");
+  conn.prepared_exec("INSERT INTO addresses (id, address) VALUES (1, x'0123456789012345678901234567890123456789')");
+  // No such address, or currency
+  EXPECT_THROW(conn.prepared_exec("INSERT INTO rewards_snapshots VALUES (10, 2, 0, x'', x'', x'', x'')"),
+               std::exception);
+  EXPECT_THROW(conn.prepared_exec("INSERT INTO rewards_snapshots VALUES (10, 1, 7, x'', x'', x'', x'')"),
+               std::exception);
+  EXPECT_THROW(conn.prepared_exec(
+                   "INSERT INTO delayed_payments VALUES (2, 0, x'01', 20, 10, 1, 0, 0, x'')"),
+               std::exception);
+  conn.prepared_exec("INSERT INTO rewards_snapshots VALUES (10, 1, 0, x'', x'', x'', x'')");
+  // A referenced address or currency can't be deleted
+  EXPECT_THROW(conn.prepared_exec("DELETE FROM addresses WHERE id = 1"), std::exception);
+  EXPECT_THROW(conn.prepared_exec("DELETE FROM currencies WHERE id = 0"), std::exception);
+  // Deleting a snapshot height deletes its rows
+  conn.prepared_exec("DELETE FROM rewards_snapshot_heights WHERE height = 10");
+  EXPECT_EQ(conn.prepared_get<int>("SELECT COUNT(*) FROM rewards_snapshots"), 0);
+}
+
+// The fixup's checksum at the hard-coded snapshot's height is that of the hard-coded snapshot.
+TEST(SQLITE, RewardsHardCodedSnapshotChecksum)
+{
+  namespace snapshots = cryptonote::snapshots;
+  // (After HF22, so the stakes and rewards are in the same units)
+  ASSERT_EQ(snapshots::height, 2'240'000);
+  auto it = std::ranges::find(snapshots::checksums, snapshots::height, &snapshots::checksum_record::height);
+  ASSERT_NE(it, snapshots::checksums.end());
+  int64_t checksum = 0;
+  for (const auto& r : snapshots::batched_payments)
+    checksum += static_cast<int64_t>(
+        (oxen::uint128{r.lifetime_unlocked_stakes} + oxen::uint128{r.lifetime_rewards}) % snapshots::CSUM_MOD);
+  EXPECT_EQ(checksum, it->checksum);
+  EXPECT_EQ(snapshots::batched_payments.size(), 1233);
 }
 
 // Snapshots are written at heights divisible by STATE_SNAPSHOT_INTERVAL and at archive heights;

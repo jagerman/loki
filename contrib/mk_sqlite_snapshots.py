@@ -5,8 +5,10 @@
 #
 # Usage: mk_sqlite_snapshots.py DB HEIGHT > src/blockchain_db/sqlite/snapshots.cpp
 #
-# DB is the oxen.db (sqlite backend) or sqlite.db (LMDB backend) of a mainnet node whose rewards are
-# known to be correct at HEIGHT; it is only opened read-only.
+# DB is the oxen.db (sqlite backend) or sqlite.db (LMDB backend) of a mainnet node, with the rewards
+# tables of the 11.7 releases (before the per-currency ones), whose rewards are known to be correct
+# at HEIGHT; it is only opened read-only.  The snapshot leaves out each row's claimable `amount`,
+# which the current tables derive from its lifetime values; this checks that it equals them.
 
 import sqlite3
 import sys
@@ -28,11 +30,17 @@ rows = conn.execute(
 ).fetchall()
 if not rows:
     sys.exit(f"{db} has no rewards snapshot at height {height}")
+# Before HF22 the stakes were in atomic units and the rewards (and so the claimable amount) in
+# milli-atomic units.
+HF22 = 1871519
+stake_factor = 1000 if height < HF22 else 1
 for r in rows:
     if len(r[0]) != 20:
         sys.exit(f"Unexpected {len(r[0])}-byte address in the snapshot at height {height}")
     if r[2] is not None:
         sys.exit(f"Unexpected payout_offset (an OXEN-era row) in the snapshot at height {height}")
+    if r[1] != r[4] * stake_factor + r[6]:
+        sys.exit(f"0x{r[0].hex()}'s amount at height {height} isn't its derived claimable amount")
 
 
 def amount(a):
@@ -55,9 +63,9 @@ const int64_t height = {height};
 static constexpr std::initializer_list<BatchedPaymentAccrued> batched_payments_impl{{
         // clang-format off"""
 )
-for addr, amt, _, locked, unlocked, liquidated, rewards in rows:
+for addr, _, _, locked, unlocked, liquidated, rewards in rows:
     print(
-        f'    {{"0x{addr.hex()}"_eth, {amount(amt)}, {amount(locked)}, {amount(unlocked)}, '
+        f'    {{"0x{addr.hex()}"_eth, {amount(locked)}, {amount(unlocked)}, '
         f"{amount(liquidated)}, {amount(rewards)}}},"
     )
 print(
