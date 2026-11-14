@@ -118,6 +118,13 @@ std::vector<oxen::uint128> block_rates(const BlockchainDB& db, uint64_t height, 
 // an increase only once it has held for all of those blocks.
 std::vector<oxen::uint128> pool_rewards(const BlockchainDB& db, uint64_t height, size_t count);
 
+// The (consensus-required) SESH reward of the HF21/22 block at `height` in `db`: the smallest
+// l2_reward of the L2_REWARD_CONSENSUS_BLOCKS blocks before it, which must be in `db`; but
+// ETH_BLS_INITIAL_REWARD for the first L2_REWARD_CONSENSUS_BLOCKS blocks from HF21 (which don't
+// have that many HF21 blocks before them), and 0 before HF21.  Throws std::out_of_range if a block
+// it needs isn't in `db`.
+uint64_t eth_consensus_reward(const BlockchainDB& db, network_type nettype, uint64_t height);
+
 // Every currency's previous rate for the block at `height`, by currency index: the rate of the last
 // (in vote order) of `votes` for it that passed in the block before, if any, and otherwise its rate
 // in that block (block_rates).  `tokens` is every currency's token as of the block before, which
@@ -1665,21 +1672,6 @@ class Blockchain {
             uint64_t& base_reward,
             uint64_t already_generated_coins,
             hf version);
-
-    /**
-     * @brief returns the (consensus-required) calculated ETH reward for the next block.
-     *
-     * This uses the smallest `l2_reward` value of the last L2_REWARD_CONSENSUS_BLOCKS blocks before
-     * `height`.  Returns 0 if given a height before the feature::ETH_BLS hard fork; returns the
-     * hard-coded ETH_BLS_INITIAL_REWARD for the initial ETH_BLS blocks; throws if any of the
-     * previous L2_REWARD_CONSENSUS_BLOCKS blocks don't exist.
-     *
-     * @param height the height of the block to query; the L2_REWARD_CONSENSUS_BLOCKS before this
-     * height must exist in the blockchain db.
-     *
-     * @return the block reward that applies for the given height.
-     */
-    uint64_t eth_consensus_reward(uint64_t height) const;
 
     /**
      * @brief reverts the blockchain to its previous state following a failed switch

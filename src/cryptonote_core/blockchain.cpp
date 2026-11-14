@@ -1913,7 +1913,8 @@ bool Blockchain::validate_block_rewards(
 
         // The block must also claim the correct (actual) block reward to be paid out at this
         // height, which is the minimum of the last 15 blocks.
-        if (auto expected_reward = eth_consensus_reward(height); b.reward != expected_reward) {
+        if (auto expected_reward = eth_consensus_reward(db(), m_nettype, height);
+            b.reward != expected_reward) {
             log::error(
                     logverify,
                     "block reward for height {} is incorrect; block has {} but expected {}",
@@ -2061,8 +2062,9 @@ bool Blockchain::validate_block_rewards(
     return true;
 }
 
-uint64_t Blockchain::eth_consensus_reward(uint64_t height) const {
-    auto eth_height = hard_fork_begins(m_nettype, feature::ETH_BLS);
+uint64_t cryptonote::eth_consensus_reward(
+        const BlockchainDB& db, network_type nettype, uint64_t height) {
+    auto eth_height = hard_fork_begins(nettype, feature::ETH_BLS);
     if (!eth_height || height < *eth_height)
         return 0;
     if (height < *eth_height + L2_REWARD_CONSENSUS_BLOCKS)
@@ -2070,7 +2072,7 @@ uint64_t Blockchain::eth_consensus_reward(uint64_t height) const {
 
     size_t count = 0;
     uint64_t min_l2_reward = std::numeric_limits<uint64_t>::max();
-    bool okay = db().for_blocks_range(
+    bool okay = db.for_blocks_range(
             height - L2_REWARD_CONSENSUS_BLOCKS,
             height - 1,
             [&count, &min_l2_reward](
@@ -2351,7 +2353,7 @@ bool Blockchain::create_block_template_internal(
             // abuse by faulty/compromised L2 providers or pulse quorums).
             auto l2r_range = l2_reward_range(height);
             b.l2_reward = std::clamp(*actual_reward, l2r_range.first, l2r_range.second);
-            b.reward = eth_consensus_reward(height);
+            b.reward = eth_consensus_reward(db(), m_nettype, height);
         } else {
             b.l2_rates = rates->expected_rates(*reading);
             b.l2_rate_votes = rates->vote_bits(*reading);
