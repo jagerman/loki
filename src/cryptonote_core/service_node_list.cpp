@@ -5887,9 +5887,18 @@ namespace {
 
 }  // namespace
 
-static void archive_state(cryptonote::BlockchainDB& db, service_node_list::state_t& state) {
+std::string serialize_state(service_node_list::state_t& state) {
     serialization::binary_string_archiver ba;
-    auto serialized = serialize_snl_directly(ba, state);
+    return serialize_snl_directly(ba, state);
+}
+
+void deserialize_state(std::string_view data, service_node_list::state_t& state) {
+    serialization::binary_string_unarchiver ar{data};
+    serialize_snl_directly(ar, state);
+}
+
+static void archive_state(cryptonote::BlockchainDB& db, service_node_list::state_t& state) {
+    auto serialized = serialize_state(state);
     // Quorum-only states are almost entirely service node pubkeys, which don't compress at all.
     db.put_service_node_archive(
             state.height,
@@ -5914,8 +5923,7 @@ static std::optional<service_node_list::state_t> parse_archived_state(
 
     service_node_list::state_t state{snl};
     try {
-        serialization::binary_string_unarchiver ar{data};
-        serialize_snl_directly(ar, state);
+        deserialize_state(data, state);
     } catch (const std::exception& e) {
         log::warning(
                 logcat,

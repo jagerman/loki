@@ -9,6 +9,7 @@
 #include "blockchain_db/sqlite/rewards_db.h"
 #include "common/uint128_format.h"
 #include "cryptonote_basic/hardfork.h"
+#include "fakechain_forks.h"
 #include "oxen_economy.h"
 
 namespace {
@@ -23,15 +24,8 @@ using oxen::uint128;
 
 constexpr auto HF23 = cryptonote::hf::hf23_larger_pulse;
 
-// Gives FAKECHAIN an HF23 at `hf23_height` for the test's duration.
-struct fakechain_forks {
-    std::vector<cryptonote::hard_fork> saved = cryptonote::fakechain_hardforks;
-    explicit fakechain_forks(uint64_t hf23_height) {
-        cryptonote::fakechain_hardforks = {
-                {cryptonote::hf::hf7, 0, 0, 0}, {HF23, 0, hf23_height, 0}};
-    }
-    ~fakechain_forks() { cryptonote::fakechain_hardforks = saved; }
-};
+using test::fakechain_forks;
+using test::hf23_at;
 
 struct split_db : cryptonote::RewardsDB {
     using RewardsDB::pending_carry;
@@ -105,7 +99,7 @@ uint128 emission(uint64_t height, uint64_t hf23_height) {
 }
 
 TEST(reward_split, one_wallet_gets_everything) {
-    fakechain_forks forks{100};
+    fakechain_forks forks{hf23_at(100)};
     harness h{99};
     const auto all = weights({{wallet(1), REWARD_WEIGHT_WHOLE}});
     uint128 fold;
@@ -123,7 +117,7 @@ TEST(reward_split, one_wallet_gets_everything) {
 }
 
 TEST(reward_split, below_the_minimum_is_carried) {
-    fakechain_forks forks{100};
+    fakechain_forks forks{hf23_at(100)};
     harness h{99};
     const auto halves =
             weights({{wallet(1), REWARD_WEIGHT_WHOLE >> 1}, {wallet(2), REWARD_WEIGHT_WHOLE >> 1}});
@@ -143,7 +137,7 @@ TEST(reward_split, below_the_minimum_is_carried) {
 }
 
 TEST(reward_split, no_payable_nodes_carries_everything) {
-    fakechain_forks forks{100};
+    fakechain_forks forks{hf23_at(100)};
     harness h{99};
     uint128 fold;
     for (int i = 0; i < 5; i++) {
@@ -164,7 +158,7 @@ TEST(reward_split, no_payable_nodes_carries_everything) {
 
 TEST(reward_split, base_emission_ends) {
     const uint64_t F = oxen::FOLD_EMISSION_FLAT_BLOCKS, T = oxen::FOLD_EMISSION_TAPER_BLOCKS;
-    fakechain_forks forks{1000};
+    fakechain_forks forks{hf23_at(1000)};
     // Starting a few blocks before the end of the taper
     harness h{1000 + F + T - 6};
     const auto all = weights({{wallet(1), REWARD_WEIGHT_WHOLE}});
@@ -180,7 +174,7 @@ TEST(reward_split, base_emission_ends) {
 }
 
 TEST(reward_split, invalid_weights_fail_the_block) {
-    fakechain_forks forks{100};
+    fakechain_forks forks{hf23_at(100)};
     harness h{99};
     ASSERT_TRUE(h.add(5'000'000'000, weights({{wallet(1), REWARD_WEIGHT_WHOLE}})));
     const auto before = h.current();
@@ -206,7 +200,7 @@ TEST(reward_split, invalid_weights_fail_the_block) {
 //   values that the height had, and adding the same blocks again gives the same values.
 TEST(reward_split, randomized_conservation_rewind_and_reload) {
     const uint64_t H23 = 1000;
-    fakechain_forks forks{H23};
+    fakechain_forks forks{hf23_at(H23)};
     harness h{H23 - 1};
     std::mt19937_64 rng{2024};
 

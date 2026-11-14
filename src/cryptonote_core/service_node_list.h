@@ -1610,6 +1610,11 @@ class service_node_list {
     pulse_entropy_feeder pulse_entropy_feed;
 };
 
+// The binary form of a state, as the stored SN states hold it (before compression), and back (which
+// throws if `data` isn't one).
+std::string serialize_state(service_node_list::state_t& state);
+void deserialize_state(std::string_view data, service_node_list::state_t& state);
+
 struct staking_components {
     crypto::public_key service_node_pubkey;
     cryptonote::account_public_address address;

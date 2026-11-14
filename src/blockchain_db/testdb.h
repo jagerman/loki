@@ -35,11 +35,11 @@
 #include <vector>
 
 #include "blockchain_db.h"
+#include "checkpoints/checkpoints.h"
 #include "cryptonote_basic/cryptonote_format_utils.h"
 #include "cryptonote_core/service_node_list.h"
 
 namespace cryptonote {
-struct checkpoint_t;
 class BaseTestDB : public cryptonote::BlockchainDB {
   public:
     BaseTestDB() {}
