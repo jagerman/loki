@@ -1664,6 +1664,87 @@ std::vector<std::pair<rewards_address, RewardsDB::wallet_info>> RewardsDB::get_a
     return result;
 }
 
+// A row's stakes still locked: staked and neither returned nor liquidated (this includes those
+// waiting in delayed payments); 0 if more came back than was staked, which only a bug elsewhere
+// makes.
+static oxen::uint128 locked_stakes(const lifetime_row& row) {
+    const auto out = row.lifetime_unlocked_stakes + row.lifetime_liquidated_stakes;
+    return out > row.lifetime_locked_stakes ? oxen::uint128{} : row.lifetime_locked_stakes - out;
+}
+
+std::vector<RewardsDB::currency_wallet_info> RewardsDB::make_currency_wallet_infos(
+        const eth::address& address,
+        uint64_t at_height,
+        const std::vector<std::optional<lifetime_row>>& rows) const {
+    const bool milli_rewards = get_network_version(nettype, at_height) < hf::hf22_eth_fixup;
+    std::vector<currency_wallet_info> result(currencies.size());
+    for (currency_index c = 0; c < currencies.size(); c++) {
+        auto& info = result[c];
+        info.currency = c;
+        info.token = currencies[c].token;
+        if (const auto& row = rows[c]) {
+            info.lifetime_locked_stakes = row->lifetime_locked_stakes;
+            info.lifetime_unlocked_stakes = row->lifetime_unlocked_stakes;
+            info.lifetime_liquidated_stakes = row->lifetime_liquidated_stakes;
+            // Rewards are milli-atomic before HF22 (as wallet_info's amounts take them, the
+            // subatomic part dropped)
+            info.lifetime_rewards = milli_rewards
+                                          ? row->lifetime_rewards / uint64_t{BATCH_REWARD_FACTOR}
+                                          : row->lifetime_rewards;
+            info.claimable = info.lifetime_unlocked_stakes + info.lifetime_rewards;
+            info.locked_stakes = locked_stakes(*row);
+        }
+    }
+    for (const auto& d : delayed) {
+        if (d.addr != address || d.height > at_height || d.payout_height <= at_height ||
+            d.currency >= result.size())
+            continue;
+        if (d.amount >= d.liquidation)
+            result[d.currency].timelocked_stakes += d.amount - d.liquidation;
+        else
+            log::error(
+                    logcat,
+                    "Internal error: delayed payment liquidation value ({}) is higher than the "
+                    "amount ({})",
+                    d.liquidation,
+                    d.amount);
+    }
+    return result;
+}
+
+std::optional<std::vector<RewardsDB::currency_wallet_info>> RewardsDB::currency_wallet_infos(
+        const eth::address& address, uint64_t at_height) const {
+    std::shared_lock lock{mutex};
+    std::vector<std::optional<lifetime_row>> rows(currencies.size());
+    for (currency_index c = 0; c < currencies.size(); c++) {
+        auto l = lifetime.lookup(lifetime_key{address, c}, at_height);
+        if (!l.known)
+            return std::nullopt;
+        rows[c] = std::move(l.row);
+    }
+    return make_currency_wallet_infos(address, at_height, rows);
+}
+
+std::vector<std::pair<eth::address, std::vector<RewardsDB::currency_wallet_info>>>
+RewardsDB::all_currency_wallet_infos() const {
+    std::shared_lock lock{mutex};
+    const auto h = lifetime.newest();
+    std::map<eth::address, std::vector<std::optional<lifetime_row>>> rows;
+    lifetime.for_each(h, [&](const lifetime_key& key, const lifetime_row& row) {
+        if (const auto* eth = std::get_if<eth::address>(&key.address)) {
+            auto& r = rows[*eth];
+            r.resize(currencies.size());
+            if (key.currency < r.size())
+                r[key.currency] = row;
+        }
+    });
+    std::vector<std::pair<eth::address, std::vector<currency_wallet_info>>> result;
+    result.reserve(rows.size());
+    for (const auto& [addr, r] : rows)
+        result.emplace_back(addr, make_currency_wallet_infos(addr, h, r));
+    return result;
+}
+
 std::optional<std::vector<claim_balance>> RewardsDB::claim_balances(
         const eth::address& address, uint64_t at_height) const {
     std::shared_lock lock{mutex};
@@ -1918,14 +1999,6 @@ currency_index RewardsDB::stake_currency(const eth::address& staking_token) cons
             return c;
     throw std::logic_error{
             "Internal error: staking token {} isn't a reward currency"_format(staking_token)};
-}
-
-// A row's stakes still locked: staked and neither returned nor liquidated (this includes those
-// waiting in delayed payments); 0 if more came back than was staked, which only a bug elsewhere
-// makes.
-static oxen::uint128 locked_stakes(const lifetime_row& row) {
-    const auto out = row.lifetime_unlocked_stakes + row.lifetime_liquidated_stakes;
-    return out > row.lifetime_locked_stakes ? oxen::uint128{} : row.lifetime_locked_stakes - out;
 }
 
 void RewardsDB::submit_stakes_metadata(const service_nodes::block_add_result& block_add) {

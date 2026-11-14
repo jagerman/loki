@@ -245,6 +245,34 @@ class RewardsDB {
     // The values of every address with any, at the current height.
     std::vector<std::pair<rewards_address, wallet_info>> get_all_accrued_rewards() const;
 
+    // An ETH address's accrued values in one reward currency, all atomic.
+    struct currency_wallet_info {
+        currency_index currency = SESH_CURRENCY;
+        eth::address token;
+        // What it may claim over all time: its unlocked stakes and its rewards
+        oxen::uint128 claimable;
+        oxen::uint128 lifetime_locked_stakes;
+        oxen::uint128 lifetime_unlocked_stakes;
+        oxen::uint128 lifetime_rewards;
+        oxen::uint128 lifetime_liquidated_stakes;
+        // Staked and neither returned nor liquidated (including timelocked_stakes); 0 if more came
+        // back than was staked, which only a bug elsewhere makes
+        oxen::uint128 locked_stakes;
+        // Returned by exits but held back in delayed payments (less their liquidation) until their
+        // payout height
+        oxen::uint128 timelocked_stakes;
+
+        bool operator==(const currency_wallet_info&) const = default;
+    };
+    // `address`'s values at `at_height` in every currency, by currency index: all 0 for a currency
+    // in which it has none.  nullopt if the height isn't held.
+    std::optional<std::vector<currency_wallet_info>> currency_wallet_infos(
+            const eth::address& address, uint64_t at_height) const;
+    // Every ETH address with values in any currency, with those of every currency, at the current
+    // height.
+    std::vector<std::pair<eth::address, std::vector<currency_wallet_info>>>
+    all_currency_wallet_infos() const;
+
     // `address`'s claim_balance at `at_height` in every currency where it isn't 0, ascending by
     // token address (which isn't currency index order); nullopt if the height isn't held.  Only for
     // a height from HF22, where every lifetime value is atomic.
@@ -438,6 +466,13 @@ class RewardsDB {
 
     // The rows of `addr` at `at_height`; nullopt if they are unknown (the height isn't held).
     std::optional<address_rows> rows_at(const rewards_address& addr, uint64_t at_height) const;
+
+    // The currency_wallet_infos of `address` from its rows at `at_height` (one per currency,
+    // nullopt for none); the caller holds (at least) a shared lock.
+    std::vector<currency_wallet_info> make_currency_wallet_infos(
+            const eth::address& address,
+            uint64_t at_height,
+            const std::vector<std::optional<lifetime_row>>& rows) const;
 
     wallet_info make_wallet_info(
             uint64_t at_height,

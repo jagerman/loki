@@ -43,6 +43,7 @@
 #include "cryptonote_core/oxen_name_system.h"
 
 #include "../rewards_db_test.h"
+#include "fakechain_forks.h"
 
 namespace {
 
@@ -855,6 +856,103 @@ TEST(SQLITE, RewardsClaimBalances)
   ASSERT_TRUE(claim);
   EXPECT_TRUE(claim->empty());
   EXPECT_FALSE(rewardsDB.claim_balances(a, rewardsDB.height + 1000));
+}
+
+// An address's per-currency wallet info: every currency, 0 where it has nothing; FOLD-scale
+// amounts; a FOLD delayed payment counted as timelocked in FOLD; SESH's agreeing with the SESH
+// wallet_info.
+TEST(SQLITE, RewardsCurrencyWalletInfos)
+{
+  using cryptonote::FOLD_CURRENCY;
+  using cryptonote::SESH_CURRENCY;
+  // At HF22 throughout, where rewards are atomic (before it, milli-atomic)
+  test::fakechain_forks forks{{{cryptonote::hf::hf22_eth_fixup, 0, 0, 0}}};
+  test::RewardsDBTest rewardsDB(cryptonote::network_type::FAKECHAIN, ":memory:");
+  const auto& netconf = cryptonote::get_config(cryptonote::network_type::FAKECHAIN);
+  const auto sesh = tools::make_from_hex_guts<eth::address>(netconf.ETHEREUM_SESH_TOKEN);
+  const auto fold = tools::make_from_hex_guts<eth::address>(netconf.ETHEREUM_FOLD_TOKEN);
+  const oxen::uint128 e18 = 1'000'000'000'000'000'000u;
+  eth::address a{}, b{};
+  a.data_[0] = 0xa;
+  b.data_[0] = 0xb;
+
+  // a: SESH stake and rewards; a FOLD stake partly returned, and an exit waiting in delayed payments
+  service_nodes::block_add_result locked{};
+  locked.locked_stakes.push_back({.addr = a, .amount = 20'000'000'000'000u});
+  locked.locked_stakes.push_back({.addr = a, .staking_token = fold, .amount = e18 * 25'000u});
+  rewardsDB.submit_stakes_metadata(locked);
+  cryptonote::block_payments rewards;
+  rewards[a].amount = cryptonote::reward_money::from_coin(70);
+  rewardsDB.add_sn_rewards(cryptonote::hf::hf22_eth_fixup, rewards);
+  cryptonote::stake_returns returns;
+  returns[{a, FOLD_CURRENCY}] = {.amount = e18 * 5'000u, .liquidation = 3u};
+  rewardsDB.add_stake_returns(returns);
+  std::vector<service_nodes::delayed_stake> exits(1);
+  exits[0].stake = {.addr = a, .staking_token = fold, .amount = e18 * 20'000u,
+                    .liquidation = 11u, .block_height = 9, .tx_index = 0, .contributor_index = 0};
+  exits[0].payout_height = 1000;
+  rewardsDB.add_delayed_payments(exits, rewardsDB.height + 1);
+  // b: SESH rewards only
+  rewards.clear();
+  rewards[b].amount = cryptonote::reward_money::from_coin(5);
+  rewardsDB.add_sn_rewards(cryptonote::hf::hf22_eth_fixup, rewards);
+  rewardsDB.publish_block();
+
+  auto infos = rewardsDB.currency_wallet_infos(a, rewardsDB.height);
+  ASSERT_TRUE(infos);
+  ASSERT_EQ(infos->size(), 2u);
+  const auto& s = (*infos)[SESH_CURRENCY];
+  const auto& f = (*infos)[FOLD_CURRENCY];
+  EXPECT_EQ(s.token, sesh);
+  EXPECT_EQ(s.claimable, 70u);
+  EXPECT_EQ(s.lifetime_locked_stakes, 20'000'000'000'000u);
+  EXPECT_EQ(s.locked_stakes, 20'000'000'000'000u);
+  EXPECT_EQ(s.timelocked_stakes, 0u);
+  EXPECT_EQ(f.token, fold);
+  EXPECT_EQ(f.lifetime_locked_stakes, e18 * 25'000u);
+  EXPECT_EQ(f.lifetime_unlocked_stakes, e18 * 5'000u - 3u);
+  EXPECT_EQ(f.lifetime_liquidated_stakes, 3u);
+  EXPECT_EQ(f.claimable, e18 * 5'000u - 3u);
+  EXPECT_EQ(f.locked_stakes, e18 * 20'000u);
+  EXPECT_EQ(f.timelocked_stakes, e18 * 20'000u - 11u);
+
+  // SESH's agrees with the (SESH) wallet_info
+  const auto w = rewardsDB.get_accrued_rewards(a);
+  EXPECT_EQ(s.claimable, w.amount.to_coin());
+  EXPECT_EQ(s.lifetime_rewards, w.lifetime_rewards.to_coin());
+  EXPECT_EQ(s.locked_stakes, w.locked_stakes.to_coin());
+
+  // A currency it has nothing in is all zeros
+  auto infos_b = rewardsDB.currency_wallet_infos(b, rewardsDB.height);
+  ASSERT_TRUE(infos_b);
+  EXPECT_EQ((*infos_b)[SESH_CURRENCY].claimable, 5u);
+  EXPECT_EQ((*infos_b)[FOLD_CURRENCY],
+            (cryptonote::RewardsDB::currency_wallet_info{.currency = FOLD_CURRENCY, .token = fold}));
+
+  auto all = rewardsDB.all_currency_wallet_infos();
+  ASSERT_EQ(all.size(), 2u);
+  for (const auto& [addr, i] : all)
+    EXPECT_EQ(i, addr == a ? *infos : *infos_b);
+
+  EXPECT_FALSE(rewardsDB.currency_wallet_infos(a, rewardsDB.height + 1000));
+}
+
+// Before HF22 the stored rewards are milli-atomic, and come out atomic, as the wallet_info's do
+TEST(SQLITE, RewardsCurrencyWalletInfosBeforeHF22)
+{
+  test::fakechain_forks forks{{{cryptonote::hf::hf21_eth, 0, 0, 0}}};
+  test::RewardsDBTest rewardsDB(cryptonote::network_type::FAKECHAIN, ":memory:");
+  eth::address a{};
+  a.data_[0] = 0xa;
+  cryptonote::block_payments rewards;
+  rewards[a].amount = cryptonote::reward_money::from_coin(70);
+  rewardsDB.add_sn_rewards(cryptonote::hf::hf21_eth, rewards);
+  rewardsDB.publish_block();
+  auto infos = rewardsDB.currency_wallet_infos(a, rewardsDB.height);
+  ASSERT_TRUE(infos);
+  EXPECT_EQ((*infos)[cryptonote::SESH_CURRENCY].lifetime_rewards, 70u);
+  EXPECT_EQ((*infos)[cryptonote::SESH_CURRENCY].claimable,
+            rewardsDB.get_accrued_rewards(a).amount.to_coin());
 }
 
 TEST(SQLITE, AddressModulus)
