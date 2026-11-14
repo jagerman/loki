@@ -6,6 +6,7 @@
 #include "common/format.h"
 #include "common/uint128_format.h"
 #include "cryptonote_basic/cryptonote_format_utils.h"
+#include "cryptonote_basic/hardfork.h"
 #include "cryptonote_core/ethereum_transactions.h"
 #include "l2_tracker/l2_tracker.h"
 
@@ -95,6 +96,15 @@ std::vector<oxen::uint128> rate_context::expected_rates(
     return rates;
 }
 
+bool in_sesh_window(network_type nettype, uint64_t height) {
+    auto hf23 = hard_fork_begins(nettype, feature::CURRENCY_RATES);
+    return hf23 && height >= *hf23 && height - *hf23 < SESH_OVERRIDE_BLOCKS;
+}
+
+bool rate_context::sesh_overridden(const eth::address& token) const {
+    return sesh_window && tokens.size() > SESH_CURRENCY && token == tokens[SESH_CURRENCY];
+}
+
 oxen::uint128 rate_context::prev_of(const eth::address& token) const {
     auto it = std::ranges::find(tokens, token);
     return it == tokens.end() ? oxen::uint128{} : prev[it - tokens.begin()];
@@ -102,6 +112,8 @@ oxen::uint128 rate_context::prev_of(const eth::address& token) const {
 
 std::optional<oxen::uint128> rate_context::reading_of(
         std::span<const eth::currency_rate> reading, const eth::address& token) const {
+    if (sesh_overridden(token))
+        return oxen::uint128{};
     if (auto it = std::ranges::find(reading, token, &eth::currency_rate::token);
         it != reading.end())
         return it->per_block;
@@ -114,9 +126,11 @@ std::vector<eth::currency_rate> rate_context::token_readings(
         std::span<const eth::currency_rate> reading) const {
     std::vector<eth::currency_rate> result;
     for (const auto& t : tokens)
-        result.push_back({t, *reading_of(reading, t)});
+        if (!sesh_overridden(t))
+            result.push_back({t, *reading_of(reading, t)});
     for (const auto& r : reading)
-        if (std::ranges::find(result, r.token, &eth::currency_rate::token) == result.end()) {
+        if (!sesh_overridden(r.token) &&
+            std::ranges::find(result, r.token, &eth::currency_rate::token) == result.end()) {
             const auto rate = *reading_of(reading, r.token);
             if (rate_vote_valid(r.token, rate, tokens))
                 result.push_back({r.token, rate});

@@ -2138,6 +2138,7 @@ rate_context Blockchain::next_block_rate_context() {
     ctx.tokens = rewards_db().currency_tokens();
     ctx.votes = service_node_list.next_block_rate_votes();
     ctx.prev = previous_rates(*m_db, m_db->height(), ctx.tokens, ctx.votes);
+    ctx.sesh_window = in_sesh_window(m_nettype, m_db->height());
     return ctx;
 }
 

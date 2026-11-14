@@ -53,6 +53,7 @@
 #include "blockchain_db/history.h"
 #include "blockchain_db/sqlite/rewards_db.h"
 #include "bls/bls_crypto.h"
+#include "common/guts.h"
 #include "common/i18n.h"
 #include "common/lock.h"
 #include "common/random.h"
@@ -4584,6 +4585,12 @@ void service_node_list::state_t::block_updater::process_transactions() {
                     throw std::runtime_error{"Invalid pool rate vote tx {}: {}"_format(
                             cryptonote::get_transaction_hash(tx),
                             hf_version < feature::CURRENCY_RATES ? "before HF23"s : fail)};
+                if (cryptonote::in_sesh_window(nettype, block.get_height()) &&
+                    vote.token == tools::make_from_hex_guts<eth::address>(
+                                          get_config(nettype).ETHEREUM_SESH_TOKEN))
+                    throw std::runtime_error{
+                            "Invalid pool rate vote tx {}: no vote for SESH is valid in the SESH "
+                            "window"_format(cryptonote::get_transaction_hash(tx))};
                 log::debug(logcat, "Processing new pool rate vote {}", vote.to_string());
                 cryptonote::add_proposal(
                         state.rate_votes,

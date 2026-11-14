@@ -158,6 +158,10 @@ bool rate_vote_valid(
 // the main chain only, where `tokens` follows the chain: an alt chain may have its own currencies.)
 void check_rate_vote_txs(std::span<const transaction> txs, std::span<const eth::address> tokens);
 
+// Whether the block at `height` is in the SESH window: one of the first SESH_OVERRIDE_BLOCKS from
+// the first HF23 block.
+bool in_sesh_window(network_type nettype, uint64_t height);
+
 // What the rates of the next block go by.
 struct rate_context {
     // Each currency's token address, by currency index.
@@ -167,6 +171,9 @@ struct rate_context {
     std::vector<oxen::uint128> prev;
     // The pool rate votes of the SN list state as of the block before.
     rate_votes votes;
+    // Whether the next block is in_sesh_window: then SESH reads as 0 whatever the pool reports,
+    // and no pool rate vote may propose a rate for it.
+    bool sesh_window = false;
 
     // The l2_rates that the next block must have for `reading`, the pool's reading at the slot of
     // the block's l2_height: each currency's reading_of, clamped into rate_step_range of its
@@ -174,17 +181,19 @@ struct rate_context {
     // them.)
     std::vector<oxen::uint128> expected_rates(std::span<const eth::currency_rate> reading) const;
 
-    // The reading of `token` in `reading`, the pool's reading: its rate there if the reading lists
-    // it (of a token listed more than once, the first); otherwise 0 if it is a currency (one the
-    // pool no longer reports is read as reporting 0); otherwise none.
+    // The reading of `token` in `reading`, the pool's reading: 0 for SESH in the SESH window;
+    // otherwise its rate there if the reading lists it (of a token listed more than once, the
+    // first); otherwise 0 if it is a currency (one the pool no longer reports is read as reporting
+    // 0); otherwise none.
     std::optional<oxen::uint128> reading_of(
             std::span<const eth::currency_rate> reading, const eth::address& token) const;
 
     // The rates that pool rate votes in the next block may propose for `reading`, the pool's
     // reading at the slot of the block's l2_height: each token's reading_of, for every currency
     // in index order, then each token only the reading lists in the reading's order, except a
-    // token that isn't a currency at 0 (as rate_vote_valid refuses a vote of 0 for one).  The
-    // producer policy proposes from these, and a pulse validator signs only these.
+    // token that isn't a currency at 0 (as rate_vote_valid refuses a vote of 0 for one) and, in
+    // the SESH window, SESH (as no vote for it is valid there).  The producer policy proposes from
+    // these, and a pulse validator signs only these.
     std::vector<eth::currency_rate> token_readings(
             std::span<const eth::currency_rate> reading) const;
 
@@ -204,6 +213,9 @@ struct rate_context {
   private:
     // `token`'s previous rate: 0 if it isn't a currency.
     oxen::uint128 prev_of(const eth::address& token) const;
+
+    // Whether `token` is SESH and the next block is in the SESH window.
+    bool sesh_overridden(const eth::address& token) const;
 };
 
 }  // namespace cryptonote

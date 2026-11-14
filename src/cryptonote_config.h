@@ -120,6 +120,13 @@ using currency_index = uint32_t;
 inline constexpr currency_index SESH_CURRENCY = 0;
 inline constexpr currency_index FOLD_CURRENCY = 1;
 
+// For this many blocks from the first HF23 block (30 days), SESH reads as 0 whatever the pool
+// reports, and no pool rate vote for it is valid: a stop-gap against a vote bringing SESH rewards
+// back should they not be disabled in the pool at HF23 as intended.  It ends only so that a pool
+// still not fixed by then makes itself obvious.  The same on every network (the test networks test
+// with other currencies).
+inline constexpr uint64_t SESH_OVERRIDE_BLOCKS = 21'600;
+
 // The maximum relative increase in l2_reward allowed from one block to the next.  If the true
 // l2_reward of a block is higher than this (relative to the previous block) then this cap applies
 // to the value broadcast to the blockchain.  The value is the denominator, N, that determines the

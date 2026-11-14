@@ -58,7 +58,12 @@ struct vote_driver : sn_state_driver {
     rates prev() const { return previous_rates(state.height + 1, state); }
 
     // What the next block's rates go by, as Blockchain::next_block_rate_context gives it.
-    cryptonote::rate_context ctx() const { return {tokens, prev(), votes()}; }
+    cryptonote::rate_context ctx() const {
+        return {tokens,
+                prev(),
+                votes(),
+                cryptonote::in_sesh_window(cryptonote::network_type::FAKECHAIN, state.height + 1)};
+    }
 
     // The next block as a producer following the policy makes it for `reading`: its rates the
     // expected ones, its votes truthful, and its proposals (pool rate vote transactions, for the
@@ -700,6 +705,103 @@ TEST(rate_votes, unlisted_end_to_end) {
     // ...and the next pays nothing
     EXPECT_EQ(d.add(d.policy_block(rd, txs), txs).payouts[FOLD], uint128{});
     EXPECT_TRUE(d.ctx().proposals(rd, 30).empty());
+}
+
+// In the SESH window SESH reads as 0 whatever the pool reports, so its expected rate steps
+// towards 0 and votes on it go by 0, and no vote may propose a rate for it; out of it, SESH is like
+// any other currency.
+TEST(rate_votes, sesh_window_reading) {
+    vote_driver d;
+    const auto sesh = d.tokens[cryptonote::SESH_CURRENCY];
+    const uint128 R{1'000'000'000'000u};
+    const reading rd{{sesh, R * 3}, {d.fold(), 0u}};
+    cryptonote::rate_context in{d.tokens, {R, 0u}, {}, true}, out{d.tokens, {R, 0u}, {}, false};
+    using r = std::vector<eth::currency_rate>;
+
+    EXPECT_EQ(in.reading_of(rd, sesh), uint128{});
+    EXPECT_EQ(out.reading_of(rd, sesh), R * 3);
+    EXPECT_EQ(in.token_readings(rd), (r{{d.fold(), 0u}}));
+    EXPECT_EQ(out.token_readings(rd), (r{{sesh, R * 3}, {d.fold(), 0u}}));
+    EXPECT_EQ(in.proposals(rd, 30), r{});
+    EXPECT_EQ(out.proposals(rd, 30), (r{{sesh, R * 3}}));
+    EXPECT_EQ(in.expected_rates(rd), (rates{R - R / 25000, 0u}));
+    EXPECT_EQ(out.expected_rates(rd), (rates{R + R / 50000, 0u}));
+    // A vote for SESH at 2R (which can't be pending in the window, but shows what it reads):
+    // against 0, 2R isn't closer than R; against the pool's 3R, it is
+    in.votes[txid(1)] = out.votes[txid(1)] = {.token = sesh, .rate = R * 2};
+    EXPECT_EQ(in.vote_bits(rd), std::vector{false});
+    EXPECT_EQ(out.vote_bits(rd), std::vector{true});
+}
+
+// In the SESH window a pulse validator signs no proposal for SESH (and so a template takes none),
+// not even one of exactly 0, which its reading would be; out of it, one of exactly its reading.
+TEST(rate_votes, sesh_window_signing) {
+    vote_driver d;
+    const auto sesh = d.tokens[cryptonote::SESH_CURRENCY];
+    const uint128 R{1'000'000'000'000u};
+    const cryptonote::rate_context in{d.tokens, {0u, 0u}, {}, true},
+            out{d.tokens, {0u, 0u}, {}, false};
+    auto acceptable = [&](const cryptonote::rate_context& rc, const reading& rd, const uint128& x) {
+        return pulse::rate_proposal_acceptable(
+                rate_vote_event(42, 1000, sesh, x), 42, 1000, rc.token_readings(rd));
+    };
+    EXPECT_FALSE(acceptable(in, reading{{sesh, R}}, 0u));
+    EXPECT_FALSE(acceptable(in, reading{{sesh, R}}, R));
+    EXPECT_FALSE(acceptable(in, reading{}, 0u));
+    EXPECT_TRUE(acceptable(out, reading{{sesh, R}}, R));
+    EXPECT_FALSE(acceptable(out, reading{{sesh, R}}, 0u));
+    EXPECT_TRUE(acceptable(out, reading{}, 0u));
+}
+
+// The SESH window covers the first SESH_OVERRIDE_BLOCKS HF23 blocks: in its last two blocks a pool
+// rate vote for SESH is invalid, a nonzero SESH rate fails the ordinary rate check, and the policy
+// makes no SESH proposal (nor does a pulse validator sign one); in the first block after it, the
+// vote is valid and the policy proposes it.
+TEST(rate_votes, sesh_window_boundaries) {
+    vote_driver d;
+    constexpr auto nettype = cryptonote::network_type::FAKECHAIN;
+    const uint64_t end = HF23_HEIGHT + cryptonote::SESH_OVERRIDE_BLOCKS;
+    EXPECT_FALSE(cryptonote::in_sesh_window(nettype, HF23_HEIGHT - 1));
+    EXPECT_TRUE(cryptonote::in_sesh_window(nettype, HF23_HEIGHT));
+    d.add_until(end - 3);
+    const auto sesh = d.tokens[cryptonote::SESH_CURRENCY];
+    const uint128 R{1'000'000'000'000u};
+    const reading rd{{sesh, R}};
+    const auto chain_id = cryptonote::get_config(nettype).ETHEREUM_CHAIN_ID;
+    std::vector<cryptonote::transaction> txs;
+    for (uint64_t height : {end - 2, end - 1, end}) {
+        SCOPED_TRACE("height HF23 + " + std::to_string(height - HF23_HEIGHT));
+        const bool window = height < end;
+        auto b = d.block(true);
+        ASSERT_EQ(b.get_height(), height);
+        EXPECT_EQ(cryptonote::in_sesh_window(nettype, height), window);
+
+        const auto vote_tx = proposal(sesh, R);
+        auto state = d.state;
+        if (window)
+            EXPECT_THROW(d.add_to(state, d.block(true, {vote_tx}), {vote_tx}), std::runtime_error);
+        else
+            EXPECT_NO_THROW(d.add_to(state, d.block(true, {vote_tx}), {vote_tx}));
+
+        auto nonzero = b;
+        nonzero.l2_rates[cryptonote::SESH_CURRENCY] = 1u;
+        state = d.state;
+        EXPECT_THROW(d.add_to(state, nonzero), std::runtime_error);
+
+        const auto rc = d.ctx();
+        EXPECT_EQ(rc.sesh_window, window);
+        EXPECT_EQ(
+                pulse::rate_proposal_acceptable(
+                        rate_vote_event(chain_id, b.l2_height, sesh, R),
+                        chain_id,
+                        b.l2_height,
+                        rc.token_readings(rd)),
+                !window);
+        auto pb = d.policy_block(rd, txs);
+        EXPECT_EQ(txs.size(), window ? 0 : 1);
+        ASSERT_NO_THROW(d.add(pb, txs));
+    }
+    EXPECT_EQ(d.votes().size(), 1);
 }
 
 }  // namespace
