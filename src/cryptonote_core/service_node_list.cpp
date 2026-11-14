@@ -250,6 +250,7 @@ static std::optional<service_node_list::state_t> parse_archived_state(
         std::string_view data, service_node_list* snl, uint64_t height);
 static std::optional<service_node_list::state_t> load_archived_state(
         const cryptonote::BlockchainDB& db, service_node_list* snl, uint64_t height);
+static bool has_full_state(const cryptonote::BlockchainDB& db, uint64_t height);
 static std::optional<service_node_list::state_t> find_restorable_state(
         const cryptonote::BlockchainDB& db,
         service_node_list* snl,
@@ -4971,7 +4972,13 @@ block_add_result service_node_list::process_block(
                 !full &&
                 ((m_state.height >= keep_quorum_min && m_state.height <= keep_quorum_max) ||
                  m_full_history);
-        const bool store = full || quorums_only;
+        // A quorums-only state never replaces the full state that store_state_snapshot stored at a
+        // snapshot height: that has the height's quorums too, and is what a restart or a rewind
+        // past memory restores from.
+        const bool keep_full = quorums_only && states_in_db() &&
+                               m_state.height % STATE_SNAPSHOT_INTERVAL == 0 &&
+                               has_full_state(blockchain.db(), m_state.height);
+        const bool store = (full || quorums_only) && !keep_full;
 
         // NOTE: During a rescan, don't bother archiving states that will have been culled by the
         // time the rescan reaches the top of the chain.
@@ -6067,12 +6074,18 @@ static void archive_state(cryptonote::BlockchainDB& db, service_node_list::state
             state.only_loaded_quorums);
 }
 
+// Whether a stored state is a full one: those are stored zstd-compressed, and quorums-only ones
+// raw. (A serialized state begins with its small version varint, so it can't be mistaken for the
+// start of a zstd frame.)
+static bool is_full_state_blob(std::string_view data) {
+    return data.size() >= 4 &&
+           oxenc::load_little_to_host<uint32_t>(data.data()) == ZSTD_MAGICNUMBER;
+}
+
 static std::optional<service_node_list::state_t> parse_archived_state(
         std::string_view data, service_node_list* snl, uint64_t height) {
-    // A serialized state begins with its (small) version varint, so it can't be mistaken for the
-    // start of a zstd frame.
     std::optional<std::string> inflated;
-    if (data.size() >= 4 && oxenc::load_little_to_host<uint32_t>(data.data()) == ZSTD_MAGICNUMBER) {
+    if (is_full_state_blob(data)) {
         inflated = zstd_decompress(data);
         if (!inflated) {
             log::warning(logcat, "Failed to decompress archived SN state at height {}", height);
@@ -6093,6 +6106,12 @@ static std::optional<service_node_list::state_t> parse_archived_state(
         return std::nullopt;
     }
     return state;
+}
+
+// Whether the state stored at `height` is a full one.
+static bool has_full_state(const cryptonote::BlockchainDB& db, uint64_t height) {
+    auto data = db.get_service_node_archive(height);
+    return data && is_full_state_blob(*data);
 }
 
 static std::optional<service_node_list::state_t> load_archived_state(

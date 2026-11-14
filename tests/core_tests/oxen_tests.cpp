@@ -508,6 +508,17 @@ bool oxen_quorum_history::generate(std::vector<test_event_entry>& events)
           return false;
         }
       }
+      // The quorums stored for each height don't replace the full state stored at a snapshot
+      // height, so the newest snapshot below the top can still be restored from.
+      if (db.sqlite_database()) {
+        const uint64_t snapshot = (top - 1) - (top - 1) % service_nodes::STATE_SNAPSHOT_INTERVAL;
+        auto newest = db.get_newest_full_service_node_archive(top - 1);
+        if (!newest || newest->first != snapshot) {
+          oxen::log::error(logcat, "[{}] newest full state below {} is at {}, not {}", perr_context, top,
+              newest ? std::to_string(newest->first) : "none", snapshot);
+          return false;
+        }
+      }
       // Before the history was asked for, the stored quorums were dropped as usual once the states
       // they were kept for had been.
       const uint64_t before = enabled - 250;
