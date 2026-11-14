@@ -38,7 +38,6 @@ oxen_add_library(common
   i18n.cpp
   ipv4.cpp
   json_binary_proxy.cpp
-  oxen.cpp
   notify.cpp
   password.cpp
   random.cpp

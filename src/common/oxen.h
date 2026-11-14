@@ -34,8 +34,6 @@
 
 #define OXEN_RPC_DOC_INTROSPECT
 namespace oxen {
-double round(double);
-double exp2(double);
 
 template <typename lambda_t>
 struct deferred {
