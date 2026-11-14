@@ -4377,7 +4377,10 @@ bool simple_wallet::close_wallet() {
             std::unique_lock lock{m_idle_mutex};
             m_idle_cond.notify_one();
         }
-        m_idle_thread.join();
+        // Only the interactive mode (run) starts the idle thread: a command given on the command
+        // line runs without it.
+        if (m_idle_thread.joinable())
+            m_idle_thread.join();
     }
 
     bool r = m_wallet->deinit();
