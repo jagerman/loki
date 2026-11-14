@@ -327,6 +327,8 @@ class RewardsDB {
         oxen_changes oxen;
         carry_changes carry;
         std::vector<delayed_payment> delayed;
+        // The currencies that the block's passing pool rate votes create, in index order.
+        std::vector<currency_row> currencies;
     };
 
     // In-memory state, which `mutex` guards.  The histories always hold the same heights.

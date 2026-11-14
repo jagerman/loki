@@ -51,6 +51,7 @@
 #include "cryptonote_basic/cryptonote_basic_impl.h"
 #include "cryptonote_basic/hardfork.h"
 #include "cryptonote_config.h"
+#include "cryptonote_core/currency_rates.h"
 #include "cryptonote_core/ethereum_transactions.h"
 #include "cryptonote_core/operator_fee.h"
 #include "cryptonote_core/service_node_quorum_cop.h"
@@ -513,6 +514,8 @@ struct block_add_result {
     std::shared_ptr<const cryptonote::reward_weights> reward_weights;
     // From HF23, the pool reward of every reward currency in the block, by currency index.
     std::vector<oxen::uint128> payouts;
+    // From HF23, the pool rate votes that passed in the block, in vote order.
+    std::vector<cryptonote::passed_vote> passed_votes;
     std::vector<eth_stake> locked_stakes;
     std::vector<eth_stake> purged_stakes;
     std::vector<delayed_stake> exited_stakes;
@@ -1115,18 +1118,6 @@ class service_node_list {
         uint32_t confirmations;
         uint32_t denials;
 
-        // Basis for confirmation points.  A initial inclusion or follow-up confirmation or denial
-        // gets this value divided by (R+1), where R is the round number (e.g. R=0 is the initial
-        // quorum; R=3 is the third backup quorum).
-        //
-        // The specific value here is the smallest number divisible by all integers from 1 to 10 so
-        // that there is no integer precision loss of scores up to the first 10 quorum rounds.  (It
-        // could go higher -- 219060189739591200 is divisible by all integers up to 42 without
-        // leading to overflow --  but doing so increases serialized size and having some small
-        // precision loss in backup quorum votes (especially beyond the first few rounds) really
-        // doesn't matter that much.
-        static constexpr uint32_t FULL_SCORE = 2 * 3 * 2 * 5 * 7 * 2 * 3;
-
         // Resolution rules:
         //
         // - we require at least 5 more (full) votes for the winning side than the losing side
@@ -1134,7 +1125,7 @@ class service_node_list {
         //   majority of votes)
         // - we require that it be resolved within 30 blocks, otherwise it loses (regarldess of the
         //   votes).
-        static constexpr uint32_t MIN_FINALIZED_DIFFERENCE = FULL_SCORE * 5;
+        static constexpr uint32_t MIN_FINALIZED_DIFFERENCE = cryptonote::L2_VOTE_FULL_SCORE * 5;
         static constexpr uint32_t MIN_FINALIZED_RATIO = 2;
         static constexpr uint64_t MAX_VOTING_BLOCKS = 30;
 
@@ -1175,7 +1166,10 @@ class service_node_list {
                 uint64_t height = 0, uint32_t confirmations = 0, uint32_t denials = 0) :
                 height_added{height}, confirmations{confirmations}, denials{denials} {}
         unconfirmed_l2_tx(uint64_t height, const cryptonote::pulse_header& pulse) :
-                unconfirmed_l2_tx{height, FULL_SCORE / (static_cast<uint32_t>(pulse.round) + 1)} {}
+                unconfirmed_l2_tx{
+                        height,
+                        cryptonote::L2_VOTE_FULL_SCORE / (static_cast<uint32_t>(pulse.round) + 1)} {
+        }
 
         template <class Archive>
         void serialize_object(Archive& ar) {
@@ -1225,6 +1219,9 @@ class service_node_list {
         // An overridden staking requirement from the L2 contract (after confirmations); if 0 then
         // the default staking requirement applies.
         uint64_t staking_requirement{0};
+
+        // From HF23: the pool rate votes still pending, and those that passed in this block.
+        cryptonote::rate_votes rate_votes;
 
         service_node_list* sn_list;
 
@@ -1376,6 +1373,11 @@ class service_node_list {
                 const confirm_metadata& confirm);
         confirm_result process_confirmed_event(
                 const eth::event::ServiceNodePurge& purge, const confirm_metadata& confirm);
+        // Pool rate votes have a tally of their own (currency_rates), never this one.
+        confirm_result process_confirmed_event(
+                const eth::event::PoolRateVote&, const confirm_metadata&) {
+            throw std::logic_error{"Internal error: a pool rate vote among the L2 state changes"};
+        }
         confirm_result process_confirmed_event(
                 const std::monostate&,  // do-nothing fallback for "not an event" variant
                 const confirm_metadata&) {
@@ -1463,6 +1465,9 @@ class service_node_list {
      * @returns vector of votes
      */
     std::vector<bool> l2_pending_state_votes() const;
+
+    // The pool rate votes as of the current block: those pending, and those that passed in it.
+    cryptonote::rate_votes next_block_rate_votes() const;
 
     /**
      * @brief returns the current staking requirement.

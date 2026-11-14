@@ -2190,6 +2190,12 @@ struct GET_SERVICE_NODE_STATUS : NO_ARGS {
 ///   - SN info (see below)
 ///   - common fields (see below)
 ///
+/// - `pool_rate_votes` -- array of pool rate votes (from HF23) in the mempool, each a block
+///   producer's proposal that a currency's reward rate change.  Each element contains fields:
+///   - `token` -- the currency's token address.
+///   - `rate` -- the proposed reward per block, in the token's atomic units, as a "0x" quantity.
+///   - common fields (see below)
+///
 /// - `staking_requirement_updates` -- array of staking requirement changes; these are emitted in
 ///   the rare event that the staking requirement in the contract is changing; it is rare to see
 ///   this non-empty at all, and rarer still to see multiple events in it.  Each element contains

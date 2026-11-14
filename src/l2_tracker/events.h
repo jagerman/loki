@@ -7,6 +7,8 @@
 #include <vector>
 
 #include "common/formattable.h"
+#include "common/uint128.h"
+#include "common/uint128_format.h"
 #include "common/util.h"
 #include "crypto/crypto.h"
 #include "crypto/eth.h"
@@ -201,13 +203,43 @@ struct ServiceNodePurge : L2StateChange {
     static constexpr std::string_view description = "purge missing service node"sv;
 };
 
+// Not emitted by the contract either: from HF23 a block producer proposes, in a transaction of its
+// own making, that a currency's reward rate become `rate` (atomic units per block), which the
+// network then votes on.  A token oxend doesn't have yet becomes a new reward currency if the vote
+// passes (so a vote of 0 for one isn't valid: see cryptonote::rate_vote_valid).  `l2_height` is the
+// block's l2_height, whose slot's pool reading the proposal is of.
+struct PoolRateVote : L2StateChange {
+    eth::address token = crypto::null<eth::address>;
+    oxen::uint128 rate;
+
+    explicit PoolRateVote(uint64_t chain_id = 0, uint64_t l2_height = 0) :
+            L2StateChange{chain_id, l2_height} {}
+
+    std::string to_string() const {
+        return "{} [token={}, rate={}]"_format(description, token, rate);
+    }
+
+    std::strong_ordering operator<=>(const PoolRateVote&) const = default;
+
+    template <class Archive>
+    void serialize_object(Archive& ar) {
+        serialize_base_fields(ar, nullptr);
+        field(ar, "token", token);
+        field_varint(ar, "rate", rate);
+    }
+
+    static constexpr cryptonote::txtype txtype = cryptonote::txtype::ethereum_pool_rate_vote;
+    static constexpr std::string_view description = "pool rate vote"sv;
+};
+
 using StateChangeVariant = std::variant<
         std::monostate,
         NewServiceNodeV2,
         ServiceNodeExitRequest,
         ServiceNodeExit,
         StakingRequirementUpdated,
-        ServiceNodePurge>;
+        ServiceNodePurge,
+        PoolRateVote>;
 
 }  // namespace eth::event
 

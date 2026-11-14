@@ -3338,6 +3338,10 @@ void service_node_list::block_add(
                     "{})"_format(m_state.height, blockchain.rewards_db().height));
         }
 
+        // Checked here, on the main chain only, as the rewards database's currencies follow it
+        if (block.major_version >= feature::CURRENCY_RATES)
+            cryptonote::check_rate_vote_txs(txs, blockchain.rewards_db().currency_tokens());
+
         std::lock_guard lock(m_sn_mutex);
         auto active_sn_count = active_service_nodes_count();
         result = process_block(block, txs);
@@ -4061,6 +4065,7 @@ struct service_node_list::state_t::block_updater {
     void expire_key_images_and_nodes();
     void advance_reward_candidate();
     void tally_l2_votes();
+    void tally_rate_votes();
     void process_transactions();
     void build_post_block_lists();
     void update_swarms();
@@ -4369,6 +4374,11 @@ void service_node_list::state_t::block_updater::advance_reward_candidate() {
     }
 }
 
+// The weight of a block's votes on L2 state changes and pool rate votes.
+static uint32_t block_vote_weight(const cryptonote::block& block) {
+    return cryptonote::L2_VOTE_FULL_SCORE / (block.has_pulse() ? 1 + block.pulse.round : 1);
+}
+
 void service_node_list::state_t::block_updater::tally_l2_votes() {
     if (hf_version < feature::ETH_BLS)
         return;
@@ -4380,12 +4390,8 @@ void service_node_list::state_t::block_updater::tally_l2_votes() {
     if (block.l2_votes.size() != state.unconfirmed_l2_txes.size())
         throw std::runtime_error{"Block L2 votes {} != pending L2 state change count {}"_format(
                 block.l2_votes.size(), state.unconfirmed_l2_txes.size())};
-    if (!block.l2_rate_votes.empty())
-        throw std::runtime_error{"Block rate votes {} != pending rate vote count 0"_format(
-                block.l2_rate_votes.size())};
 
-    const uint32_t vote_weight =
-            unconfirmed_l2_tx::FULL_SCORE / (block.has_pulse() ? 1 + block.pulse.round : 1);
+    const uint32_t vote_weight = block_vote_weight(block);
     auto unconf_it = state.unconfirmed_l2_txes.begin();
     for (uint32_t i = 0; i < block.l2_votes.size(); i++) {
         bool vote = block.l2_votes[i];
@@ -4515,6 +4521,13 @@ void service_node_list::state_t::block_updater::tally_l2_votes() {
     }
 }
 
+void service_node_list::state_t::block_updater::tally_rate_votes() {
+    if (hf_version < feature::CURRENCY_RATES)
+        return;
+    result.passed_votes = cryptonote::tally_rate_votes(
+            state.rate_votes, block.l2_rate_votes, block_vote_weight(block), state.height);
+}
+
 void service_node_list::state_t::block_updater::process_transactions() {
     //
     // If our x25519/bls maps are empty then try populating it (which only does something if we're
@@ -4564,6 +4577,23 @@ void service_node_list::state_t::block_updater::process_transactions() {
                 log::debug(logcat, "Processing new (unconfirmed) eth tx");
                 state.process_new_ethereum_tx(block, tx, my_keys);
                 break;
+            case txtype::ethereum_pool_rate_vote: {
+                eth::event::PoolRateVote vote;
+                std::string fail;
+                if (hf_version < feature::CURRENCY_RATES || !eth::extract_event(tx, vote, &fail))
+                    throw std::runtime_error{"Invalid pool rate vote tx {}: {}"_format(
+                            cryptonote::get_transaction_hash(tx),
+                            hf_version < feature::CURRENCY_RATES ? "before HF23"s : fail)};
+                log::debug(logcat, "Processing new pool rate vote {}", vote.to_string());
+                cryptonote::add_proposal(
+                        state.rate_votes,
+                        cryptonote::get_transaction_hash(tx),
+                        vote.token,
+                        vote.rate,
+                        state.height,
+                        block_vote_weight(block));
+                break;
+            }
             case txtype::oxen_name_system:
             case txtype::_count: break;
         }
@@ -4680,6 +4710,8 @@ block_add_result service_node_list::state_t::update_from_block(
     // transactions, because that might add new unconfirmed txes and make the vote index no longer
     // match up).
     updater.tally_l2_votes();
+    // The same goes for pool rate votes.
+    updater.tally_rate_votes();
     updater.process_transactions();
     updater.build_post_block_lists();
     updater.update_swarms();
@@ -5788,6 +5820,9 @@ static std::string serialize_db_blob(
 enum state_version {
     state_version_v0,
     state_version_v1_track_stakes,
+    // A state with pool rate votes (from HF23), the only ones written at this version, so that
+    // every other state is written exactly as before.
+    state_version_v2_rate_votes,
 };
 
 // Serialise the service node state into the archive `ar`. If a serializer is passed in the function
@@ -5796,7 +5831,8 @@ enum state_version {
 template <typename Archive>
 static std::string serialize_snl_directly(Archive& ar, service_node_list::state_t& state) {
     ZoneScoped;
-    uint32_t version = state_version_v1_track_stakes;
+    uint32_t version =
+            state.rate_votes.empty() ? state_version_v1_track_stakes : state_version_v2_rate_votes;
     field_varint(ar, "version", version);
     field_varint(ar, "height", state.height);
     // NOTE: Serialization code struggles with the SN info stored behind a const
@@ -5810,6 +5846,8 @@ static std::string serialize_snl_directly(Archive& ar, service_node_list::state_
     field(ar, "block_leader", state.block_leader);
     field_varint(ar, "staking_requirement", state.staking_requirement);
     field(ar, "recently_removed_nodes", state.recently_removed_nodes);
+    if (version >= state_version_v2_rate_votes)
+        field(ar, "rate_votes", state.rate_votes);
 
     // NOTE: A deserialized state doesn't get its x25519/BLS lookup maps: only the current state
     // needs them, so they are only built for a state that becomes the current one.
@@ -6670,6 +6708,11 @@ void service_node_list::record_timesync_status(crypto::public_key const& pubkey,
     std::lock_guard lock(m_sn_mutex);
     if (m_state.service_nodes_infos.count(pubkey))
         proofs[pubkey].timesync_status.add({synced});
+}
+
+cryptonote::rate_votes service_node_list::next_block_rate_votes() const {
+    std::lock_guard lock{m_sn_mutex};
+    return m_state.rate_votes;
 }
 
 std::vector<bool> service_node_list::l2_pending_state_votes() const {

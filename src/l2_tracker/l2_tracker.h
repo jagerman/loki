@@ -386,6 +386,8 @@ class L2Tracker {
     bool get_vote_for(const event::ServiceNodeExitRequest& unlock) const;
     bool get_vote_for(const event::StakingRequirementUpdated& req_change) const;
     bool get_vote_for(const event::ServiceNodePurge& purge) const;
+    // A pool rate vote isn't an L2 log event: the tracker has no record of one to vote for.
+    bool get_vote_for(const event::PoolRateVote&) const { return false; }
     bool get_vote_for(const std::monostate&) const { return false; }
 
     // Returns a copy of the current full L2 tracking state (excluding in-contract nodes for

@@ -202,6 +202,7 @@ bool add_l2_event_to_tx_extra(
         std::vector<uint8_t>& tx_extra, const eth::event::StakingRequirementUpdated& req_change);
 bool add_l2_event_to_tx_extra(
         std::vector<uint8_t>& tx_extra, const eth::event::ServiceNodePurge& purge);
+bool add_l2_event_to_tx_extra(std::vector<uint8_t>& tx_extra, const eth::event::PoolRateVote& vote);
 uint64_t get_burned_amount_from_tx_extra(const std::vector<uint8_t>& tx_extra);
 bool is_out_to_acc(
         const account_keys& acc,

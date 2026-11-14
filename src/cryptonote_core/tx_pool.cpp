@@ -39,6 +39,7 @@
 #include "blockchain.h"
 #include "blockchain_db/blockchain_db.h"
 #include "blockchain_db/locked_txn.h"
+#include "blockchain_db/sqlite/rewards_db.h"
 #include "common/boost_serialization_helper.h"
 #include "common/lock.h"
 #include "common/median.h"
@@ -424,6 +425,20 @@ bool tx_memory_pool::add_tx(
         tvc.m_verifivation_failed = true;
         tvc.m_double_spend = true;
         tvc.m_duplicate_nonstandard = true;
+        return false;
+    }
+
+    // (Not for one kept by a block, which might be an alt block whose chain has the currency.)
+    if (eth::event::PoolRateVote vote;
+        !opts.kept_by_block && tx.type == txtype::ethereum_pool_rate_vote &&
+        m_blockchain.maybe_rewards_db() && eth::extract_event(tx, vote, nullptr) &&
+        !rate_vote_valid(vote.token, vote.rate, m_blockchain.rewards_db().currency_tokens())) {
+        log::info(
+                logcat,
+                "Transaction with id= {} is a pool rate vote of 0 for {}, which isn't a currency",
+                id,
+                vote.token);
+        tvc.m_verifivation_failed = true;
         return false;
     }
 

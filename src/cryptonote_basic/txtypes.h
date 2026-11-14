@@ -32,6 +32,7 @@ enum class txtype : uint16_t {
     ethereum_staking_requirement_updated,
     ethereum_purge_missing_service_node,
     ethereum_new_service_node_v2,
+    ethereum_pool_rate_vote,
     _count
 };
 
@@ -44,7 +45,7 @@ inline constexpr bool is_transfer_type(txtype type) {
 
 inline constexpr bool is_l2_event_tx(txtype type) {
     return type >= txtype::ethereum_service_node_exit_request &&
-           type <= txtype::ethereum_new_service_node_v2;
+           type <= txtype::ethereum_pool_rate_vote;
 }
 
 inline constexpr std::string_view to_string(txversion v) {
@@ -72,6 +73,7 @@ inline constexpr std::string_view to_string(txtype type) {
             return "ethereum_staking_requirement_updated"sv;
         case txtype::ethereum_purge_missing_service_node:
             return "ethereum_purge_missing_service_node"sv;
+        case txtype::ethereum_pool_rate_vote: return "ethereum_pool_rate_vote"sv;
         case txtype::_count:;
     }
     assert(false);

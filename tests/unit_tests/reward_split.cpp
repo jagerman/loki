@@ -59,14 +59,22 @@ struct harness {
         db->reset_database(start_height);
     }
 
-    bool add(uint64_t reward, std::shared_ptr<const reward_weights> weights) {
+    bool add(
+            uint64_t reward,
+            std::shared_ptr<const reward_weights> weights,
+            std::vector<cryptonote::passed_vote> passed = {}) {
         cryptonote::block b{};
         b.major_version = HF23;
         b._height = db->height + 1;
         service_nodes::block_add_result block_add{};
         block_add.payouts = {reward, uint128{}};
         block_add.reward_weights = std::move(weights);
+        block_add.passed_votes = std::move(passed);
         return db->add_block(b, sn_state, block_add);
+    }
+
+    int64_t stored_currencies() {
+        return sql.conn().prepared_get<int64_t>("SELECT COUNT(*) FROM currencies");
     }
 
     state current() const {
@@ -304,6 +312,47 @@ TEST(reward_split, randomized_conservation_rewind_and_reload) {
     }
     EXPECT_GT(rewinds, 20);
     EXPECT_GT(reloads, 5);
+}
+
+// A passing vote for a token that isn't a currency creates it, at the next index, with the block it
+// passes in (once, however many votes for it pass there), and it goes again with a rewind or a
+// reload to before that block; a passing vote for a currency creates nothing.
+TEST(reward_split, created_currencies) {
+    fakechain_forks forks{hf23_at(100)};
+    harness h{99};
+    const auto all = weights({{wallet(1), REWARD_WEIGHT_WHOLE}});
+    ASSERT_TRUE(h.add(16'000'000'000, all));
+    const auto initial = h.db->currency_tokens();
+    ASSERT_EQ(initial.size(), 2);
+    eth::address token{};
+    token.data_[0] = 7;
+
+    ASSERT_TRUE(h.add(16'000'000'000, all, {{initial[1], 5u}}));
+    EXPECT_EQ(h.db->currency_count(), 2);
+    ASSERT_TRUE(h.add(16'000'000'000, all, {{token, 5u}, {initial[1], 6u}, {token, 7u}}));
+    auto with = initial;
+    with.push_back(token);
+    EXPECT_EQ(h.db->currency_tokens(), with);
+    EXPECT_EQ(h.db->currency_count(), 3);
+    EXPECT_EQ(h.stored_currencies(), 3);
+    const auto created = h.db->height;
+    for (int i = 0; i < 5; i++)
+        ASSERT_TRUE(h.add(16'000'000'000, all));
+
+    // A rewind to the block before it
+    h.db->blockchain_detached(created - 1);
+    EXPECT_EQ(h.db->currency_tokens(), initial);
+    EXPECT_EQ(h.db->currency_count(), 2);
+    EXPECT_EQ(h.stored_currencies(), 2);
+
+    // Added again, and then a reload to before it
+    ASSERT_TRUE(h.add(16'000'000'000, all, {{token, 5u}}));
+    EXPECT_EQ(h.db->currency_tokens(), with);
+    h.db.reset();
+    h.db.emplace(cryptonote::network_type::FAKECHAIN, h.sql);
+    ASSERT_LT(h.db->height, created);
+    EXPECT_EQ(h.db->currency_tokens(), initial);
+    EXPECT_EQ(h.stored_currencies(), 2);
 }
 
 }  // namespace

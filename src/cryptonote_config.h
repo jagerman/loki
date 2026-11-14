@@ -104,6 +104,17 @@ inline constexpr int ETH_L2_DEFAULT_CHECK_THRESHOLD = 120;
 // the last L2_REWARD_CONSENSUS_BLOCKS blocks is used for the block reward.
 inline constexpr uint64_t L2_REWARD_CONSENSUS_BLOCKS = 15;
 
+// The weight of a full vote in the tallies of L2 state changes and pool rate votes: that of a
+// mined block or a round 0 pulse block.  A pulse block of round R (R = 0 being the initial quorum)
+// votes with this divided by R+1.
+//
+// The value is the smallest number divisible by all integers from 1 to 10, so that there is no
+// integer precision loss in the votes of the first 10 quorum rounds.  (It could go higher --
+// 219060189739591200 is divisible by all integers up to 42 without leading to overflow -- but that
+// increases serialized size, and some small precision loss in backup quorum votes, especially
+// beyond the first few rounds, doesn't matter much.)
+inline constexpr uint32_t L2_VOTE_FULL_SCORE = 2 * 3 * 2 * 5 * 7 * 2 * 3;
+
 // The maximum relative increase in l2_reward allowed from one block to the next.  If the true
 // l2_reward of a block is higher than this (relative to the previous block) then this cap applies
 // to the value broadcast to the blockchain.  The value is the denominator, N, that determines the

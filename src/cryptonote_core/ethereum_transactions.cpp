@@ -29,6 +29,14 @@ bool validate_event_tx(
             return validate_event_tx<event::StakingRequirementUpdated>(hf_version, tx, reason);
         case txtype::ethereum_purge_missing_service_node:
             return validate_event_tx<event::ServiceNodePurge>(hf_version, tx, reason);
+        case txtype::ethereum_pool_rate_vote:
+            if (hf_version < cryptonote::feature::CURRENCY_RATES) {
+                if (reason)
+                    *reason = "{} is a pool rate vote, which isn't accepted before HF{}"_format(
+                            tx, static_cast<int>(cryptonote::feature::CURRENCY_RATES));
+                return false;
+            }
+            return validate_event_tx<event::PoolRateVote>(hf_version, tx, reason);
         default:
             if (reason)
                 *reason = "Invalid or unhandled event tx type {}"_format(tx_type);
@@ -62,6 +70,9 @@ event::StateChangeVariant extract_event(
             break;
         case cryptonote::txtype::ethereum_purge_missing_service_node:
             success = extract_event(tx, result.emplace<event::ServiceNodePurge>(), fail_reason);
+            break;
+        case cryptonote::txtype::ethereum_pool_rate_vote:
+            success = extract_event(tx, result.emplace<event::PoolRateVote>(), fail_reason);
             break;
         default: assert(!"Unhandled ethereum event tx type");
     }

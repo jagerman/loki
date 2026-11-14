@@ -284,6 +284,8 @@ class core_rpc_server {
             const eth::event::StakingRequirementUpdated& stake_upd);
     void add_event_details(
             GET_PENDING_EVENTS& pending, json&& entry, const eth::event::ServiceNodePurge& purge);
+    void add_event_details(
+            GET_PENDING_EVENTS& pending, json&& entry, const eth::event::PoolRateVote& vote);
 
     core& m_core;
     nodetool::node_server& m_p2p;

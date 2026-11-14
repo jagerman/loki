@@ -2093,6 +2093,24 @@ std::vector<oxen::uint128> cryptonote::block_rates(
     return rates;
 }
 
+std::vector<oxen::uint128> cryptonote::previous_rates(
+        const BlockchainDB& db,
+        uint64_t height,
+        std::span<const eth::address> tokens,
+        const rate_votes& votes) {
+    auto prev = block_rates(db, height - 1, tokens.size());
+    for (const auto& [id, vote] : votes) {
+        if (!vote.passed)
+            continue;
+        auto it = std::ranges::find(tokens, vote.token);
+        if (it == tokens.end())
+            throw std::logic_error{
+                    "Internal error: no currency for the passed pool rate vote {}"_format(id)};
+        prev[it - tokens.begin()] = vote.rate;
+    }
+    return prev;
+}
+
 std::vector<oxen::uint128> cryptonote::pool_rewards(
         const BlockchainDB& db, uint64_t height, size_t count) {
     const uint64_t first = height - std::min(height, L2_REWARD_CONSENSUS_BLOCKS);
@@ -2113,7 +2131,8 @@ rate_context Blockchain::next_block_rate_context() {
     std::unique_lock lock{*this};
     rate_context ctx;
     ctx.tokens = rewards_db().currency_tokens();
-    ctx.prev = block_rates(*m_db, m_db->height() - 1, ctx.tokens.size());
+    ctx.votes = service_node_list.next_block_rate_votes();
+    ctx.prev = previous_rates(*m_db, m_db->height(), ctx.tokens, ctx.votes);
     return ctx;
 }
 
@@ -2284,7 +2303,10 @@ bool Blockchain::create_block_template_internal(
                         b.l2_height);
                 return false;
             }
-            b.l2_rates = next_block_rate_context().expected_rates(*reading);
+            auto ctx = next_block_rate_context();
+            b.l2_rates = ctx.expected_rates(*reading);
+            // This node votes no on every pending pool rate vote.
+            b.l2_rate_votes.assign(pending_count(ctx.votes), false);
         } else {
             auto actual_reward = m_l2_tracker->get_reward_rate(b.l2_height);
             if (!actual_reward) {
@@ -3872,7 +3894,8 @@ bool Blockchain::is_node_removable(const eth::bls_public_key& bls_pubkey, bool l
                             std::is_same_v<Event, eth::event::ServiceNodeExitRequest> ||
                             std::is_same_v<Event, eth::event::ServiceNodeExit> ||
                             std::is_same_v<Event, eth::event::StakingRequirementUpdated> ||
-                            std::is_same_v<Event, eth::event::ServiceNodePurge>);
+                            std::is_same_v<Event, eth::event::ServiceNodePurge> ||
+                            std::is_same_v<Event, eth::event::PoolRateVote>);
                 }
             });
 
@@ -3985,7 +4008,8 @@ std::unordered_map<eth::bls_public_key, bool> Blockchain::get_removable_nodes() 
                             std::is_same_v<Event, eth::event::ServiceNodeExitRequest> ||
                             std::is_same_v<Event, eth::event::ServiceNodeExit> ||
                             std::is_same_v<Event, eth::event::StakingRequirementUpdated> ||
-                            std::is_same_v<Event, eth::event::ServiceNodePurge>);
+                            std::is_same_v<Event, eth::event::ServiceNodePurge> ||
+                            std::is_same_v<Event, eth::event::PoolRateVote>);
                 }
             });
 

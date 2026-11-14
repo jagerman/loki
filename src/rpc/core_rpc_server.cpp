@@ -822,6 +822,12 @@ namespace {
             set("l2_height", x.l2_height);
             set("bls_pubkey", x.bls_pubkey);
         }
+        void operator()(const eth::event::PoolRateVote& x) {
+            set("type", "ethereum_pool_rate_vote");
+            set("l2_height", x.l2_height);
+            set("token", "{}"_format(x.token));
+            set("rate", oxen::to_quantity(x.rate));
+        }
 
         // Ignore these fields:
         void operator()(const tx_extra_padding&) {}
@@ -3370,6 +3376,12 @@ void core_rpc_server::add_event_details(
     add_event_sn_info(entry, purge.bls_pubkey, pending.is_bt());
     pending.response["purges"].push_back(std::move(entry));
 }
+void core_rpc_server::add_event_details(
+        GET_PENDING_EVENTS& pending, json&& entry, const eth::event::PoolRateVote& vote) {
+    entry["token"] = "{}"_format(vote.token);
+    entry["rate"] = oxen::to_quantity(vote.rate);
+    pending.response["pool_rate_votes"].push_back(std::move(entry));
+}
 
 //------------------------------------------------------------------------------------------------------------------------------
 void core_rpc_server::invoke(GET_PENDING_EVENTS& pending, rpc_context) {
@@ -3381,7 +3393,8 @@ void core_rpc_server::invoke(GET_PENDING_EVENTS& pending, rpc_context) {
           "exits"s,
           "liquidations"s,
           "staking_requirement_updates"s,
-          "purges"s})
+          "purges"s,
+          "pool_rate_votes"s})
         pending.response[k] = json::array();
 
     using conf_info = service_nodes::service_node_list::unconfirmed_l2_tx;
@@ -3391,12 +3404,12 @@ void core_rpc_server::invoke(GET_PENDING_EVENTS& pending, rpc_context) {
                 {"l2_height", event.l2_height},
                 {"chain_id", event.chain_id},
                 {"height", info.height_added},
-                {"confirmations", info.confirmations / (double)info.FULL_SCORE},
-                {"denials", info.denials / (double)info.FULL_SCORE},
+                {"confirmations", info.confirmations / (double)cryptonote::L2_VOTE_FULL_SCORE},
+                {"denials", info.denials / (double)cryptonote::L2_VOTE_FULL_SCORE},
                 {"required",
-                 (std::max(info.denials * 2, info.denials + 5 * info.FULL_SCORE) -
+                 (std::max(info.denials * 2, info.denials + 5 * cryptonote::L2_VOTE_FULL_SCORE) -
                   info.confirmations) /
-                         (double)info.FULL_SCORE}};
+                         (double)cryptonote::L2_VOTE_FULL_SCORE}};
         add_event_details(pending, std::move(base_entry), event);
     };
 

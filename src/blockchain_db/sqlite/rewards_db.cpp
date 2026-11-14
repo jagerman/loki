@@ -1100,6 +1100,7 @@ static std::vector<RewardsDB::currency_row> load_currencies(Connection& conn) {
 void RewardsDB::load_stored(Connection& conn, uint64_t new_height) {
     conn.prepared_exec("DELETE FROM rewards_snapshot_heights WHERE height > ?", as_i64(new_height));
     conn.prepared_exec("DELETE FROM delayed_payments WHERE height > ?", as_i64(new_height));
+    conn.prepared_exec("DELETE FROM currencies WHERE height > ?", as_i64(new_height));
     auto currencies_loaded = load_currencies(conn);
 
     lifetime_rows lifetime_loaded;
@@ -1224,12 +1225,14 @@ void RewardsDB::blockchain_detached(uint64_t new_height, SQLite::Transaction* ac
         conn.prepared_exec(
                 "DELETE FROM rewards_snapshot_heights WHERE height > ?", as_i64(new_height));
         conn.prepared_exec("DELETE FROM delayed_payments WHERE height > ?", as_i64(new_height));
+        conn.prepared_exec("DELETE FROM currencies WHERE height > ?", as_i64(new_height));
         pending.reset();
         std::unique_lock lock{mutex};
         lifetime.rewind(new_height);
         oxen.rewind(new_height);
         carry.rewind(new_height);
         std::erase_if(delayed, [new_height](const auto& d) { return d.height > new_height; });
+        std::erase_if(currencies, [new_height](const auto& c) { return c.height > new_height; });
         height = new_height;
         from = "memory";
     } else if (have_stored_snapshot(conn, new_height)) {
@@ -2078,6 +2081,17 @@ bool RewardsDB::add_block(
         }
 
         add_delayed_payments(block_add.exited_stakes, block_height);
+        // A passing vote for a token that isn't a currency creates it, at the next index; of
+        // several for one token passing together, the first does.
+        for (const auto& vote : block_add.passed_votes) {
+            auto is_vote_token = [&](const auto& c) { return c.token == vote.token; };
+            if (std::ranges::any_of(currencies, is_vote_token) ||
+                (pending && std::ranges::any_of(pending->currencies, is_vote_token)))
+                continue;
+            if (!pending)
+                pending.emplace();
+            pending->currencies.push_back({vote.token, block_height});
+        }
         publish_block(rescan, active_tx);
     } catch (std::exception& e) {
         pending.reset();
@@ -2111,15 +2125,24 @@ void RewardsDB::publish_block(
         std::erase_if(delayed, [oldest = lifetime.oldest()](const auto& d) {
             return d.payout_height <= oldest;
         });
+        currencies.insert(currencies.end(), changes.currencies.begin(), changes.currencies.end());
         height = block_height;
     }
 
     bool snapshot = wants_snapshot(block_height, rescan);
-    if (!snapshot && changes.delayed.empty())
+    if (!snapshot && changes.delayed.empty() && changes.currencies.empty())
         return;
     try {
         auto conn = db.conn();
         atomic_write write{conn, active_tx, "rewards_add_block"};
+        for (size_t i = 0, first = currencies.size() - changes.currencies.size();
+             i < changes.currencies.size();
+             i++)
+            conn.prepared_exec(
+                    "INSERT INTO currencies (id, address, height) VALUES (?, ?, ?)",
+                    as_i64(first + i),
+                    span_guts(changes.currencies[i].token),
+                    as_i64(changes.currencies[i].height));
         for (const auto& d : changes.delayed)
             conn.prepared_exec(
                     "INSERT INTO delayed_payments (address, currency, amount, liquidation_amount,"
@@ -2143,6 +2166,8 @@ void RewardsDB::publish_block(
         oxen.rewind(block_height - 1);
         carry.rewind(block_height - 1);
         std::erase_if(delayed, [block_height](const auto& d) { return d.height == block_height; });
+        std::erase_if(
+                currencies, [block_height](const auto& c) { return c.height == block_height; });
         height = block_height - 1;
         throw;
     }

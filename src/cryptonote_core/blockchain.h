@@ -118,6 +118,17 @@ std::vector<oxen::uint128> block_rates(const BlockchainDB& db, uint64_t height, 
 // an increase only once it has held for all of those blocks.
 std::vector<oxen::uint128> pool_rewards(const BlockchainDB& db, uint64_t height, size_t count);
 
+// Every currency's previous rate for the block at `height`, by currency index: the rate of the last
+// (in vote order) of `votes` for it that passed in the block before, if any, and otherwise its rate
+// in that block (block_rates).  `tokens` is every currency's token as of the block before, which
+// includes any currency a vote passing there created; `votes` are the SN list state's as of it.
+// Blockchain validation checks a block's rates against these.
+std::vector<oxen::uint128> previous_rates(
+        const BlockchainDB& db,
+        uint64_t height,
+        std::span<const eth::address> tokens,
+        const rate_votes& votes);
+
 /************************************************************************/
 /*                                                                      */
 /************************************************************************/
