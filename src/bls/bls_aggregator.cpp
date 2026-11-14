@@ -73,7 +73,41 @@ namespace {
             "{}.{}"_format(OMQ_BLS_CATEGORY, OMQ_LIQUIDATE_ENDPOINT);
     const std::string OMQ_BLS_REWARDS_ENDPOINT =
             "{}.{}"_format(OMQ_BLS_CATEGORY, OMQ_REWARDS_ENDPOINT);
+    constexpr std::string_view OMQ_REWARDS_BALANCES_ENDPOINT = "get_rewards_balances";
+    const std::string OMQ_BLS_REWARDS_BALANCES_ENDPOINT =
+            "{}.{}"_format(OMQ_BLS_CATEGORY, OMQ_REWARDS_BALANCES_ENDPOINT);
 
+    // Whether a claim of the balances at `height` is of every currency (see
+    // feature::MULTI_CURRENCY_CLAIMS), rather than of SESH alone
+    bool multi_currency_claim(cryptonote::network_type nettype, uint64_t height) {
+        return cryptonote::get_network_version(nettype, height) >=
+               cryptonote::feature::MULTI_CURRENCY_CLAIMS;
+    }
+
+    // The address and height of a bls.get_rewards or bls.get_rewards_balances request, or nullopt
+    // (having replied with an error) if it is malformed.
+    std::optional<std::pair<address, uint64_t>> extract_rewards_request(oxenmq::Message& m) {
+        if (m.data.size() != 1) {
+            m.send_reply(
+                    "400",
+                    "Bad request: BLS rewards signature request should have one data part; "
+                    "received {}"_format(m.data.size()));
+            return std::nullopt;
+        }
+        try {
+            oxenc::bt_dict_consumer d{m.data[0]};
+            auto addr = tools::make_from_guts<address>(d.require<std::string_view>("address"));
+            return std::make_pair(addr, d.require<uint64_t>("height"));
+        } catch (const std::exception& e) {
+            m.send_reply(
+                    "400",
+                    "Bad request: BLS rewards signature request had address or height: {}"_format(
+                            e.what()));
+            return std::nullopt;
+        }
+    }
+
+    // TODO: the single-amount claim (updateRewardsBalance) can go after HF23
     std::vector<uint8_t> get_reward_balance_msg_to_sign(
             cryptonote::network_type nettype,
             const address& eth_addr,
@@ -391,21 +425,99 @@ std::string bls_exit_liquidation_response::to_string() const {
 }
 
 std::string bls_rewards_response::to_string() const {
+    std::string claimed;
+    if (balances.empty())
+        claimed = "  - amount:      {}\n"_format(amount);
+    for (const auto& b : balances)
+        claimed += "  - balance:     {} of {}\n"_format(b.amount, b.token);
     std::string result =
             "BLS rewards response was:\n"
             "\n"
             "  - address:     {}\n"
-            "  - amount:      {}\n"
+            "{}"
             "  - height:      {}\n"
             "  - agg_pubkey:  {}\n"
             "  - signature:   {}\n"
             "  - msg_to_sign: {}\n"_format(
                     addr,
-                    amount,
+                    claimed,
                     height,
                     aggregate_pubkey,
                     signature,
                     oxenc::to_hex(msg_to_sign.begin(), msg_to_sign.end()));
+    return result;
+}
+
+void append_balances(
+        oxenc::bt_dict_producer& d, std::span<const cryptonote::claim_balance> balances) {
+    auto l = d.append_list("balances");
+    for (const auto& b : balances) {
+        auto entry = l.append_list();
+        entry.append(tools::view_guts(b.token));
+        const auto amount = oxen::to_be_minimal(b.amount);
+        entry.append(std::string_view{
+                reinterpret_cast<const char*>(amount.span().data()), amount.span().size()});
+    }
+}
+
+std::vector<cryptonote::claim_balance> consume_balances(oxenc::bt_dict_consumer& d) {
+    std::vector<cryptonote::claim_balance> balances;
+    auto l = d.require<oxenc::bt_list_consumer>("balances");
+    while (!l.is_finished()) {
+        auto entry = l.consume_list_consumer();
+        auto& b = balances.emplace_back();
+        b.token = tools::make_from_guts<address>(entry.consume_string_view());
+        const auto amount_bytes = entry.consume_string_view();
+        auto amount = oxen::from_be_minimal(std::as_bytes(std::span{amount_bytes}));
+        if (!amount)
+            throw std::invalid_argument{"invalid balance amount"};
+        b.amount = *amount;
+    }
+    return balances;
+}
+
+std::string rewards_balances_reply(
+        const address& recipient,
+        std::span<const cryptonote::claim_balance> balances,
+        uint64_t height,
+        const bls_signature& signature) {
+    oxenc::bt_dict_producer d;
+    d.append("address", tools::view_guts(recipient));
+    append_balances(d, balances);
+    d.append("height", height);
+    d.append("signature", tools::view_guts(signature));
+    return std::move(d).str();
+}
+
+bls_rewards_response parse_rewards_reply(std::string_view body, bool multi) {
+    bls_rewards_response response{};
+    oxenc::bt_dict_consumer d{body};
+    response.addr = tools::make_from_guts<address>(d.require<std::string_view>("address"));
+    if (multi)
+        response.balances = consume_balances(d);
+    else
+        response.amount = d.require<uint64_t>("amount");
+    response.height = d.require<uint64_t>("height");
+    response.signature =
+            tools::make_from_guts<bls_signature>(d.require<std::string_view>("signature"sv));
+    return response;
+}
+
+std::vector<uint8_t> rewards_balances_msg_to_sign(
+        cryptonote::network_type nettype,
+        const address& recipient,
+        std::span<const cryptonote::claim_balance> balances) {
+    const auto tag = build_tag_hash(tag::REWARDS, nettype);
+    std::vector<uint8_t> result;
+    result.reserve(tag.size() + recipient.size() + balances.size() * (sizeof(address) + 32));
+    result.insert(result.end(), tag.begin(), tag.end());
+    result.insert(result.end(), recipient.begin(), recipient.end());
+    for (const auto& b : balances) {
+        result.insert(result.end(), b.token.begin(), b.token.end());
+        const auto amount_be = tools::encode_integer_be<32>(b.amount.hi(), b.amount.lo());
+        const auto* p = reinterpret_cast<const uint8_t*>(amount_be.data());
+        result.insert(result.end(), p, p + amount_be.size());
+    }
     return result;
 }
 
@@ -418,6 +530,9 @@ bls_aggregator::bls_aggregator(cryptonote::core& _core) : core{_core} {
     omq.add_category(std::string(OMQ_BLS_CATEGORY), oxenmq::Access{oxenmq::AuthLevel::none})
             .add_request_command(
                     std::string(OMQ_REWARDS_ENDPOINT), [this](auto& m) { get_rewards(m); })
+            .add_request_command(
+                    std::string(OMQ_REWARDS_BALANCES_ENDPOINT),
+                    [this](auto& m) { get_rewards_balances(m); })
             .add_request_command(
                     std::string(OMQ_EXIT_ENDPOINT),
                     [this](auto& m) { get_exit_liquidation(m, bls_exit_type::normal); })
@@ -792,26 +907,16 @@ uint64_t bls_aggregator::nodes_request(
 
 void bls_aggregator::get_rewards(oxenmq::Message& m) const {
     oxen::log::trace(logcat, "Received omq rewards signature request");
-
-    if (m.data.size() != 1) {
-        m.send_reply(
-                "400",
-                "Bad request: BLS rewards signature request should have one data part; received {}"_format(
-                        m.data.size()));
+    auto request = extract_rewards_request(m);
+    if (!request)
         return;
-    }
-
-    eth::address eth_addr;
-    uint64_t height;
-    try {
-        oxenc::bt_dict_consumer d{m.data[0]};
-        eth_addr = tools::make_from_guts<eth::address>(d.require<std::string_view>("address"));
-        height = d.require<uint64_t>("height");
-    } catch (const std::exception& e) {
+    const auto& [eth_addr, height] = *request;
+    if (multi_currency_claim(core.get_nettype(), height)) {
         m.send_reply(
                 "400",
-                "Bad request: BLS rewards signature request had address or height: {}"_format(
-                        e.what()));
+                "Bad request: from HF{} rewards are signed by {}"_format(
+                        static_cast<int>(cryptonote::feature::MULTI_CURRENCY_CLAIMS),
+                        OMQ_BLS_REWARDS_BALANCES_ENDPOINT));
         return;
     }
 
@@ -842,44 +947,80 @@ void bls_aggregator::get_rewards(oxenmq::Message& m) const {
     m.send_reply("200", std::move(d).str());
 }
 
+void bls_aggregator::get_rewards_balances(oxenmq::Message& m) const {
+    oxen::log::trace(logcat, "Received omq rewards balances signature request");
+    auto request = extract_rewards_request(m);
+    if (!request)
+        return;
+    const auto& [eth_addr, height] = *request;
+    if (!multi_currency_claim(core.get_nettype(), height)) {
+        m.send_reply(
+                "400",
+                "Bad request: rewards are signed as balances from HF{}"_format(
+                        static_cast<int>(cryptonote::feature::MULTI_CURRENCY_CLAIMS)));
+        return;
+    }
+
+    auto balances = core.blockchain.rewards_db().claim_balances(eth_addr, height);
+    if (!balances) {
+        m.send_reply("410", "Balances for height {} are not available"_format(height));
+        return;
+    }
+    if (balances->empty()) {
+        m.send_reply("400", "Bad request: {} has nothing to claim"_format(eth_addr));
+        return;
+    }
+
+    const auto msg = rewards_balances_msg_to_sign(core.get_nettype(), eth_addr, *balances);
+    const auto sig = eth::sign(core.get_nettype(), core.get_service_keys().key_bls, msg);
+
+    m.send_reply("200", rewards_balances_reply(eth_addr, *balances, height, sig));
+}
+
 void bls_aggregator::rewards_request(
         const address& addr,
         uint64_t height,
         std::function<void(std::shared_ptr<const bls_rewards_response>)> callback) {
     ZoneScoped;
-    auto maybe_wallet_info = core.blockchain.rewards_db().get_accrued_rewards(addr, height);
-    if (!maybe_wallet_info)
-        throw std::invalid_argument(fmt::format(
-                "Aggregating a rewards request for '{}' at height {} is invalid because "
-                "reward data is not available for that height. Request rejected.",
-                addr,
-                height));
-    const auto& wallet_info = *maybe_wallet_info;
-
-    // FIXME: make this async
-    oxen::log::trace(
-            logcat,
-            "Initiating rewards request of {} SESH for {} at height {}",
-            wallet_info.amount,
-            addr,
-            height);
-
-    // NOTE: Validate the arguments
-    if (!addr) {
+    const auto nettype = core.get_nettype();
+    if (!addr)
         throw std::invalid_argument(
-                "Aggregating a rewards request for the zero address for {} SESH at height {} is "
-                "invalid. Request rejected"_format(
-                        addr,
-                        wallet_info.amount.to_coin(),
-                        height,
-                        core.service_node_list.height()));
-    }
+                "A rewards request for the zero address is invalid. Request rejected.");
 
-    if (wallet_info.amount.to_coin() == 0) {
-        throw std::invalid_argument(
-                "Aggregating a rewards request for '{}' for 0 SESH at height {} is invalid because "
-                "no rewards are available. Request rejected."_format(addr, height));
+    auto result_data = std::make_shared<aggregate_result<bls_rewards_response>>();
+    auto& result = *result_data->result;
+    result.addr = addr;
+    result.height = height;
+    const bool multi = multi_currency_claim(nettype, height);
+    if (multi) {
+        auto balances = core.blockchain.rewards_db().claim_balances(addr, height);
+        if (!balances)
+            throw std::invalid_argument(
+                    "Aggregating a rewards request for '{}' at height {} is invalid because "
+                    "reward data is not available for that height. Request rejected."_format(
+                            addr, height));
+        if (balances->empty())
+            throw std::invalid_argument(
+                    "Aggregating a rewards request for '{}' at height {} is invalid because it "
+                    "has nothing to claim. Request rejected."_format(addr, height));
+        result.balances = std::move(*balances);
+        result.msg_to_sign = rewards_balances_msg_to_sign(nettype, addr, result.balances);
+    } else {
+        auto maybe_wallet_info = core.blockchain.rewards_db().get_accrued_rewards(addr, height);
+        if (!maybe_wallet_info)
+            throw std::invalid_argument(
+                    "Aggregating a rewards request for '{}' at height {} is invalid because "
+                    "reward data is not available for that height. Request rejected."_format(
+                            addr, height));
+        result.amount = maybe_wallet_info->amount.to_coin();
+        if (result.amount == 0)
+            throw std::invalid_argument(
+                    "Aggregating a rewards request for '{}' for 0 SESH at height {} is invalid "
+                    "because no rewards are available. Request rejected."_format(addr, height));
+        result.msg_to_sign = get_reward_balance_msg_to_sign(
+                nettype, addr, tools::encode_integer_be<32>(result.amount));
     }
+    oxen::log::trace(logcat, "Initiating rewards request for {} at height {}", addr, height);
 
     // NOTE: Serve the response from our cache if it's a repeated request
     {
@@ -887,30 +1028,18 @@ void bls_aggregator::rewards_request(
         auto cache_it = rewards_response_cache.find(addr);
         if (cache_it != rewards_response_cache.end()) {
             auto cache_response = cache_it->second;
-            if (cache_response->height == height &&
-                cache_response->amount == wallet_info.amount.to_coin()) {
+            if (cache_response->height == height && cache_response->amount == result.amount &&
+                cache_response->balances == result.balances) {
                 log::trace(
                         logcat,
-                        "Serving rewards request from cache for address {} at height {} with "
-                        "rewards {} amount",
+                        "Serving rewards request from cache for address {} at height {}",
                         addr,
-                        height,
-                        wallet_info.amount.to_coin());
+                        height);
                 callback(cache_response);
                 return;
             }
         }
     }
-
-    auto result_data = std::make_shared<aggregate_result<bls_rewards_response>>();
-    auto& result = *result_data->result;
-    result.addr = std::move(addr);
-    result.amount = wallet_info.amount.to_coin();
-    result.height = height;
-    result.msg_to_sign = get_reward_balance_msg_to_sign(
-            core.get_nettype(),
-            result.addr,
-            tools::encode_integer_be<32>(wallet_info.amount.to_coin()));
 
     oxenc::bt_dict_producer d;
     d.append("address", tools::view_guts(result.addr));
@@ -918,10 +1047,10 @@ void bls_aggregator::rewards_request(
 
     // NOTE: Initiate aggregate rewards request to the remainder of the network.
     uint64_t total_requests = nodes_request(
-            OMQ_BLS_REWARDS_ENDPOINT,
+            multi ? OMQ_BLS_REWARDS_BALANCES_ENDPOINT : OMQ_BLS_REWARDS_ENDPOINT,
             std::move(d).str(),
             // Single result handler:
-            [result_data, nettype = core.get_nettype()](
+            [result_data, multi](
                     const service_nodes::service_node_address& sn,
                     bool success,
                     std::vector<std::string> data) {
@@ -931,44 +1060,12 @@ void bls_aggregator::rewards_request(
                             sn, "Request returned an error: {}", fmt::join(data, " "));
 
                 // NOTE: Extract parameters
-                oxenc::bt_dict_consumer d{data[1]};
                 try {
-                    rewards_response.addr =
-                            tools::make_from_guts<address>(d.require<std::string_view>("address"));
+                    rewards_response = parse_rewards_reply(data[1], multi);
                 } catch (const std::exception& e) {
                     return result_data->error(
-                            sn,
-                            "Address was not {} bytes, {}",
-                            sizeof(address),
-                            fmt::join(data, " "));
+                            sn, "Invalid response ({}): {}", e.what(), fmt::join(data, " "));
                 }
-
-                try {
-                    rewards_response.amount = d.require<uint64_t>("amount");
-                } catch (const std::exception& e) {
-                    return result_data->error(
-                            sn, "Amount was not a valid U64, {}", fmt::join(data, " "));
-                }
-
-                try {
-                    rewards_response.height = d.require<uint64_t>("height");
-                } catch (const std::exception& e) {
-                    return result_data->error(
-                            sn, "Height was not a valid U64, {}", fmt::join(data, " "));
-                }
-
-                try {
-                    rewards_response.signature = tools::make_from_guts<bls_signature>(
-                            d.require<std::string_view>("signature"sv));
-                } catch (const std::exception& e) {
-                    return result_data->error(
-                            sn, "Signature was not a valid U64, {}", fmt::join(data, " "));
-                }
-
-                rewards_response.msg_to_sign = get_reward_balance_msg_to_sign(
-                        nettype,
-                        rewards_response.addr,
-                        tools::encode_integer_be<32>(rewards_response.amount));
 
                 // NOTE: Verify parameters
                 auto& result = *result_data->result;
@@ -980,13 +1077,12 @@ void bls_aggregator::rewards_request(
                             result.addr);
 
                 if (rewards_response.amount != result.amount ||
+                    rewards_response.balances != result.balances ||
                     rewards_response.height != result.height)
                     return result_data->error(
                             sn,
-                            "Balance/height mismatch: expected {:L}/{:L}, got {:L}/{:L}",
-                            result.amount,
+                            "Balance/height mismatch at height {} (response height {})",
                             result.height,
-                            rewards_response.amount,
                             rewards_response.height);
 
                 // NOTE: Aggregate parameters

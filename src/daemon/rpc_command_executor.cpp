@@ -2217,10 +2217,17 @@ bool rpc_command_executor::claim_rewards(std::string_view address) {
         return false;
     auto& withdrawal_response = *maybe_withdrawal_response;
 
+    std::string claimed;
+    if (auto it = withdrawal_response.find("balances"); it != withdrawal_response.end())
+        for (const auto& b : *it)
+            claimed += "Balance: {} of {}\n"_format(
+                    b["amount"].get<oxen::uint128>(), b["token"].get<std::string_view>());
+    else
+        claimed = "Amount: {}\n"_format(withdrawal_response["amount"].get<uint64_t>());
     tools::msg_writer(
-            "Address: {}\nAmount: {}\nHeight: {}\nSignature: {}\n",
+            "Address: {}\n{}Height: {}\nSignature: {}\n",
             withdrawal_response["address"].get<std::string_view>(),
-            withdrawal_response["amount"].get<uint64_t>(),
+            claimed,
             withdrawal_response["height"].get<uint64_t>(),
             withdrawal_response["signature"].get<std::string_view>());
     return true;

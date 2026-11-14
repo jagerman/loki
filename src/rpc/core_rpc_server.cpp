@@ -2724,7 +2724,15 @@ void core_rpc_server::invoke(
                             std::move(keepalive),
                             [&rpc, &response] {
                                 rpc.response["address"] = "{}"_format(response.addr);
-                                rpc.response["amount"] = response.amount;
+                                if (response.balances.empty())
+                                    rpc.response["amount"] = response.amount;
+                                else {
+                                    auto& balances = rpc.response["balances"] = json::array();
+                                    for (const auto& b : response.balances)
+                                        balances.push_back(
+                                                json{{"token", "{}"_format(b.token)},
+                                                     {"amount", b.amount}});
+                                }
                                 rpc.response["height"] = response.height;
                             });
                 });

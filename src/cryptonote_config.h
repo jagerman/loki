@@ -321,6 +321,9 @@ namespace feature {
     // Registrations staked in the new token (NewServiceNodeV3), and every service node's stake
     // currency recorded by its token address
     constexpr auto STAKE_CURRENCIES = hf::hf23_larger_pulse;
+    // A claim of rewards is signed as every currency's balance (the contract's
+    // updateRewardsBalances), no longer as a single SESH amount (updateRewardsBalance)
+    constexpr auto MULTI_CURRENCY_CLAIMS = hf::hf23_larger_pulse;
 }  // namespace feature
 
 enum class network_type : uint8_t {

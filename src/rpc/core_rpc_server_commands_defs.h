@@ -2453,10 +2453,12 @@ struct BLS_EXIT_LIQUIDATION_LIST : PUBLIC {
 
 /// RPC: service_node/bls_rewards_request
 ///
-/// Sends a request out for all nodes to sign a BLS signature of the rewards amount that an address
-/// is allowed to withdraw.  This signs the *lifetime earnings* of that address, not the payable
+/// Sends a request out for all nodes to sign a BLS signature of the rewards that an address is
+/// allowed to withdraw.  This signs the *lifetime earnings* of that address, not the payable
 /// amount: the smart contract takes care of tracking how much has already been paid, and paying out
-/// the difference.
+/// the difference.  For a height from HF23 it signs the address's lifetime balance in every reward
+/// currency where it isn't 0, for the contract's `updateRewardsBalances`; for an earlier height,
+/// its single SESH amount, for `updateRewardsBalance`.
 ///
 /// Inputs:
 ///
@@ -2479,8 +2481,15 @@ struct BLS_EXIT_LIQUIDATION_LIST : PUBLIC {
 ///
 /// - `status` -- generic RPC error code; "OK" means the request was successful.
 /// - `address` -- The requested address
-/// - `amount` -- The lifetime amount that the address can submit to the smart contract (the claimed
-///   amount allowed will be this minus any previously claimed amounts).
+/// - `balances` -- From HF23: the lifetime balances that the address can submit to the smart
+///   contract, one per currency where it isn't 0, in the order the contract takes them (ascending
+///   by token address).  Each is a dict of `token` (the currency's token address) and `amount`
+///   (in atomic units, as a "0x"-prefixed hex string); the signed message ends with each one's
+///   token and amount as 20 and 32 bytes.  (The claimed amount allowed in each will be its amount
+///   minus any previously claimed amounts.)
+/// - `amount` -- Before HF23 (in place of `balances`): the lifetime SESH amount that the address
+///   can submit to the smart contract (the claimed amount allowed will be this minus any
+///   previously claimed amounts).
 /// - `height` -- The oxen blockchain height that the rewards have been calculated for
 /// - `signed_message` -- The message that has been signed by the network
 /// - `signature` -- BLS signature of the message

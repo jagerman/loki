@@ -816,6 +816,47 @@ TEST(SQLITE, RewardsStakesInTheirCurrency)
   EXPECT_EQ(rewardsDB.get_accrued_rewards(addr).amount, cryptonote::reward_money{});
 }
 
+// A claim's balances: one per currency where the address's (unlocked stakes + rewards) isn't 0,
+// ascending by token address, which isn't currency index order (FOLD's address sorts before
+// SESH's).
+TEST(SQLITE, RewardsClaimBalances)
+{
+  using cryptonote::FOLD_CURRENCY;
+  using cryptonote::SESH_CURRENCY;
+  test::RewardsDBTest rewardsDB(cryptonote::network_type::FAKECHAIN, ":memory:");
+  const auto& netconf = cryptonote::get_config(cryptonote::network_type::FAKECHAIN);
+  const auto sesh = tools::make_from_hex_guts<eth::address>(netconf.ETHEREUM_SESH_TOKEN);
+  const auto fold = tools::make_from_hex_guts<eth::address>(netconf.ETHEREUM_FOLD_TOKEN);
+  ASSERT_TRUE(std::ranges::lexicographical_compare(fold.data_, sesh.data_));
+
+  eth::address a{}, b{};
+  a.data_[0] = 0xa;
+  b.data_[0] = 0xb;
+  const oxen::uint128 e18 = 1'000'000'000'000'000'000u;
+
+  cryptonote::block_payments rewards;
+  rewards[a].amount = cryptonote::reward_money::from_coin(70);
+  rewardsDB.add_sn_rewards(cryptonote::hf::hf22_eth_fixup, rewards);
+  cryptonote::stake_returns returns;
+  returns[{a, SESH_CURRENCY}].amount = 30;
+  returns[{a, FOLD_CURRENCY}] = {.amount = e18 * 5u, .liquidation = 7u};
+  rewardsDB.add_stake_returns(returns);
+  // Locked stakes alone are nothing to claim
+  service_nodes::block_add_result locked{};
+  locked.locked_stakes.push_back({.addr = b, .staking_token = fold, .amount = e18});
+  rewardsDB.submit_stakes_metadata(locked);
+  rewardsDB.publish_block();
+
+  auto claim = rewardsDB.claim_balances(a, rewardsDB.height);
+  ASSERT_TRUE(claim);
+  EXPECT_EQ(*claim,
+            (std::vector<cryptonote::claim_balance>{{fold, e18 * 5u - 7u}, {sesh, 100u}}));
+  claim = rewardsDB.claim_balances(b, rewardsDB.height);
+  ASSERT_TRUE(claim);
+  EXPECT_TRUE(claim->empty());
+  EXPECT_FALSE(rewardsDB.claim_balances(a, rewardsDB.height + 1000));
+}
+
 TEST(SQLITE, AddressModulus)
 {
   cryptonote::address_parse_info wallet_address;

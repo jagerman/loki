@@ -1664,6 +1664,25 @@ std::vector<std::pair<rewards_address, RewardsDB::wallet_info>> RewardsDB::get_a
     return result;
 }
 
+std::optional<std::vector<claim_balance>> RewardsDB::claim_balances(
+        const eth::address& address, uint64_t at_height) const {
+    std::shared_lock lock{mutex};
+    std::vector<claim_balance> result;
+    for (currency_index c = 0; c < currencies.size(); c++) {
+        auto l = lifetime.lookup(lifetime_key{address, c}, at_height);
+        if (!l.known)
+            return std::nullopt;
+        if (!l.row)
+            continue;
+        if (auto amount = l.row->lifetime_unlocked_stakes + l.row->lifetime_rewards; amount > 0)
+            result.push_back({currencies[c].token, amount});
+    }
+    std::ranges::sort(result, [](const claim_balance& a, const claim_balance& b) {
+        return std::ranges::lexicographical_compare(a.token.data_, b.token.data_);
+    });
+    return result;
+}
+
 accrued_rows RewardsDB::get_accrued_rows() const {
     std::shared_lock lock{mutex};
     return {lifetime.snapshot_rows(lifetime.newest()), oxen.snapshot_rows(oxen.newest())};

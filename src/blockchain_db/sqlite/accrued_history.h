@@ -75,6 +75,16 @@ struct lifetime_row {
     bool operator==(const lifetime_row&) const = default;
 };
 
+// An address's lifetime claimable balance in one currency (its unlocked stakes and rewards, over
+// all time), by the currency's token address, as the rewards contract's updateRewardsBalances takes
+// it.
+struct claim_balance {
+    eth::address token;
+    oxen::uint128 amount;
+
+    bool operator==(const claim_balance&) const = default;
+};
+
 // The unpaid batch balance of a pre-HF21 OXEN address.
 struct oxen_row {
     int64_t amount = 0;  // Milli-atomic OXEN, decreased by each batch payout

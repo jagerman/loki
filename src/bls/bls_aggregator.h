@@ -1,9 +1,13 @@
 #pragma once
 
+#include <blockchain_db/sqlite/accrued_history.h>
 #include <common/formattable.h>
 #include <crypto/crypto.h>
 #include <cryptonote_core/service_node_list.h>
+#include <oxenc/bt_producer.h>
+#include <oxenc/bt_serialize.h>
 
+#include <span>
 #include <string>
 #include <vector>
 
@@ -37,11 +41,46 @@ struct bls_exit_liquidation_response : bls_aggregate_signed {
 
 struct bls_rewards_response : bls_aggregate_signed {
     address addr;
-    uint64_t amount;
     uint64_t height;
+    // From HF23 (feature::MULTI_CURRENCY_CLAIMS) the balances signed, ascending by token address;
+    // before it, `amount`: the single SESH amount.
+    std::vector<cryptonote::claim_balance> balances;
+    // TODO: the single-amount claim can go after HF23
+    uint64_t amount = 0;
 
     std::string to_string() const;
 };
+
+// The message that a claim of `balances` (ascending by token address) for `recipient` signs, as the
+// rewards contract's updateRewardsBalances checks it: the rewards tag, then the recipient, then
+// each balance's token (20 bytes) and amount (32 bytes, big-endian).
+std::vector<uint8_t> rewards_balances_msg_to_sign(
+        cryptonote::network_type nettype,
+        const address& recipient,
+        std::span<const cryptonote::claim_balance> balances);
+
+// Appends `balances` to `d` as a bls.get_rewards_balances reply carries them, under "balances": a
+// list of [token, amount] lists, each amount as its minimal big-endian bytes (see
+// oxen::to_be_minimal).
+void append_balances(
+        oxenc::bt_dict_producer& d, std::span<const cryptonote::claim_balance> balances);
+
+// Reads the "balances" that append_balances appends; throws if they are malformed (including an
+// amount that isn't a minimal big-endian encoding).
+std::vector<cryptonote::claim_balance> consume_balances(oxenc::bt_dict_consumer& d);
+
+// The body of a bls.get_rewards_balances reply: the recipient, its balances (see append_balances),
+// the height of the balances and the service node's signature of them.
+std::string rewards_balances_reply(
+        const address& recipient,
+        std::span<const cryptonote::claim_balance> balances,
+        uint64_t height,
+        const bls_signature& signature);
+
+// Parses the body of a bls.get_rewards (`multi` false, with a single SESH amount) or
+// bls.get_rewards_balances (`multi` true) reply into the response's address, amount or balances,
+// height and signature; throws if it is malformed.
+bls_rewards_response parse_rewards_reply(std::string_view body, bool multi);
 
 struct bls_registration_response {
     bls_public_key bls_pubkey;
@@ -60,16 +99,17 @@ class bls_aggregator {
   public:
     explicit bls_aggregator(cryptonote::core& core);
 
-    // Request the service node network to sign the requested amount of `rewards` for the given
-    // Ethereum `address` if by consensus they agree that the amount is valid. Once all requests
-    // finish, this node (the aggregator) will aggregate the signatures into the response and pass
-    // it to `callback`.
+    // Request the service node network to sign the lifetime rewards of the given Ethereum
+    // `address` at `height`, if by consensus they agree on them: from HF23 its balance in every
+    // currency where it isn't 0, before HF23 its single SESH amount.  Once all requests finish,
+    // this node (the aggregator) will aggregate the signatures into the response and pass it to
+    // `callback`.
     //
     // This function is asychronous: it returns immediately, calling `callback` once the final
     // aggregate response is available.
     //
-    // This function throws an `invalid_argument` exception if `address` is zero or, the `rewards`
-    // amount is `0` or height is greater than the current blockchain height.
+    // This function throws an `invalid_argument` exception if `address` is zero, if there is
+    // nothing to claim, or if the balances at `height` aren't available.
     void rewards_request(
             const address& addr,
             uint64_t height,
@@ -96,7 +136,9 @@ class bls_aggregator {
             const address& sender, const crypto::public_key& sn_pubkey) const;
 
   private:
+    // TODO: the single-amount claim (get_rewards) can go after HF23
     void get_rewards(oxenmq::Message& m) const;
+    void get_rewards_balances(oxenmq::Message& m) const;
 
     void get_exit_liquidation(oxenmq::Message& m, bls_exit_type type) const;
 

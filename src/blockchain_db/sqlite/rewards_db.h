@@ -245,6 +245,12 @@ class RewardsDB {
     // The values of every address with any, at the current height.
     std::vector<std::pair<rewards_address, wallet_info>> get_all_accrued_rewards() const;
 
+    // `address`'s claim_balance at `at_height` in every currency where it isn't 0, ascending by
+    // token address (which isn't currency index order); nullopt if the height isn't held.  Only for
+    // a height from HF22, where every lifetime value is atomic.
+    std::optional<std::vector<claim_balance>> claim_balances(
+            const eth::address& address, uint64_t at_height) const;
+
     // The accrued rows at the current height.
     accrued_rows get_accrued_rows() const;
 
