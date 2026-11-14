@@ -46,6 +46,8 @@ void serialize_object(Archive& ar, L2State& l2) {
             ar.tag("recent_events");
         auto recent = ar.begin_object();
         field(ar, "registrations", l2.recent_regs);
+        if (l2.version >= 3)
+            field(ar, "registrations_v3", l2.recent_regs_v3);
         field(ar, "unlocks", l2.recent_unlocks);
         field(ar, "exits", l2.recent_exits);
         field(ar, "req_changes", l2.recent_req_changes);

@@ -1,5 +1,6 @@
 // The stake amounts that are 128-bit from HF23 (contributions, the staking requirement and its
-// totals, returned stakes): their serialization, and the L2 log decoder's limits.
+// totals, returned stakes): their serialization, and the L2 log decoder's limits; and the decoding
+// of a registration in the new token (NewServiceNodeV3), which has the same fields.
 
 #include <gtest/gtest.h>
 #include <oxenc/hex.h>
@@ -38,9 +39,10 @@ service_nodes::service_node_info sample_info(bool basis_points) {
     info.total_contributed = 0xFFFF'FFFF'FFFF'FFFEULL;
     info.total_reserved = 0x8000'0000'0000'0000ULL;
     info.staking_requirement = 25'000'000'000'000ULL;
-    if (basis_points)
+    if (basis_points) {
         info.fee = service_nodes::fee_basis_points{1234};
-    else
+        info.staking_token.data_[0] = 0x5e;
+    } else
         info.fee = service_nodes::fee_portions{cryptonote::old::STAKING_PORTIONS / 10};
     info.operator_ethereum_address = c.ethereum_address;
     return info;
@@ -116,9 +118,13 @@ void expect_reads_and_rewrites(std::string_view hex, const T& expected) {
 
 TEST(stake_amounts, pre_change_blobs_read_and_rewrite_identically) {
     expect_reads_and_rewrites(INFO_V8_HEX, sample_info(false));
+    // The HF23 record (unreleased then) has since gained the staking token at its end
     auto v9 = sample_info(true);
-    v9.version = service_nodes::service_node_info::version_t::v9_basis_points_fee;
-    expect_reads_and_rewrites(INFO_V9_HEX, v9);
+    v9.version = service_nodes::service_node_info::version_t::v9_hf23;
+    expect_reads_and_rewrites(
+            std::string{INFO_V9_HEX} +
+                    oxenc::to_hex(v9.staking_token.data_.begin(), v9.staking_token.data_.end()),
+            v9);
     expect_reads_and_rewrites(REGISTRATION_HEX, sample_registration());
     expect_reads_and_rewrites(EXIT_HEX, sample_exit());
 }
@@ -145,7 +151,7 @@ TEST(stake_amounts, values_above_2_64_round_trip) {
         info.total_reserved = just_over;
         info.staking_requirement = fold_scale;
         if (bp)
-            info.version = service_nodes::service_node_info::version_t::v9_basis_points_fee;
+            info.version = service_nodes::service_node_info::version_t::v9_hf23;
         expect_round_trip(info);
     }
 
@@ -182,9 +188,12 @@ ethyl::LogEntry exit_log(const uint128& returned, uint8_t above_128_bits = 0) {
     return log;
 }
 
-ethyl::LogEntry registration_log(const uint128& amount, uint8_t above_128_bits = 0) {
+ethyl::LogEntry registration_log(
+        const uint128& amount,
+        uint8_t above_128_bits = 0,
+        const crypto::hash& event = eth::contract::event::NewServiceNodeV2) {
     ethyl::LogEntry log{};
-    log.topics = {topic(eth::contract::event::NewServiceNodeV2), word(7u)};
+    log.topics = {topic(event), word(7u)};
     log.data = "0x" + word(0u)        // initiator
              + std::string(128, '2')  // BLS public key
              + std::string(64, '3')   // service node public key
@@ -219,6 +228,29 @@ TEST(stake_amounts, decoder_refuses_amounts_from_2_128) {
         EXPECT_THROW(eth::get_log_event(1, exit_log(0u, above), HF23), std::overflow_error);
         EXPECT_THROW(eth::get_log_event(1, registration_log(0u, above), HF23), std::overflow_error);
     }
+}
+
+// The V3 event's topic, from the contract's ABI
+TEST(stake_amounts, new_token_registration_topic) {
+    EXPECT_EQ(
+            topic(eth::contract::event::NewServiceNodeV3),
+            "0x9ce2341b3f9b345d84e697ffba4ce6d7205901b2744309789c50636e01511abb");
+}
+
+TEST(stake_amounts, decoder_reads_new_token_registrations) {
+    const uint128 amount = uint128{25'000u} * 1'000'000'000'000'000'000u;
+    auto v3 = eth::get_log_event(
+            1, registration_log(amount, 0, eth::contract::event::NewServiceNodeV3), HF23);
+    ASSERT_TRUE(std::holds_alternative<eth::event::NewServiceNodeV3>(v3));
+    auto v2 = eth::get_log_event(1, registration_log(amount), HF23);
+    ASSERT_TRUE(std::holds_alternative<eth::event::NewServiceNodeV2>(v2));
+    // The same fields, from the same data
+    EXPECT_TRUE(
+            static_cast<const eth::event::NewServiceNodeBase&>(
+                    std::get<eth::event::NewServiceNodeV3>(v3)) ==
+            static_cast<const eth::event::NewServiceNodeBase&>(
+                    std::get<eth::event::NewServiceNodeV2>(v2)));
+    EXPECT_EQ(std::get<eth::event::NewServiceNodeV3>(v3).contributors.at(0).amount, amount);
 }
 
 // A deregistered node staked in an 18-decimal token: its exit returns every contribution in full

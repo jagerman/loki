@@ -271,7 +271,7 @@ class core_rpc_server {
             bool is_bt,
             std::function<void(const service_nodes::service_node_info&)> extra_call = nullptr);
     void add_event_details(
-            GET_PENDING_EVENTS& pending, json&& entry, const eth::event::NewServiceNodeV2& newsn);
+            GET_PENDING_EVENTS& pending, json&& entry, const eth::event::NewServiceNodeBase& newsn);
     void add_event_details(
             GET_PENDING_EVENTS& pending,
             json&& entry,

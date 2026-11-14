@@ -125,13 +125,15 @@ struct extra_printer {
         return "SN state change: {} for block height {}, SN index {}"_format(
                 type, x.block_height, x.service_node_index);
     }
-    std::string operator()(const eth::event::NewServiceNodeV2& x) {
+    template <std::derived_from<eth::event::NewServiceNodeBase> T>
+    std::string operator()(const T& x) {
 
         std::vector<std::string> contributors;
         for (const auto& contributor : x.contributors)
             contributors.push_back("{{address: {}, beneficiary: {}, amount: {}}}"_format(
                     contributor.address, contributor.beneficiary, print_money(contributor.amount)));
-        return "New Ethereum Service Node v2: L2 0x{:x}@{}, SN: {}, BLS pub: {}, fee: {}, contributors: [{}], signature: {}"_format(
+        return "New Ethereum Service Node v{}: L2 0x{:x}@{}, SN: {}, BLS pub: {}, fee: {}, contributors: [{}], signature: {}"_format(
+                std::is_same_v<T, eth::event::NewServiceNodeV3> ? 3 : 2,
                 x.chain_id,
                 x.l2_height,
                 x.sn_pubkey,

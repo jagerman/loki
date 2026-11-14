@@ -282,9 +282,10 @@ struct service_node_info  // registration information
         v6_reassign_sort_keys,
         v7_decommission_reason,
         v8_ethereum_address,
-        // A record written at v9 or later has its operator fee in basis points; a record with a
-        // fee in portions is never written past v8 (see serialize_object).
-        v9_basis_points_fee,
+        // A record written at v9 or later is an HF23 one: its operator fee is in basis points, and
+        // it has the node's staking token.  A record from before HF23 (with a fee in portions) is
+        // never written past v8 (see serialize_object).
+        v9_hf23,
         _count
     };
 
@@ -384,6 +385,9 @@ struct service_node_info  // registration information
     cryptonote::account_public_address operator_address{};
     eth::address operator_ethereum_address{};
     eth::bls_public_key bls_public_key{};
+    // The token the node is staked in, SESH's or the new token's, from HF23 (which sets every
+    // node's); null before HF23, where every node is staked in SESH.
+    eth::address staking_token{};
     uint64_t last_ip_change_height = 0;  // The height of the last quorum penalty for changing IPs
     // The version this record was read at, or the newest for a fee in portions (v8) for a new
     // one.  A record with a fee in basis points is always written at the newest version.
@@ -417,14 +421,21 @@ struct service_node_info  // registration information
     void serialize_object(Archive& ar) {
         ZoneScoped;
         // The written version follows from the fee's kind, so the two can't disagree: a
-        // basis-points record is written at the newest version, a portions record at its own.
+        // basis-points (HF23) record is written at the newest version, which must have a staking
+        // token, a portions record at its own, which can't.
         version_t v = version;
         if constexpr (Archive::is_serializer) {
-            if (std::holds_alternative<fee_basis_points>(fee))
+            if (std::holds_alternative<fee_basis_points>(fee)) {
+                if (!staking_token)
+                    throw std::logic_error{
+                            "Internal error: an HF23 service node info has no staking token"};
                 v = tools::enum_top<version_t>;
-            else if (v >= version_t::v9_basis_points_fee)
+            } else if (v >= version_t::v9_hf23)
                 throw std::logic_error{
                         "Internal error: a service node info past v8 has a fee in portions"};
+            else if (staking_token)
+                throw std::logic_error{
+                        "Internal error: a service node info from before HF23 has a staking token"};
         }
         field_varint(ar, "version", v, [](auto& ver) { return ver < version_t::_count; });
         if constexpr (Archive::is_deserializer)
@@ -440,7 +451,7 @@ struct service_node_info  // registration information
         field_varint(ar, "total_contributed", total_contributed);
         field_varint(ar, "total_reserved", total_reserved);
         field_varint(ar, "staking_requirement", staking_requirement);
-        if (v >= version_t::v9_basis_points_fee)
+        if (v >= version_t::v9_hf23)
             field_varint(ar, "operator_fee_basis_points", fee_of_kind<fee_basis_points>(ar).bp);
         else
             field_varint(ar, "portions_for_operator", fee_of_kind<fee_portions>(ar).portions);
@@ -481,6 +492,8 @@ struct service_node_info  // registration information
             field(ar, "bls_public_key", bls_public_key);
             field(ar, "operator_ethereum_address", operator_ethereum_address);
         }
+        if (v >= version_t::v9_hf23)
+            field(ar, "staking_token", staking_token);
     }
 
   private:
@@ -1240,9 +1253,9 @@ class service_node_list {
         service_nodes_infos_t::iterator erase_info(
                 const service_nodes_infos_t::iterator& it, recently_removed_node::type_t exit_type);
 
-        // The HF23 transition of the operator fees: every node's (and every recently removed
-        // node's) fee becomes the basis points nearest to its portions.
-        void convert_operator_fees_to_basis_points();
+        // The HF23 transition of the node records: every node's (and every recently removed
+        // node's) fee becomes the basis points nearest to its portions, and its staking token SESH.
+        void convert_infos_to_hf23(cryptonote::network_type nettype);
 
         size_t active_service_nodes_count() const;
         std::vector<pubkey_and_sninfo> active_service_nodes_infos() const;
@@ -1364,6 +1377,9 @@ class service_node_list {
         // if processing the event affects swarms, false if it does not.
         confirm_result process_confirmed_event(
                 const eth::event::NewServiceNodeV2& new_sn, const confirm_metadata& confirm);
+        // Before HF23 (feature::STAKE_CURRENCIES) a V3 registration is refused.
+        confirm_result process_confirmed_event(
+                const eth::event::NewServiceNodeV3& new_sn, const confirm_metadata& confirm);
         confirm_result process_confirmed_event(
                 const eth::event::ServiceNodeExitRequest& rem_req, const confirm_metadata& confirm);
         confirm_result process_confirmed_event(
@@ -1435,6 +1451,12 @@ class service_node_list {
       private:
         mutable std::optional<service_nodes::payout> next_block_leader_cache;
 
+        // A V2 or V3 registration, of a node staked in `staking_token` (from HF23)
+        confirm_result process_confirmed_registration(
+                const eth::event::NewServiceNodeBase& new_sn,
+                const eth::address& staking_token,
+                const confirm_metadata& confirm);
+
         // The per-block context and stages of update_from_block.
         struct block_updater;
     };
@@ -1492,6 +1514,7 @@ class service_node_list {
      */
     template <typename F>
         requires std::invocable<F, const eth::event::NewServiceNodeV2&, const unconfirmed_l2_tx&> &&
+                 std::invocable<F, const eth::event::NewServiceNodeV3&, const unconfirmed_l2_tx&> &&
                  std::invocable<F, const eth::event::ServiceNodePurge&, const unconfirmed_l2_tx&> &&
                  std::invocable<
                          F,

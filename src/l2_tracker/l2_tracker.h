@@ -52,7 +52,7 @@ bool reads_currency_rates(cryptonote::network_type nettype, uint64_t next_height
 
 struct L2State {
     static constexpr uint8_t MIN_VERSION = 1;
-    static constexpr uint8_t MAX_VERSION = 2;
+    static constexpr uint8_t MAX_VERSION = 3;
     uint8_t version = MAX_VERSION;
     uint64_t chain_id;
     std::string rewards_contract;
@@ -62,6 +62,8 @@ struct L2State {
 
     // l2_height => recent events at that height
     RecentEvents<event::NewServiceNodeV2> recent_regs;
+    // From version 3; only ever has any from HF23 (feature::STAKE_CURRENCIES)
+    RecentEvents<event::NewServiceNodeV3> recent_regs_v3;
     RecentEvents<event::ServiceNodeExitRequest> recent_unlocks;
     RecentEvents<event::ServiceNodeExit> recent_exits;
     RecentEvents<event::StakingRequirementUpdated> recent_req_changes;
@@ -382,6 +384,7 @@ class L2Tracker {
     // Returns true/false for whether we have recently observed the given event from the L2 tracker
     // logs.  This is used for pulse confirmation voting.
     bool get_vote_for(const event::NewServiceNodeV2& reg) const;
+    bool get_vote_for(const event::NewServiceNodeV3& reg) const;
     bool get_vote_for(const event::ServiceNodeExit& exit) const;
     bool get_vote_for(const event::ServiceNodeExitRequest& unlock) const;
     bool get_vote_for(const event::StakingRequirementUpdated& req_change) const;

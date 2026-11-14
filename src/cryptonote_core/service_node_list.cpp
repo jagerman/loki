@@ -789,8 +789,8 @@ static std::string log_registration_details(
     return result;
 }
 
-static registration_details eth_reg_v2_details(
-        hf hf_version, const eth::event::NewServiceNodeV2& registration) {
+static registration_details eth_reg_details(
+        hf hf_version, const eth::event::NewServiceNodeBase& registration) {
     registration_details reg{};
     reg.service_node_pubkey = registration.sn_pubkey;
     reg.bls_pubkey = registration.bls_pubkey;
@@ -802,12 +802,13 @@ static registration_details eth_reg_v2_details(
     return reg;
 }
 
-static std::optional<registration_details> eth_reg_v2_tx_extract_fields(
+template <std::derived_from<eth::event::NewServiceNodeBase> Event>
+static std::optional<registration_details> eth_reg_tx_extract_fields(
         hf hf_version, const cryptonote::transaction& tx) {
-    eth::event::NewServiceNodeV2 registration;
+    Event registration;
     if (!cryptonote::get_field_from_tx_extra(tx.extra, registration))
         return std::nullopt;
-    return eth_reg_v2_details(hf_version, registration);
+    return eth_reg_details(hf_version, registration);
 }
 
 uint64_t offset_testing_quorum_height(quorum_type type, uint64_t height) {
@@ -1863,14 +1864,15 @@ bool is_registration_tx(
 
 static std::pair<crypto::public_key, std::shared_ptr<service_node_info>>
 validate_ethereum_registration(
-        const eth::event::NewServiceNodeV2& new_sn,
+        const eth::event::NewServiceNodeBase& new_sn,
         cryptonote::network_type nettype,
         hf hf_version,
         uint64_t block_height,
         uint32_t index,
-        oxen::uint128 staking_requirement) {
+        oxen::uint128 staking_requirement,
+        const eth::address& staking_token) {
     ZoneScoped;
-    auto reg = eth_reg_v2_details(hf_version, new_sn);
+    auto reg = eth_reg_details(hf_version, new_sn);
 
     validate_registration(
             hf_version, nettype, staking_requirement, 0 /*block_timestamp not used in HF19+*/, reg);
@@ -1886,9 +1888,10 @@ validate_ethereum_registration(
     // From CONTRACT_REGISTRATION_POLICY the contract is responsible for rejecting a fee over 100%;
     // should one get through anyway, it is treated as 100% rather than leaving the node staked in
     // the contract but unregistered here.
-    if (hf_version >= feature::OPERATOR_FEE_BASIS_POINTS)
+    if (hf_version >= feature::OPERATOR_FEE_BASIS_POINTS) {
         info.fee = fee_basis_points{std::min<uint64_t>(reg.fee, cryptonote::STAKING_FEE_BASIS)};
-    else
+        info.staking_token = staking_token;
+    } else
         info.fee = to_portions(fee_basis_points{reg.fee});
     info.registration_height = block_height;
     info.registration_hf_version = hf_version;
@@ -2021,6 +2024,8 @@ static eth::event::StateChangeVariant get_event_from_tx(const cryptonote::transa
     bool success = false;
     if (tx.type == cryptonote::txtype::ethereum_new_service_node_v2)
         success = cryptonote::get_field_from_tx_extra(tx.extra, result.emplace<NewServiceNodeV2>());
+    else if (tx.type == cryptonote::txtype::ethereum_new_service_node_v3)
+        success = cryptonote::get_field_from_tx_extra(tx.extra, result.emplace<NewServiceNodeV3>());
     else if (tx.type == cryptonote::txtype::ethereum_service_node_exit_request)
         success = cryptonote::get_field_from_tx_extra(
                 tx.extra, result.emplace<ServiceNodeExitRequest>());
@@ -2054,13 +2059,20 @@ static std::tuple<crypto::public_key, std::string, uint64_t> eth_tx_info(
     auto& [pk, type, val] = result;
 
     fmt::memory_buffer desc_buf;
-    if (tx.type == cryptonote::txtype::ethereum_new_service_node_v2) {
-        std::optional<registration_details> reg = eth_reg_v2_tx_extract_fields(hf_version, tx);
+    if (tx.type == cryptonote::txtype::ethereum_new_service_node_v2 ||
+        tx.type == cryptonote::txtype::ethereum_new_service_node_v3) {
+        const bool v3 = tx.type == cryptonote::txtype::ethereum_new_service_node_v3;
+        std::optional<registration_details> reg =
+                v3 ? eth_reg_tx_extract_fields<eth::event::NewServiceNodeV3>(hf_version, tx)
+                   : eth_reg_tx_extract_fields<eth::event::NewServiceNodeV2>(hf_version, tx);
         if (reg)
             pk = reg->service_node_pubkey;
 
         if (emit_text == EmitTextDescription::Yes) {
-            fmt::format_to(std::back_inserter(desc_buf), "registration");
+            fmt::format_to(
+                    std::back_inserter(desc_buf),
+                    "{}",
+                    v3 ? "registration (new token)" : "registration");
             if (reg) {
                 fmt::format_to(
                         std::back_inserter(desc_buf), " (key: {}, bls: {})", pk, reg->bls_pubkey);
@@ -2219,6 +2231,35 @@ void service_node_list::state_t::process_new_ethereum_tx(
 
 service_node_list::state_t::confirm_result service_node_list::state_t::process_confirmed_event(
         const eth::event::NewServiceNodeV2& new_sn, const confirm_metadata& confirm) {
+    return process_confirmed_registration(
+            new_sn,
+            tools::make_from_hex_guts<eth::address>(
+                    get_config(confirm.nettype).ETHEREUM_SESH_TOKEN),
+            confirm);
+}
+
+service_node_list::state_t::confirm_result service_node_list::state_t::process_confirmed_event(
+        const eth::event::NewServiceNodeV3& new_sn, const confirm_metadata& confirm) {
+    if (confirm.hf_version < feature::STAKE_CURRENCIES) {
+        log::error(
+                logcat,
+                "Registration in the new token for {} before HF{} ignored",
+                new_sn.sn_pubkey,
+                static_cast<int>(feature::STAKE_CURRENCIES));
+        return {};
+    }
+    return process_confirmed_registration(
+            new_sn,
+            tools::make_from_hex_guts<eth::address>(
+                    get_config(confirm.nettype).ETHEREUM_FOLD_TOKEN),
+            confirm);
+}
+
+service_node_list::state_t::confirm_result
+service_node_list::state_t::process_confirmed_registration(
+        const eth::event::NewServiceNodeBase& new_sn,
+        const eth::address& staking_token,
+        const confirm_metadata& confirm) {
     ZoneScoped;
     confirm_result result = {};
     if (service_nodes_infos.count(new_sn.sn_pubkey)) {
@@ -2283,7 +2324,8 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
                 confirm.hf_version,
                 confirm.confirmed_height,
                 confirm.vote_index,
-                staking_requirement);
+                staking_requirement,
+                staking_token);
         if (sn_list && !sn_list->m_rescanning) {
             auto& proof = sn_list->proofs[key];
             proof = {};
@@ -4329,18 +4371,25 @@ void service_node_list::state_t::block_updater::apply_hardfork_transitions() {
 
     if (auto hf23_height = hard_fork_begins(nettype, feature::OPERATOR_FEE_BASIS_POINTS);
         hf23_height && state.height == *hf23_height)
-        state.convert_operator_fees_to_basis_points();
+        state.convert_infos_to_hf23(nettype);
 }
 
-void service_node_list::state_t::convert_operator_fees_to_basis_points() {
-    for (auto& [pubkey, info] : service_nodes_infos)
-        if (auto* fee = std::get_if<fee_portions>(&info->fee)) {
-            const auto bp = to_basis_points(*fee);
-            duplicate_info(info).fee = bp;
+void service_node_list::state_t::convert_infos_to_hf23(cryptonote::network_type nettype) {
+    // The HF23 record version carries both
+    static_assert(feature::STAKE_CURRENCIES == feature::OPERATOR_FEE_BASIS_POINTS);
+    const auto sesh =
+            tools::make_from_hex_guts<eth::address>(get_config(nettype).ETHEREUM_SESH_TOKEN);
+    auto convert = [&sesh](service_node_info& info) {
+        if (auto* fee = std::get_if<fee_portions>(&info.fee)) {
+            info.fee = to_basis_points(*fee);
+            info.staking_token = sesh;
         }
+    };
+    for (auto& [pubkey, info] : service_nodes_infos)
+        if (std::holds_alternative<fee_portions>(info->fee))
+            convert(duplicate_info(info));
     for (auto& node : recently_removed_nodes)
-        if (auto* fee = std::get_if<fee_portions>(&node.info.fee))
-            node.info.fee = to_basis_points(*fee);
+        convert(node.info);
 }
 
 void service_node_list::state_t::block_updater::expire_key_images_and_nodes() {
@@ -4503,7 +4552,15 @@ void service_node_list::state_t::block_updater::tally_l2_votes() {
         // This currently leaves a hole in terms of "losing" visiblity of locked/unlocked SESH
         // through the collected stake metadata here.
         if (conf_result.success) {
-            if (auto* ptr = std::get_if<eth::event::NewServiceNodeV2>(&event)) {
+            const auto* ptr = std::visit(
+                    []<typename T>(const T& e) -> const eth::event::NewServiceNodeBase* {
+                        if constexpr (std::derived_from<T, eth::event::NewServiceNodeBase>)
+                            return &e;
+                        else
+                            return nullptr;
+                    },
+                    event);
+            if (ptr) {
                 for (size_t it_index = 0; it_index < ptr->contributors.size(); it_index++) {
                     const eth::event::ContributorV2& it = ptr->contributors[it_index];
                     eth_stake stake = {
@@ -4587,6 +4644,7 @@ void service_node_list::state_t::block_updater::process_transactions() {
                 state.process_key_image_unlock_tx(nettype, hf_version, state.height, tx);
                 break;
             case txtype::ethereum_new_service_node_v2:
+            case txtype::ethereum_new_service_node_v3:
             case txtype::ethereum_service_node_exit:
             case txtype::ethereum_service_node_exit_request:
             case txtype::ethereum_staking_requirement_updated:

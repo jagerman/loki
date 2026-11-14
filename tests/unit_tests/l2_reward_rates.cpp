@@ -133,7 +133,7 @@ TEST(l2_reward_rates, state_serialization) {
     EXPECT_TRUE(v1.reward_rates.empty());
 
     auto future = s;
-    future.version = 3;
+    future.version = eth::L2State::MAX_VERSION + 1;
     std::ostringstream os;
     serialization::binary_archiver out{os};
     serialization::serialize(out, future);

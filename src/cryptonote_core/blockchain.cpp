@@ -3915,7 +3915,7 @@ bool Blockchain::is_node_removable(const eth::bls_public_key& bls_pubkey, bool l
     bool pending_reg = false;
     service_node_list.for_each_pending_l2_state(
             [&]<typename Event>(const Event& e, const auto& /*vote_info*/) {
-                if constexpr (std::is_same_v<Event, eth::event::NewServiceNodeV2>) {
+                if constexpr (std::derived_from<Event, eth::event::NewServiceNodeBase>) {
                     if (e.bls_pubkey == bls_pubkey) {
                         pending_reg = true;
                         return true;
@@ -4033,7 +4033,7 @@ std::unordered_map<eth::bls_public_key, bool> Blockchain::get_removable_nodes() 
     // Remove unconfirmed, incoming new service nodes:
     service_node_list.for_each_pending_l2_state(
             [&]<typename Event>(const Event& e, const auto& /*vote_info*/) {
-                if constexpr (std::is_same_v<Event, eth::event::NewServiceNodeV2>) {
+                if constexpr (std::derived_from<Event, eth::event::NewServiceNodeBase>) {
                     contract_extra.erase(e.bls_pubkey);
                 } else {
                     static_assert(

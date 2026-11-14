@@ -37,6 +37,16 @@ bool validate_event_tx(
                 return false;
             }
             return validate_event_tx<event::PoolRateVote>(hf_version, tx, reason);
+        case txtype::ethereum_new_service_node_v3:
+            if (hf_version < cryptonote::feature::STAKE_CURRENCIES) {
+                if (reason)
+                    *reason =
+                            "{} is a registration in the new token, which isn't accepted before "
+                            "HF{}"_format(
+                                    tx, static_cast<int>(cryptonote::feature::STAKE_CURRENCIES));
+                return false;
+            }
+            return validate_event_tx<event::NewServiceNodeV3>(hf_version, tx, reason);
         default:
             if (reason)
                 *reason = "Invalid or unhandled event tx type {}"_format(tx_type);
@@ -73,6 +83,9 @@ event::StateChangeVariant extract_event(
             break;
         case cryptonote::txtype::ethereum_pool_rate_vote:
             success = extract_event(tx, result.emplace<event::PoolRateVote>(), fail_reason);
+            break;
+        case cryptonote::txtype::ethereum_new_service_node_v3:
+            success = extract_event(tx, result.emplace<event::NewServiceNodeV3>(), fail_reason);
             break;
         default: assert(!"Unhandled ethereum event tx type");
     }

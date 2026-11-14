@@ -786,8 +786,11 @@ namespace {
             _load_owner(ons, "owner", x.owner);
             _load_owner(ons, "backup_owner", x.backup_owner);
         }
-        void operator()(const eth::event::NewServiceNodeV2& x) {
-            set("type", "ethereum_new_service_node_v2");
+        template <std::derived_from<eth::event::NewServiceNodeBase> T>
+        void operator()(const T& x) {
+            set("type",
+                std::is_same_v<T, eth::event::NewServiceNodeV3> ? "ethereum_new_service_node_v3"
+                                                                : "ethereum_new_service_node_v2");
             set("l2_height", x.l2_height);
             set("bls_pubkey", x.bls_pubkey);
             set("service_node_pubkey", x.sn_pubkey);
@@ -3324,7 +3327,7 @@ void core_rpc_server::add_event_sn_info(
 }
 
 void core_rpc_server::add_event_details(
-        GET_PENDING_EVENTS& pending, json&& entry, const eth::event::NewServiceNodeV2& newsn) {
+        GET_PENDING_EVENTS& pending, json&& entry, const eth::event::NewServiceNodeBase& newsn) {
 
     // Try looking up the new SN pubkey; this will normally fail, but it's a rather interesting
     // result if it doesn't as it means we have some NewSN event conflicting with a registered

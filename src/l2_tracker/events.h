@@ -73,7 +73,9 @@ struct ContributorV2 {
     }
 };
 
-struct NewServiceNodeV2 : L2StateChange {
+// A service node registration.  The contract reports one staked in SESH as NewServiceNodeV2 and
+// one staked in the new token as NewServiceNodeV3, which differ only in that.
+struct NewServiceNodeBase : L2StateChange {
     enum class Version { invalid = -1, v0, _count };
     Version version = Version::v0;
     crypto::public_key sn_pubkey = crypto::null<crypto::public_key>;
@@ -81,13 +83,6 @@ struct NewServiceNodeV2 : L2StateChange {
     crypto::ed25519_signature ed_signature = crypto::null<crypto::ed25519_signature>;
     uint64_t fee = 0;
     std::vector<ContributorV2> contributors;
-
-    explicit NewServiceNodeV2(uint64_t chain_id = 0, uint64_t l2_height = 0) :
-            L2StateChange{chain_id, l2_height} {}
-
-    std::string to_string() const {
-        return "{} [sn_pubkey={}, bls_pubkey={}]"_format(description, sn_pubkey, bls_pubkey);
-    }
 
     template <class Archive>
     void serialize_object(Archive& ar) {
@@ -101,10 +96,43 @@ struct NewServiceNodeV2 : L2StateChange {
         field(ar, "contributors", contributors);
     }
 
-    std::strong_ordering operator<=>(const NewServiceNodeV2& o) const = default;
+    // Public, as a protected one would make the subclasses' defaulted ones deleted; without it,
+    // theirs would compare only the L2StateChange fields.
+    std::strong_ordering operator<=>(const NewServiceNodeBase&) const = default;
+
+  protected:
+    using L2StateChange::L2StateChange;
+
+    std::string describe(std::string_view description) const {
+        return "{} [sn_pubkey={}, bls_pubkey={}]"_format(description, sn_pubkey, bls_pubkey);
+    }
+};
+
+struct NewServiceNodeV2 : NewServiceNodeBase {
+    explicit NewServiceNodeV2(uint64_t chain_id = 0, uint64_t l2_height = 0) :
+            NewServiceNodeBase{chain_id, l2_height} {}
+
+    std::string to_string() const { return describe(description); }
+
+    // Hides the base's, so that a V2 and a V3 registration aren't comparable
+    std::strong_ordering operator<=>(const NewServiceNodeV2&) const = default;
 
     static constexpr cryptonote::txtype txtype = cryptonote::txtype::ethereum_new_service_node_v2;
     static constexpr std::string_view description = "new SNv2"sv;
+};
+
+// A registration staked in the new token (FOLD); only valid from HF23
+// (feature::STAKE_CURRENCIES).
+struct NewServiceNodeV3 : NewServiceNodeBase {
+    explicit NewServiceNodeV3(uint64_t chain_id = 0, uint64_t l2_height = 0) :
+            NewServiceNodeBase{chain_id, l2_height} {}
+
+    std::string to_string() const { return describe(description); }
+
+    std::strong_ordering operator<=>(const NewServiceNodeV3&) const = default;
+
+    static constexpr cryptonote::txtype txtype = cryptonote::txtype::ethereum_new_service_node_v3;
+    static constexpr std::string_view description = "new SNv3"sv;
 };
 
 struct ServiceNodeExitRequest : L2StateChange {
@@ -239,7 +267,8 @@ using StateChangeVariant = std::variant<
         ServiceNodeExit,
         StakingRequirementUpdated,
         ServiceNodePurge,
-        PoolRateVote>;
+        PoolRateVote,
+        NewServiceNodeV3>;
 
 }  // namespace eth::event
 

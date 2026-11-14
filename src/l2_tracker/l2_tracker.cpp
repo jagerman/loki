@@ -162,6 +162,7 @@ static inline uint64_t reward_height(uint64_t l2_height, uint64_t reward_update_
 void L2Tracker::prune_old_states() {
     const auto expiry = state.latest_height - std::min(state.latest_height, HIST_SIZE);
     state.recent_regs.expire(expiry);
+    state.recent_regs_v3.expire(expiry);
     state.recent_unlocks.expire(expiry);
     state.recent_exits.expire(expiry);
     state.recent_req_changes.expire(expiry);
@@ -726,9 +727,20 @@ void L2Tracker::update_logs_internal() {
                             if (std::holds_alternative<event::StakingRequirementUpdated>(tx) &&
                                 hf_version >= cryptonote::feature::CONTRACT_REGISTRATION_POLICY)
                                 continue;  // No longer tracked: see CONTRACT_REGISTRATION_POLICY
+                            if (std::holds_alternative<event::NewServiceNodeV3>(tx) &&
+                                hf_version < cryptonote::feature::STAKE_CURRENCIES) {
+                                log::warning(
+                                        logcat,
+                                        "Ignoring a registration in the new token before HF{}: {}",
+                                        static_cast<int>(cryptonote::feature::STAKE_CURRENCIES),
+                                        std::get<event::NewServiceNodeV3>(tx).to_string());
+                                continue;
+                            }
                             add_to_mempool(tx);
                             if (auto* reg = std::get_if<event::NewServiceNodeV2>(&tx))
                                 state.recent_regs.add(std::move(*reg), *log.blockNumber);
+                            else if (auto* reg3 = std::get_if<event::NewServiceNodeV3>(&tx))
+                                state.recent_regs_v3.add(std::move(*reg3), *log.blockNumber);
                             else if (auto* ul = std::get_if<event::ServiceNodeExitRequest>(&tx))
                                 state.recent_unlocks.add(std::move(*ul), *log.blockNumber);
                             else if (auto* exit = std::get_if<event::ServiceNodeExit>(&tx))
@@ -1165,6 +1177,10 @@ void L2Tracker::enable_proxy(oxenmq::OxenMQ& omq, std::filesystem::path whitelis
 bool L2Tracker::get_vote_for(const event::NewServiceNodeV2& reg) const {
     std::shared_lock lock{mutex};
     return state.recent_regs.contains(reg);
+}
+bool L2Tracker::get_vote_for(const event::NewServiceNodeV3& reg) const {
+    std::shared_lock lock{mutex};
+    return state.recent_regs_v3.contains(reg);
 }
 bool L2Tracker::get_vote_for(const event::ServiceNodeExit& exit) const {
     std::shared_lock lock{mutex};

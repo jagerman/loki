@@ -19,6 +19,7 @@ auto logcat = oxen::log::Cat("l2_tracker");
 
 enum class EventType {
     NewServiceNodeV2,
+    NewServiceNodeV3,
     ServiceNodeExitRequest,
     ServiceNodeExit,
     StakingRequirementUpdated,
@@ -28,6 +29,7 @@ enum class EventType {
 static constexpr std::string_view to_string(EventType type) {
     switch (type) {
         case EventType::NewServiceNodeV2: return "NewServiceNodeV2";
+        case EventType::NewServiceNodeV3: return "NewServiceNodeV3";
         case EventType::ServiceNodeExitRequest: return "ServiceNodeExitRequest";
         case EventType::ServiceNodeExit: return "ServiceNodeExit";
         case EventType::StakingRequirementUpdated: return "StakingRequirementUpdated";
@@ -49,6 +51,8 @@ EventType get_log_type(const ethyl::LogEntry& log) {
         return EventType::StakingRequirementUpdated;
     if (event_sig == eth::contract::event::NewServiceNodeV2)
         return EventType::NewServiceNodeV2;
+    if (event_sig == eth::contract::event::NewServiceNodeV3)
+        return EventType::NewServiceNodeV3;
     return EventType::Other;
 }
 
@@ -90,17 +94,18 @@ static std::string log_more_contributors_than_allowed(
     return result;
 }
 
-static std::string log_new_service_node_v2_tx(
-        const event::NewServiceNodeV2& item, std::string_view hex) {
+static std::string log_registration_tx(
+        const event::NewServiceNodeBase& item, std::string_view name, std::string_view hex) {
     fmt::memory_buffer buffer{};
     fmt::format_to(
             std::back_inserter(buffer),
-            "New SNv2 TX components were:\n"
+            "{} TX components were:\n"
             "- SN Public Key:     {}\n"
             "- BLS Public Key:    {}\n"
             "- ED25519 Signature: {}\n"
             "- Fee:               {}\n"
             "- Contributor(s):    {}\n",
+            name,
             item.sn_pubkey,
             item.bls_pubkey,
             item.ed_signature,
@@ -191,6 +196,136 @@ static std::string log_new_service_node_exit_tx(
     return result;
 }
 
+// Decodes a NewServiceNodeV2 or NewServiceNodeV3 log (`name`), which have the same fields, into
+// `item`.
+static void decode_registration(
+        event::NewServiceNodeBase& item,
+        std::string_view name,
+        const ethyl::LogEntry& log,
+        bool registration_limits) {
+    // event NewServiceNodeV2(
+    //      uint64 indexed serviceNodeID,
+    //      address initiator,
+    //      { // struct ServiceNodeParams
+    //          BN256G1.G1Point pubkey,
+    //          uint256 serviceNodePubkey,
+    //          (uint256,uint256) serviceNodeSignature,
+    //          uint256 fee,
+    //      },
+    //      [ // Contributors contributors[]
+    //        {
+    //          { // struct Staker
+    //            address addr,
+    //            address beneficiary,
+    //          }
+    //          uint256 stakeAmount,
+    //        }
+    //      ]
+    //
+    // Note:
+    // - address is 32 bytes, the first 12 of which are padding
+    // - fee is between 0 and 10000, despite being packed into a gigantic 256-bit int.
+    // NewServiceNodeV3 has the same fields.
+
+    u256 fee256, c_offset, c_len;
+    std::string_view contrib_hex;
+    std::tie(
+            item.bls_pubkey,
+            item.sn_pubkey,
+            item.ed_signature,
+            fee256,
+            c_offset,
+            c_len,
+            contrib_hex) =
+            tools::split_hex_into<
+                    skip<12 + 20>,
+                    bls_public_key,
+                    crypto::public_key,
+                    crypto::ed25519_signature,
+                    u256,
+                    u256,
+                    u256,
+                    std::string_view>(log.data);
+
+    // NOTE: Decode fee and that it is within acceptable range
+    item.fee = tools::decode_integer_be(fee256);
+    if (registration_limits && item.fee > cryptonote::STAKING_FEE_BASIS)
+        throw std::invalid_argument{"Invalid {} data: fee must be in [0, {}]"_format(
+                name, cryptonote::STAKING_FEE_BASIS)};
+
+    // NOTE: Verify that the number of contributors in the blob is
+    // within maximum range
+    uint64_t num_contributors = tools::decode_integer_be(c_len);
+    if (registration_limits && num_contributors > oxen::MAX_CONTRIBUTORS_HF19) {
+        throw std::invalid_argument("Invalid {} data: {}\n{}"_format(
+                name,
+                log_more_contributors_than_allowed(
+                        num_contributors,
+                        oxen::MAX_CONTRIBUTORS_HF19,
+                        item.bls_pubkey,
+                        log.blockNumber,
+                        /*index*/ std::optional<uint64_t>()),
+                log_registration_tx(item, name, log.data)));
+    }
+
+    // NOTE: Verify that there's atleast one contributor
+    if (num_contributors <= 0) {
+        throw std::invalid_argument(
+                "Invalid {} data: There must be atleast one contributor, "
+                "received 0\n{}"
+                ""_format(name, log_registration_tx(item, name, log.data)));
+    }
+    item.contributors.reserve(num_contributors);
+
+    // NOTE: Verify that the offset to the dynamic part of the
+    // contributors array is correct.
+    const uint64_t c_offset_value = tools::decode_integer_be(c_offset);
+    const uint64_t expected_c_offset_value = 32 /*ID*/ + 32 /*recipient*/ + 64 /*BLS Key*/ +
+                                             32 /*SN Key*/ + 64 /*SN Sig*/ + 32 /*Fee*/;
+    if (c_offset_value != expected_c_offset_value) {
+        throw std::invalid_argument(
+                "Invalid {} data: The offset to the contributor payload ({} "
+                "bytes) did not match the offset we derived {}\n{}"
+                ""_format(
+                        name,
+                        c_offset_value,
+                        expected_c_offset_value,
+                        log_registration_tx(item, name, log.data)));
+    }
+
+    // NOTE: Verify the length of the contributor blob
+    const size_t expected_contrib_hex_size =
+            2 /*hex*/ * num_contributors * (/*address*/ 32 + /*beneficiary*/ 32 + /*amount*/ 32);
+    if (contrib_hex.size() != expected_contrib_hex_size) {
+        throw std::invalid_argument{
+                "Invalid {} data: The hex payload length ({}) derived for "
+                "{} contributors did not match the size we derived of {} hex characters\n"
+                "{}"_format(
+                        name,
+                        contrib_hex.size(),
+                        num_contributors,
+                        expected_contrib_hex_size,
+                        log_registration_tx(item, name, log.data))};
+    }
+
+    // TODO: Validate the amount, can't be 0, should be min contribution. Is this done in
+    // the SNL? Maybe.
+    for (size_t index = 0; index < num_contributors; index++) {
+        auto& [addr, beneficiary, amt] = item.contributors.emplace_back();
+        u256 amt256;
+        std::tie(addr, beneficiary, amt256, contrib_hex) = tools::split_hex_into<
+                skip<12>,
+                eth::address,
+                skip<12>,
+                eth::address,
+                u256,
+                std::string_view>(contrib_hex);
+        amt = tools::decode_integer_be128(amt256);
+    }
+
+    oxen::log::debug(logcat, "{}", log_registration_tx(item, name, log.data));
+}
+
 event::StateChangeVariant get_log_event(
         const uint64_t chain_id, const ethyl::LogEntry& log, cryptonote::hf hf_version) {
     // Until CONTRACT_REGISTRATION_POLICY, nodes reject registrations outside these limits; they
@@ -208,130 +343,20 @@ event::StateChangeVariant get_log_event(
     log::trace(logcat, "Parsing L2 log {} ({}) at height {}", event_type, log.topics[0], l2_height);
 
     switch (event_type) {
-        case EventType::NewServiceNodeV2: {
-            // event NewServiceNodeV2(
-            //      uint64 indexed serviceNodeID,
-            //      address initiator,
-            //      { // struct ServiceNodeParams
-            //          BN256G1.G1Point pubkey,
-            //          uint256 serviceNodePubkey,
-            //          (uint256,uint256) serviceNodeSignature,
-            //          uint256 fee,
-            //      },
-            //      [ // Contributors contributors[]
-            //        {
-            //          { // struct Staker
-            //            address addr,
-            //            address beneficiary,
-            //          }
-            //          uint256 stakeAmount,
-            //        }
-            //      ]
-            //
-            // Note:
-            // - address is 32 bytes, the first 12 of which are padding
-            // - fee is between 0 and 10000, despite being packed into a gigantic 256-bit int.
-
-            auto& item = result.emplace<event::NewServiceNodeV2>(chain_id, l2_height);
-
-            u256 fee256, c_offset, c_len;
-            std::string_view contrib_hex;
-            std::tie(
-                    item.bls_pubkey,
-                    item.sn_pubkey,
-                    item.ed_signature,
-                    fee256,
-                    c_offset,
-                    c_len,
-                    contrib_hex) =
-                    tools::split_hex_into<
-                            skip<12 + 20>,
-                            bls_public_key,
-                            crypto::public_key,
-                            crypto::ed25519_signature,
-                            u256,
-                            u256,
-                            u256,
-                            std::string_view>(log.data);
-
-            // NOTE: Decode fee and that it is within acceptable range
-            item.fee = tools::decode_integer_be(fee256);
-            if (registration_limits && item.fee > cryptonote::STAKING_FEE_BASIS)
-                throw std::invalid_argument{
-                        "Invalid NewServiceNodeV2 data: fee must be in [0, {}]"_format(
-                                cryptonote::STAKING_FEE_BASIS)};
-
-            // NOTE: Verify that the number of contributors in the blob is
-            // within maximum range
-            uint64_t num_contributors = tools::decode_integer_be(c_len);
-            if (registration_limits && num_contributors > oxen::MAX_CONTRIBUTORS_HF19) {
-                throw std::invalid_argument("Invalid NewServiceNodeV2 data: {}\n{}"_format(
-                        log_more_contributors_than_allowed(
-                                num_contributors,
-                                oxen::MAX_CONTRIBUTORS_HF19,
-                                item.bls_pubkey,
-                                log.blockNumber,
-                                /*index*/ std::optional<uint64_t>()),
-                        log_new_service_node_v2_tx(item, log.data)));
-            }
-
-            // NOTE: Verify that there's atleast one contributor
-            if (num_contributors <= 0) {
-                throw std::invalid_argument(
-                        "Invalid NewServiceNodeV2 data: There must be atleast one contributor, "
-                        "received 0\n{}"
-                        ""_format(log_new_service_node_v2_tx(item, log.data)));
-            }
-            item.contributors.reserve(num_contributors);
-
-            // NOTE: Verify that the offset to the dynamic part of the
-            // contributors array is correct.
-            const uint64_t c_offset_value = tools::decode_integer_be(c_offset);
-            const uint64_t expected_c_offset_value = 32 /*ID*/ + 32 /*recipient*/ + 64 /*BLS Key*/ +
-                                                     32 /*SN Key*/ + 64 /*SN Sig*/ + 32 /*Fee*/;
-            if (c_offset_value != expected_c_offset_value) {
-                throw std::invalid_argument(
-                        "Invalid NewServiceNodeV2 data: The offset to the contributor payload ({} "
-                        "bytes) did not match the offset we derived {}\n{}"
-                        ""_format(
-                                c_offset_value,
-                                expected_c_offset_value,
-                                log_new_service_node_v2_tx(item, log.data)));
-            }
-
-            // NOTE: Verify the length of the contributor blob
-            const size_t expected_contrib_hex_size =
-                    2 /*hex*/ * num_contributors *
-                    (/*address*/ 32 + /*beneficiary*/ 32 + /*amount*/ 32);
-            if (contrib_hex.size() != expected_contrib_hex_size) {
-                throw std::invalid_argument{
-                        "Invalid NewServiceNodeV2 data: The hex payload length ({}) derived for "
-                        "{} contributors did not match the size we derived of {} hex characters\n"
-                        "{}"_format(
-                                contrib_hex.size(),
-                                num_contributors,
-                                expected_contrib_hex_size,
-                                log_new_service_node_v2_tx(item, log.data))};
-            }
-
-            // TODO: Validate the amount, can't be 0, should be min contribution. Is this done in
-            // the SNL? Maybe.
-            for (size_t index = 0; index < num_contributors; index++) {
-                auto& [addr, beneficiary, amt] = item.contributors.emplace_back();
-                u256 amt256;
-                std::tie(addr, beneficiary, amt256, contrib_hex) = tools::split_hex_into<
-                        skip<12>,
-                        eth::address,
-                        skip<12>,
-                        eth::address,
-                        u256,
-                        std::string_view>(contrib_hex);
-                amt = tools::decode_integer_be128(amt256);
-            }
-
-            oxen::log::debug(logcat, "{}", log_new_service_node_v2_tx(item, log.data));
+        case EventType::NewServiceNodeV2:
+            decode_registration(
+                    result.emplace<event::NewServiceNodeV2>(chain_id, l2_height),
+                    "NewServiceNodeV2",
+                    log,
+                    registration_limits);
             break;
-        }
+        case EventType::NewServiceNodeV3:
+            decode_registration(
+                    result.emplace<event::NewServiceNodeV3>(chain_id, l2_height),
+                    "NewServiceNodeV3",
+                    log,
+                    registration_limits);
+            break;
 
         case EventType::ServiceNodeExitRequest: {
             // event ServiceNodeRemovalRequest(

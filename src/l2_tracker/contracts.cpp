@@ -8,6 +8,10 @@ namespace event {
             "NewServiceNodeV2(uint64,address,(uint256,uint256),(uint256,uint256,uint256,"
             "uint16),((address,address),uint256)[])"sv);
 
+    const crypto::hash NewServiceNodeV3 = crypto::keccak(
+            "NewServiceNodeV3(uint64,address,(uint256,uint256),(uint256,uint256,uint256,"
+            "uint16),((address,address),uint256)[])"sv);
+
     const crypto::hash ServiceNodeExitRequest =
             crypto::keccak("ServiceNodeExitRequest(uint64,address,(uint256,uint256))"sv);
 

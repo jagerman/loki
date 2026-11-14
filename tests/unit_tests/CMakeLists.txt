@@ -92,6 +92,7 @@ add_executable(unit_tests
   spawn.cpp
   sqlite.cpp
   stake_amounts.cpp
+  stake_currency.cpp
   string_util.cpp
   subaddress.cpp
   test_tx_utils.cpp
