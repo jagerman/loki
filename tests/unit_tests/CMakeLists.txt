@@ -86,6 +86,7 @@ add_executable(unit_tests
   rpc_responder.cpp
   serialization.cpp
   service_nodes.cpp
+  sn_entry_format.cpp
   sn_state_updates.cpp
   service_nodes_swarm.cpp
   sha256.cpp

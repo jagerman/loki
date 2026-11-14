@@ -58,6 +58,7 @@
 #include "cryptonote_basic/hardfork.h"
 #include "cryptonote_config.h"
 #include "cryptonote_core/service_node_rules.h"
+#include "daemon/sn_entry_format.h"
 #include "net/address.h"
 #include "networks.h"
 #include "oxen_economy.h"
@@ -1869,24 +1870,8 @@ static void append_printable_service_node_list_entry(
         // NOTE: Node Identification
         //
         stream << "\n";
-        stream << indent2 << "IP Address & Ports: ";
-        if (entry.value("public_ip", "0.0.0.0"s) == "0.0.0.0")
-            stream << "(Awaiting confirmation from network)";
-        else
-            stream << entry["public_ip"].get<std::string_view>() << " ";
-        if (conf.HAVE_STORAGE_SERVER)
-            stream << ": {} (storage https), :{} (storage omq), "_format(
-                    entry["storage_port"].get<uint16_t>(),
-                    entry["storage_lmq_port"].get<uint16_t>());
-
-        // NOTE: Quorumnet port is omitted if we haven't received a uptime proof yet
-        if (auto quorumnet_port_it = entry.find("quorumnet_port");
-            quorumnet_port_it != entry.end()) {
-            uint16_t quorumnet_port = *quorumnet_port_it;
-            stream << ":{} (oxen quorums)"_format(quorumnet_port);
-        } else {
-            stream << ": (oxen quorums port not received yet)";
-        }
+        stream << indent2 << "IP Address & Ports: "
+               << format_sn_address_and_ports(entry, conf.HAVE_STORAGE_SERVER);
 
         stream << "\n";
         if (detailed_view) {
@@ -1912,10 +1897,7 @@ static void append_printable_service_node_list_entry(
         auto print_aux_service_info = [&](const std::string& prefix, std::string_view name) {
             fmt::print(stream, "{}{} Version{}: ", indent2, name, is_self ? "" : " / Reachable");
 
-            auto jv = entry[prefix + "_version"];
-            std::array<int, 3> ver;
-            if (jv.is_array())
-                ver = jv.get<std::array<int, 3>>();
+            const auto ver = sn_service_version(entry, prefix);
             if (ver == std::array<int, 3>{0, 0, 0})
                 fmt::print(stream, "({} ping not yet received)", name);
             else
