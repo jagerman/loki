@@ -1,3 +1,7 @@
+#include "cn_turtle_hash-common.h"
+
+#ifdef CN_TURTLE_HASH_AMD64
+
 // Optimised code below, uses x86-specific intrinsics, SSE2, AES-NI.  We do a cpuid runtime check
 // before actually calling any AES code, and otherwise fall back to more portable code.
 
@@ -544,3 +548,5 @@ void cn_turtle_hash(const void *data, size_t length, unsigned char *hash, int li
   slow_hash_free_state(CN_TURTLE_PAGE_SIZE);
 }
 
+
+#endif  // CN_TURTLE_HASH_AMD64

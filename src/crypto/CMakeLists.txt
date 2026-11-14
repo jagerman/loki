@@ -55,7 +55,9 @@ oxen_add_library(cncrypto
   cn_heavy_hash_hard_arm.cpp
   cn_heavy_hash_hard_intel.cpp
   cn_heavy_hash_soft.cpp
-  cn_turtle_hash.c
+  cn_turtle_hash-amd64.c
+  cn_turtle_hash-arm.c
+  cn_turtle_hash-portable.c
   rx-slow-hash.c
   tree-hash.c)
 
@@ -86,7 +88,11 @@ if (CMAKE_CXX_COMPILER_ID MATCHES "^(.*Clang|GNU)$" AND CMAKE_SYSTEM_PROCESSOR M
     if(COMPILER_SUPPORTS_AES)
       set_source_files_properties(cn_heavy_hash_hard_intel.cpp PROPERTIES COMPILE_FLAGS "-maes -msse2")
       set_source_files_properties(cn_monero_slow_hash.c PROPERTIES COMPILE_FLAGS "-maes -msse2")
-      set_source_files_properties(cn_turtle_hash.c PROPERTIES COMPILE_FLAGS "-maes -msse2")
+      # Whichever of the turtle hash implementations this build compiles to code gets them, as
+      # it did when they were all in one file: on i386 (where the condition above can hold) that
+      # is the portable one.
+      set_source_files_properties(cn_turtle_hash-amd64.c cn_turtle_hash-arm.c cn_turtle_hash-portable.c
+          PROPERTIES COMPILE_FLAGS "-maes -msse2")
     endif()
   endif()
 endif()

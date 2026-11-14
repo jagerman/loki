@@ -1,3 +1,7 @@
+#include "cn_turtle_hash-common.h"
+
+#ifdef CN_TURTLE_HASH_PORTABLE
+
 // Portable implementation as a fallback
 
 static void (*const extra_hashes[4])(const void *, size_t, unsigned char *) = {
@@ -176,3 +180,5 @@ void cn_turtle_hash(const void *data, size_t length, unsigned char *hash, int li
 #endif
 }
 
+
+#endif  // CN_TURTLE_HASH_PORTABLE

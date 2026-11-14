@@ -1,3 +1,7 @@
+#include "cn_turtle_hash-common.h"
+
+#ifdef CN_TURTLE_HASH_ARM
+
 
 #if defined(__GNUC__)
 #define RDATA_ALIGN16 __attribute__ ((aligned(16)))
@@ -550,3 +554,5 @@ void cn_turtle_hash(const void *data, size_t length, unsigned char *hash, int li
 }
 #endif /* !aarch64 || !crypto */
 
+
+#endif  // CN_TURTLE_HASH_ARM

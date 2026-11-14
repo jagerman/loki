@@ -5,6 +5,8 @@
 //
 // Please see the included LICENSE file for more information.
 
+#pragma once
+
 #include <assert.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -215,16 +217,13 @@ extern int aesb_pseudo_round(const uint8_t* in, uint8_t* out, const uint8_t* exp
         }                                            \
     while (0)
 
-#if (defined(__x86_64__) || defined(_M_X64))
-
-#include "cn_turtle_hash-amd64.inl"
-
-#elif defined(__arm__) || defined(__aarch64__)  // ARCH arm
-
-#include "cn_turtle_hash-arm.inl"
-
-#else  // ARCH fallback
-
-#include "cn_turtle_hash-portable.inl"
-
+// Which of cn_turtle_hash-{amd64,arm,portable}.c implements the hash for the target.  All three are
+// compiled everywhere and each is empty unless selected here, so the choice is made in this one
+// place, which can select exactly one.
+#if defined(__x86_64__) || defined(_M_X64)
+#define CN_TURTLE_HASH_AMD64
+#elif defined(__arm__) || defined(__aarch64__)
+#define CN_TURTLE_HASH_ARM
+#else
+#define CN_TURTLE_HASH_PORTABLE
 #endif
