@@ -2425,6 +2425,63 @@ struct GET_BLOCK_REWARDS : PUBLIC {
     } request;
 };
 
+/// RPC: blockchain/get_pool_rate_votes
+///
+/// The pool rate votes as of the top block: the proposals, made in transactions in the chain, that
+/// a currency's pool rate become a given rate (creating the currency if its token isn't one yet),
+/// and how the service nodes' votes on each stand.  Proposals still in the mempool are in
+/// `get_pending_events`.
+///
+/// Inputs: none.
+///
+/// Outputs:
+/// - `status` -- generic RPC error code; "OK" means the request was successful.
+/// - `height` -- the height of the block that the votes are as of.
+/// - `votes` -- the votes still pending, and those that passed in that block, in transaction id
+///   order.  Each has:
+///   - `txid` -- the transaction that proposed it.
+///   - `token` -- the currency's token address.
+///   - `rate` -- the proposed rate, per block in the currency's atomic units, as a "0x"-prefixed
+///     hex string.
+///   - `height_added` -- the height of the block that included the proposal, which counts as its
+///     first yes vote.
+///   - `last_height` -- the height of the last block that votes on it: if it hasn't passed by then,
+///     it fails (as it does as soon as even full yes votes from every block left couldn't make it
+///     pass), and is gone.
+///   - `yes`, `no` -- the weights of its yes and no votes so far (`full_vote` for each block's full
+///     vote).
+///   - `passed` -- true if it passed in the block that the votes are as of.  It then sets its
+///     currency's previous rate for the next block (see `get_block_rewards` for when the rate
+///     reaches the payouts), and is gone after that block.
+/// - `full_vote` -- the weight of a block's full vote.
+/// - `pass_margin` -- how far a vote's yes votes must outweigh its no votes for it to pass.
+///
+/// Example output:
+///
+/// ```json
+/// {
+///   "height": 2400000,
+///   "votes": [
+///     {
+///       "txid": "3c3cc7ef6ee44fce6ae7aaaa83e01d5dbd8a6bdbebd63b9127839a6a1f3a9a19",
+///       "token": "0x10Ea9E5303670331Bdddfa66A4cEA47dae4fcF3b",
+///       "rate": "0x6fc23ac00",
+///       "height_added": 2399970,
+///       "last_height": 2400049,
+///       "yes": 70560,
+///       "no": 5040,
+///       "passed": false
+///     }
+///   ],
+///   "full_vote": 2520,
+///   "pass_margin": 100800,
+///   "status": "OK"
+/// }
+/// ```
+struct GET_POOL_RATE_VOTES : PUBLIC, NO_ARGS {
+    static constexpr auto names() { return NAMES("get_pool_rate_votes"); }
+};
+
 /// Dev-RPC: service_node/storage_server_ping
 ///
 /// Endpoint to receive an uptime ping from the connected storage server. This is used
@@ -3158,6 +3215,7 @@ using core_rpc_types = tools::type_list<
         GET_OUTPUT_HISTOGRAM,
         GET_PEER_LIST,
         GET_PENDING_EVENTS,
+        GET_POOL_RATE_VOTES,
         GET_QUORUM_STATE,
         GET_SERVICE_KEYS,
         GET_SERVICE_NODES,

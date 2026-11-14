@@ -4101,4 +4101,26 @@ void core_rpc_server::invoke(GET_BLOCK_REWARDS& rpc, rpc_context) {
     rpc.response["height"] = height;
     rpc.response["status"] = STATUS_OK;
 }
+
+void core_rpc_server::invoke(GET_POOL_RATE_VOTES& rpc, rpc_context) {
+    std::unique_lock lock{m_core.blockchain};
+    const auto& snl = m_core.service_node_list;
+    const auto votes = snl.next_block_rate_votes();
+    auto& list = rpc.response["votes"];
+    list = json::array();
+    for (const auto& [txid, vote] : votes)
+        list.push_back(
+                json{{"txid", "{}"_format(txid)},
+                     {"token", "{}"_format(vote.token)},
+                     {"rate", vote.rate},
+                     {"height_added", vote.height_added},
+                     {"last_height", vote.height_added + rate_vote::BLOCKS - 1},
+                     {"yes", vote.yes},
+                     {"no", vote.no},
+                     {"passed", vote.passed}});
+    rpc.response["height"] = snl.height();
+    rpc.response["full_vote"] = L2_VOTE_FULL_SCORE;
+    rpc.response["pass_margin"] = rate_vote::PASS_MARGIN;
+    rpc.response["status"] = STATUS_OK;
+}
 }  // namespace cryptonote::rpc
