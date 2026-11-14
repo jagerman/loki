@@ -115,6 +115,11 @@ inline constexpr uint64_t L2_REWARD_CONSENSUS_BLOCKS = 15;
 // beyond the first few rounds, doesn't matter much.)
 inline constexpr uint32_t L2_VOTE_FULL_SCORE = 2 * 3 * 2 * 5 * 7 * 2 * 3;
 
+// A reward currency's consensus index (see the `currencies` table): SESH is 0, FOLD 1.
+using currency_index = uint32_t;
+inline constexpr currency_index SESH_CURRENCY = 0;
+inline constexpr currency_index FOLD_CURRENCY = 1;
+
 // The maximum relative increase in l2_reward allowed from one block to the next.  If the true
 // l2_reward of a block is higher than this (relative to the previous block) then this cap applies
 // to the value broadcast to the blockchain.  The value is the denominator, N, that determines the

@@ -33,11 +33,6 @@ struct rewards_address_less {
     bool operator()(const rewards_address& a, const rewards_address& b) const;
 };
 
-// A reward currency's consensus index (see the `currencies` table): SESH is 0, FOLD 1.
-using currency_index = uint32_t;
-inline constexpr currency_index SESH_CURRENCY = 0;
-inline constexpr currency_index FOLD_CURRENCY = 1;
-
 // The address and currency that a lifetime row belongs to.
 struct lifetime_key {
     rewards_address address;
