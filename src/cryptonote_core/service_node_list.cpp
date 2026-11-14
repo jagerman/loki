@@ -387,18 +387,30 @@ static void verify_rewards_db_values(
         };
 
         struct stake_history {
-            oxen::uint128 total;               // Total SESH the ETH address staked
+            oxen::uint128 total;               // Total the ETH address staked, in the currency
             std::vector<pubkey_stake> stakes;  // Individual stakes that the ETH address contributed
         };
 
-        // NOTE: Enumerate all the current SESH that an ETH address has locked up in the network
-        std::unordered_map<eth::address, stake_history> eth_to_locked_stakes;
+        const auto tokens = db.currency_tokens();
+        auto currency_of = [&tokens](const eth::address& staking_token) {
+            if (!staking_token)
+                return cryptonote::SESH_CURRENCY;
+            auto it = std::ranges::find(tokens, staking_token);
+            assert(it != tokens.end());
+            return static_cast<cryptonote::currency_index>(it - tokens.begin());
+        };
+
+        // NOTE: Enumerate all the stakes that each ETH address has locked up in the network, by
+        // currency
+        std::map<cryptonote::lifetime_key, stake_history, cryptonote::lifetime_key_less>
+                locked_stakes;
 
         // NOTE: Enumerate SNL
         for (const auto& [pk, sni] : state.service_nodes_infos) {
             for (const auto& contrib : sni->contributors) {
                 assert(contrib.ethereum_address);
-                auto& dest = eth_to_locked_stakes[contrib.ethereum_address];
+                auto& dest =
+                        locked_stakes[{contrib.ethereum_address, currency_of(sni->staking_token)}];
                 dest.total += contrib.amount;
                 dest.stakes.push_back({crypto::ed25519_public_key{pk}, contrib.amount});
             }
@@ -408,7 +420,8 @@ static void verify_rewards_db_values(
         for (const auto& it : state.recently_removed_nodes) {
             for (const auto& contrib : it.info.contributors) {
                 assert(contrib.ethereum_address);
-                auto& dest = eth_to_locked_stakes[contrib.ethereum_address];
+                auto& dest = locked_stakes[{
+                        contrib.ethereum_address, currency_of(it.info.staking_token)}];
                 dest.total += contrib.amount;
                 dest.stakes.push_back(
                         {crypto::ed25519_public_key{it.service_node_pubkey}, contrib.amount});
@@ -417,42 +430,54 @@ static void verify_rewards_db_values(
 
         // NOTE: Enumerate payments sitting in the timelocked queue (considered locked until
         // expired)
-        for (const auto& [addr, payment] : db.get_delayed_payments()) {
-            auto& dest = eth_to_locked_stakes[std::get<eth::address>(addr)];
-            dest.total += payment.amount.to_coin();
-        }
+        for (const auto& d : db.get_delayed_payments())
+            locked_stakes[{d.addr, d.currency}].total += d.amount;
 
-        // NOTE: Walk the locked stakes per ETH address and verify the numbers in the rewards DB
-        for (const auto& [addr, history] : eth_to_locked_stakes) {
-            cryptonote::RewardsDB::wallet_info wallet_info = db.get_accrued_rewards(addr);
-            if (!wallet_info.found) {
+        std::map<cryptonote::lifetime_key, cryptonote::lifetime_row, cryptonote::lifetime_key_less>
+                rows;
+        for (auto& [key, row] : db.get_accrued_rows().lifetime)
+            rows.emplace(key, row);
+
+        // NOTE: Walk the locked stakes per ETH address and currency and verify the numbers in the
+        // rewards DB
+        for (const auto& [key, history] : locked_stakes) {
+            const auto& addr = std::get<eth::address>(key.address);
+            auto row = rows.find(key);
+            if (row == rows.end()) {
                 if (mocknet_is_mock_ethereum_address(addr))
                     continue;
                 log::error(
                         logcat,
-                        "Internal error: SN contributor ({}) was not recorded into the rewards DB",
-                        addr);
-                assert(wallet_info.found);
+                        "Internal error: SN contributor ({}) in currency {} was not recorded into "
+                        "the rewards DB",
+                        addr,
+                        key.currency);
+                assert(row != rows.end());
+                continue;
             }
 
-            if (wallet_info.locked_stakes.to_coin() != history.total) {
+            const auto& r = row->second;
+            const auto db_locked = r.lifetime_locked_stakes - r.lifetime_unlocked_stakes -
+                                   r.lifetime_liquidated_stakes;
+            if (db_locked != history.total) {
                 fmt::memory_buffer buffer;
                 fmt::format_to(
                         std::back_inserter(buffer),
-                        "Internal error: SN contributor ({}) in the SNL has {} staked SESH but the "
-                        "rewards DB claims it has {} staked SESH",
+                        "Internal error: SN contributor ({}) in the SNL has {} staked in currency "
+                        "{} but the rewards DB claims it has {} staked",
                         addr,
-                        cryptonote::print_money(history.total),
-                        cryptonote::print_money(wallet_info.locked_stakes.to_coin()));
+                        history.total,
+                        key.currency,
+                        db_locked);
 
                 for (size_t index = 0; index < history.stakes.size(); index++) {
                     const auto& stake = history.stakes[index];
                     fmt::format_to(
                             std::back_inserter(buffer),
-                            "\n  {:02d} SN {} => {} SESH",
+                            "\n  {:02d} SN {} => {}",
                             index,
                             stake.pubkey,
-                            cryptonote::print_money(stake.stake));
+                            stake.stake);
                 }
 
                 log::error(logcat, "{}", fmt::to_string(buffer));
@@ -2503,6 +2528,7 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
             auto& item = result.exit_stakes.emplace_back();
             item.sn = crypto::ed25519_public_key{node->service_node_pubkey};
             item.addr = contributor.ethereum_address;
+            item.staking_token = node->info.staking_token;
             item.amount = contributor.amount;
             item.block_height = confirm.height;
             item.tx_index = confirm.tx_index;
@@ -2667,6 +2693,7 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
         eth_stake& stake = result.exit_stakes.emplace_back();
         stake.sn = crypto::ed25519_public_key{it->first};
         stake.addr = contributor.ethereum_address;
+        stake.staking_token = it->second->staking_token;
         stake.amount = contributor.amount;
         stake.block_height = confirm.height;
         stake.tx_index = confirm.tx_index;
@@ -4016,7 +4043,7 @@ static void apply_fixups(
         // Ordered map so that the final bookkeeping list prints the same everywhere.
         std::map<eth::address, BeforeAndAfter> book_keeping;
 
-        cryptonote::block_payments payments = {};
+        cryptonote::stake_returns returns;
         block_add_result block_add = {};
         uint64_t total_credited_sesh = 0;
         for (const auto& entry : fixups) {
@@ -4038,7 +4065,8 @@ static void apply_fixups(
             // Exits, purges and registration will be recorded as block payments which correctly
             // update the amount that address is due as well as update the total lifetime
             // unlocked stakes count
-            payments[entry.addr].amount += cryptonote::reward_money::from_coin(entry.amount);
+            returns[cryptonote::lifetime_key{entry.addr, cryptonote::SESH_CURRENCY}].amount +=
+                    entry.amount;
             total_credited_sesh += entry.amount;
             // Override the hard fork version for get_accrued_rewards before we're still in the
             // middle of updating rewards, etc., and so the block number hasn't been updated yet,
@@ -4056,11 +4084,11 @@ static void apply_fixups(
                 static_cast<uint8_t>(block.major_version),
                 block.get_height(),
                 cryptonote::print_money(total_credited_sesh),
-                payments.size());
+                returns.size());
 
         try {
             sql_db->submit_stakes_metadata(block_add);
-            sql_db->add_sn_rewards(block.major_version, payments, false /*rewards_payment*/);
+            sql_db->add_stake_returns(returns);
         } catch (const std::exception& e) {
             log::error(logcat, "Failed to submit fixup batch data: {}", e.what());
             throw;
@@ -4561,11 +4589,14 @@ void service_node_list::state_t::block_updater::tally_l2_votes() {
                     },
                     event);
             if (ptr) {
+                const auto& staking_token =
+                        state.service_nodes_infos.at(ptr->sn_pubkey)->staking_token;
                 for (size_t it_index = 0; it_index < ptr->contributors.size(); it_index++) {
                     const eth::event::ContributorV2& it = ptr->contributors[it_index];
                     eth_stake stake = {
                             .sn = crypto::ed25519_public_key{ptr->sn_pubkey},
                             .addr = it.address,
+                            .staking_token = staking_token,
                             .amount = it.amount,
                             .liquidation = 0,
                             .block_height = static_cast<uint32_t>(block.get_height()),

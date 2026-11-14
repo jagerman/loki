@@ -805,7 +805,7 @@ void transition(
             payment.amount = cryptonote::reward_money::from_coin(amt);
             rewards_payments[eth_addr] = payment;
         }
-        sql.add_sn_rewards(cryptonote::hf::hf21_eth, rewards_payments, /*rewards_payment=*/true);
+        sql.add_sn_rewards(cryptonote::hf::hf21_eth, rewards_payments);
     }
 
     // First, clear the old key image blacklist so we don't leave unconverted stakes locked

@@ -1376,14 +1376,10 @@ void RewardsDB::update_pending_rows(const std::function<bool(oxen_row&)>& f) {
             row.reset();
 }
 
-// Adds a delayed payment's amounts to `payments`
-static void add_delayed(block_payments& payments, const delayed_payment& d) {
-    auto& payment = payments[d.addr];
-    payment.amount += reward_money::from_db_atomic(as_db_int(d.amount));
-    payment.liquidation += reward_money::from_db_atomic(as_db_int(d.liquidation));
-}
-
 // The caller holds (at least) a shared lock on the in-memory state, or is the block thread.
+//
+// A wallet_info is of SESH alone (its rows are SESH's, and it counts SESH's delayed payments):
+// reward_money can't hold other currencies' amounts, which (as FOLD stakes do) can exceed 2^63.
 RewardsDB::wallet_info RewardsDB::make_wallet_info(
         uint64_t at_height,
         const rewards_address& addr,
@@ -1443,8 +1439,7 @@ RewardsDB::wallet_info RewardsDB::make_wallet_info(
     return info;
 }
 
-void RewardsDB::add_sn_rewards(
-        hf hf_version, const block_payments& payments, bool rewards_payment) {
+void RewardsDB::add_sn_rewards(hf hf_version, const block_payments& payments) {
     ZoneScoped;
     log::trace(logcat, "RewardsDB::{}", __func__);
 
@@ -1460,42 +1455,45 @@ void RewardsDB::add_sn_rewards(
 
         if (hf_version >= hf::hf21_eth) {
             const lifetime_key key{vaddr, SESH_CURRENCY};
-            auto& row = pending_row(key);
-            if (rewards_payment)
-                row.lifetime_rewards += nonnegative_amount(
-                        amount.to_db_amount(hf_version), "reward", vaddr, key.currency, nettype);
-            else {
-                auto unlocked = amount;
-                auto liquidated = payment.liquidation;
-                // The SN list never liquidates more than the stake; if it did, the whole stake
-                // counts as liquidated, as nothing of it came back.
-                if (payment.liquidation > payment.amount) {
-                    log::error(
-                            logcat,
-                            "Internal error: stake of {} returned to {} in currency {} has a "
-                            "larger liquidation ({}); liquidating all of it",
-                            payment.amount,
-                            log_addr{vaddr, nettype},
-                            key.currency,
-                            payment.liquidation);
-                    unlocked = reward_money{};
-                    liquidated = payment.amount;
-                }
-                row.lifetime_unlocked_stakes += nonnegative_amount(
-                        unlocked.to_db_atomic(), "unlocked stake", vaddr, key.currency, nettype);
-                row.lifetime_liquidated_stakes += nonnegative_amount(
-                        liquidated.to_db_atomic(),
-                        "liquidated stake",
-                        vaddr,
-                        key.currency,
-                        nettype);
-            }
+            pending_row(key).lifetime_rewards += nonnegative_amount(
+                    amount.to_db_amount(hf_version), "reward", vaddr, key.currency, nettype);
         } else {
-            assert(rewards_payment);
             auto offset = static_cast<int32_t>(
                     std::get<account_public_address>(vaddr).modulus(netconf.BATCHING_INTERVAL));
             pending_row(vaddr, offset).amount += amount.to_db_amount(hf_version);
         }
+    }
+}
+
+void RewardsDB::add_stake_returns(const stake_returns& returns) {
+    ZoneScoped;
+    for (const auto& [key, ret] : returns) {
+        log::trace(
+                logcat,
+                "Returning stakes of {} (liquidated {}) to {} in currency {}",
+                ret.amount,
+                ret.liquidation,
+                log_addr{key.address, nettype},
+                key.currency);
+        auto unlocked = ret.amount - ret.liquidation;
+        auto liquidated = ret.liquidation;
+        // The SN list never liquidates more than the stake; if it did, the whole stake counts as
+        // liquidated, as nothing of it came back.
+        if (ret.liquidation > ret.amount) {
+            log::error(
+                    logcat,
+                    "Internal error: stake of {} returned to {} in currency {} has a larger "
+                    "liquidation ({}); liquidating all of it",
+                    ret.amount,
+                    log_addr{key.address, nettype},
+                    key.currency,
+                    ret.liquidation);
+            unlocked = 0;
+            liquidated = ret.amount;
+        }
+        auto& row = pending_row(key);
+        row.lifetime_unlocked_stakes += unlocked;
+        row.lifetime_liquidated_stakes += liquidated;
     }
 }
 
@@ -1743,10 +1741,7 @@ void RewardsDB::reward_handler(
         if (!block_add.reward_weights)
             throw std::logic_error{"Internal error: no reward weights for an HF23 block"};
         split_rewards(block.get_height(), block_add.payouts, *block_add.reward_weights);
-        add_sn_rewards(
-                block.major_version,
-                delayed_payments_due(block.get_height()),
-                false /*rewards_payment*/);
+        add_stake_returns(delayed_payments_due(block.get_height()));
         return;
     }
 
@@ -1813,11 +1808,11 @@ void RewardsDB::reward_handler(
 
     auto delayed = delayed_payments_due(block.get_height());
     if (block.major_version >= hf::hf21_eth)
-        add_sn_rewards(block.major_version, std::move(delayed), false /*rewards_payment*/);
+        add_stake_returns(delayed);
     else
         assert(delayed.empty());  // There should be no delayed payments before HF21!
 
-    add_sn_rewards(block.major_version, std::move(payments), true /*rewards_payment*/);
+    add_sn_rewards(block.major_version, payments);
 }
 
 void RewardsDB::split_rewards(
@@ -1865,32 +1860,53 @@ void RewardsDB::split_rewards(
     }
 }
 
-block_payments RewardsDB::get_delayed_payments() const {
+std::vector<delayed_payment> RewardsDB::get_delayed_payments() const {
     ZoneScoped;
-    block_payments result;
+    std::vector<delayed_payment> result;
     std::shared_lock lock{mutex};
     for (const auto& d : delayed)
-        if (d.currency == SESH_CURRENCY && d.payout_height > lifetime.newest())
-            add_delayed(result, d);
+        if (d.payout_height > lifetime.newest())
+            result.push_back(d);
     return result;
 }
 
-block_payments RewardsDB::get_delayed_payments(const eth::address& addr) const {
+std::vector<delayed_payment> RewardsDB::get_delayed_payments(const eth::address& addr) const {
     ZoneScoped;
-    block_payments result;
+    std::vector<delayed_payment> result;
     std::shared_lock lock{mutex};
     for (const auto& d : delayed)
-        if (d.addr == addr && d.currency == SESH_CURRENCY && d.payout_height > lifetime.newest())
-            add_delayed(result, d);
+        if (d.addr == addr && d.payout_height > lifetime.newest())
+            result.push_back(d);
     return result;
 }
 
-block_payments RewardsDB::delayed_payments_due(uint64_t payout_height) const {
-    block_payments result;
+stake_returns RewardsDB::delayed_payments_due(uint64_t payout_height) const {
+    stake_returns result;
     for (const auto& d : delayed)
-        if (d.currency == SESH_CURRENCY && d.payout_height == payout_height)
-            add_delayed(result, d);
+        if (d.payout_height == payout_height) {
+            auto& r = result[lifetime_key{d.addr, d.currency}];
+            r.amount += d.amount;
+            r.liquidation += d.liquidation;
+        }
     return result;
+}
+
+currency_index RewardsDB::stake_currency(const eth::address& staking_token) const {
+    if (!staking_token)
+        return SESH_CURRENCY;
+    for (currency_index c = 0; c < currencies.size(); c++)
+        if (currencies[c].token == staking_token)
+            return c;
+    throw std::logic_error{
+            "Internal error: staking token {} isn't a reward currency"_format(staking_token)};
+}
+
+// A row's stakes still locked: staked and neither returned nor liquidated (this includes those
+// waiting in delayed payments); 0 if more came back than was staked, which only a bug elsewhere
+// makes.
+static oxen::uint128 locked_stakes(const lifetime_row& row) {
+    const auto out = row.lifetime_unlocked_stakes + row.lifetime_liquidated_stakes;
+    return out > row.lifetime_locked_stakes ? oxen::uint128{} : row.lifetime_locked_stakes - out;
 }
 
 void RewardsDB::submit_stakes_metadata(const service_nodes::block_add_result& block_add) {
@@ -1898,30 +1914,21 @@ void RewardsDB::submit_stakes_metadata(const service_nodes::block_add_result& bl
     // it's their first time, because they haven't received rewards yet.
     for (const auto& stake : block_add.locked_stakes) {
         assert(stake.amount > 0);
-
-#ifndef NDEBUG
-        auto wallet_info_before = make_wallet_info(height, stake.addr, pending_rows(stake.addr));
-#endif
-
-        const lifetime_key key{stake.addr, SESH_CURRENCY};
-        pending_row(key).lifetime_locked_stakes += stake.amount;
-
-#ifndef NDEBUG
-        // NOTE: Verify the operations did what we expected
-        auto wallet_info_after = make_wallet_info(height, stake.addr, pending_rows(stake.addr));
-        assert(wallet_info_after.found);
+        const lifetime_key key{stake.addr, stake_currency(stake.staking_token)};
+        auto& locked = pending_row(key).lifetime_locked_stakes;
+        [[maybe_unused]] const auto before = locked;
+        locked += stake.amount;
         log::trace(
                 logcat,
-                "SN contributor {} at height {} locked {} SESH ({} => {} total) into SN {}",
+                "SN contributor {} at height {} locked {} in currency {} ({} => {} total) into SN "
+                "{}",
                 log_addr{stake.addr},
                 height + 1,
                 stake.amount,
-                wallet_info_before.lifetime_locked_stakes,
-                wallet_info_after.lifetime_locked_stakes,
+                key.currency,
+                before,
+                locked,
                 stake.sn);
-        assert(wallet_info_before.locked_stakes.to_coin() + stake.amount.to_u64() ==
-               wallet_info_after.locked_stakes.to_coin());
-#endif
     }
 
     // NOTE: Submit purge stakes
@@ -1930,61 +1937,56 @@ void RewardsDB::submit_stakes_metadata(const service_nodes::block_add_result& bl
     // being locked up.
     for (const auto& purge : block_add.purged_stakes) {
         assert(purge.amount > 0);
-        const lifetime_key key{purge.addr, SESH_CURRENCY};
-
-        // NOTE: Verify remaining locked stakes don't go below 0
-        auto before = pending_lookup(key);
-        auto wallet_info_before = make_wallet_info(height, purge.addr, pending_rows(purge.addr));
-        assert(wallet_info_before.found);
-        if (wallet_info_before.locked_stakes.negative() ||
-            wallet_info_before.locked_stakes.to_coin() < purge.amount) {
-            log::error(
-                    logcat,
-                    "Internal error: SN contributor ({}) purged more stake ({} SESH) than is "
-                    "available in their locked balance ({} SESH)",
-                    log_addr{purge.addr},
-                    purge.amount,
-                    wallet_info_before.lifetime_locked_stakes);
-        }
+        const lifetime_key key{purge.addr, stake_currency(purge.staking_token)};
 
         // A purge of an address without a row has nothing to undo
-        if (!before)
+        const auto before = pending_lookup(key);
+        if (!before) {
+            log::error(
+                    logcat,
+                    "Internal error: SN contributor ({}) purged a stake ({} in currency {}) "
+                    "but has nothing locked",
+                    log_addr{purge.addr},
+                    purge.amount,
+                    key.currency);
             continue;
+        }
+        if (locked_stakes(*before) < purge.amount)
+            log::error(
+                    logcat,
+                    "Internal error: SN contributor ({}) purged more stake ({} in currency {}) "
+                    "than is available in their locked balance ({})",
+                    log_addr{purge.addr},
+                    purge.amount,
+                    key.currency,
+                    locked_stakes(*before));
+
         // Can't go below zero: a purge of more than was ever locked (only possible through a bug)
         // leaves nothing locked, and the block is still accepted.
         auto& locked = pending_row(key).lifetime_locked_stakes;
-        const oxen::uint128& purged = purge.amount;
-        const bool clamped = purged > locked;
-        if (clamped) {
+        if (purge.amount > locked) {
             log::error(
                     logcat,
                     "Internal error: purging {} from the lifetime_locked_stakes of {} in currency "
                     "{}, which is only {}; leaving it at 0",
-                    purged,
+                    purge.amount,
                     log_addr{purge.addr},
                     key.currency,
                     locked);
             locked = 0;
         } else
-            locked -= purged;
-
-#ifndef NDEBUG
-        // NOTE: Verify the operations did what we expected
-        auto wallet_info_after = make_wallet_info(height, purge.addr, pending_rows(purge.addr));
-        assert(wallet_info_after.found);
+            locked -= purge.amount;
         log::trace(
                 logcat,
-                "SN contributor {} at height {} purged {} SESH ({} => {} total) into SN {}",
+                "SN contributor {} at height {} purged {} in currency {} ({} => {} total) from SN "
+                "{}",
                 log_addr{purge.addr},
                 height + 1,
                 purge.amount,
-                wallet_info_before.locked_stakes,
-                wallet_info_after.locked_stakes,
+                key.currency,
+                before->lifetime_locked_stakes,
+                locked,
                 purge.sn);
-        assert(wallet_info_after.lifetime_locked_stakes.to_coin() ==
-               (clamped ? oxen::uint128{}
-                        : wallet_info_before.lifetime_locked_stakes.to_coin() - purge.amount));
-#endif
     }
 }
 
@@ -2208,7 +2210,7 @@ void RewardsDB::add_delayed_payments(
         assert(payout_height > at_height);
         pending->delayed.push_back(
                 {.addr = payment.addr,
-                 .currency = SESH_CURRENCY,
+                 .currency = stake_currency(payment.staking_token),
                  .amount = payment.amount,
                  .liquidation = payment.liquidation,
                  .payout_height = payout_height,

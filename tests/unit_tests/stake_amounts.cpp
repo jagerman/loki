@@ -274,6 +274,7 @@ service_nodes::service_node_list::state_t removed_fold_node(uint64_t liquidation
     other.amount = e18 * 20'000u;
     other.ethereum_address.data_[0] = 0x22;
     node.info.staking_requirement = node.info.total_contributed = e18 * 25'000u;
+    node.info.staking_token.data_[0] = 0xf0;
     return state;
 }
 
@@ -302,6 +303,9 @@ TEST(stake_amounts, exit_returns_128_bit_stakes) {
     EXPECT_EQ(result.exit_stakes[0].liquidation, slash);
     EXPECT_EQ(result.exit_stakes[1].amount, e18 * 20'000u);
     EXPECT_EQ(result.exit_stakes[1].liquidation, 0u);
+    // In the node's currency
+    for (const auto& stake : result.exit_stakes)
+        EXPECT_EQ(stake.staking_token.data_[0], 0xf0);
     EXPECT_TRUE(state.recently_removed_nodes.empty());
 
     // More than the stake back is a full return, with nothing slashed

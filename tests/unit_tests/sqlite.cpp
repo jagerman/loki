@@ -246,8 +246,9 @@ TEST(SQLITE, RewardsV1Upgrade)
                                             .lifetime_rewards = 50}));
   auto delayed = rewardsDB.get_delayed_payments();
   ASSERT_EQ(delayed.size(), 1);
-  EXPECT_EQ(delayed.begin()->second.amount, cryptonote::reward_money::from_db_atomic(200));
-  EXPECT_EQ(delayed.begin()->second.liquidation, cryptonote::reward_money::from_db_atomic(20));
+  EXPECT_EQ(delayed[0].currency, cryptonote::SESH_CURRENCY);
+  EXPECT_EQ(delayed[0].amount, 200u);
+  EXPECT_EQ(delayed[0].liquidation, 20u);
 
   // Opening it again changes nothing
   cryptonote::RewardsDB again(cryptonote::network_type::FAKECHAIN, sql);
@@ -440,7 +441,7 @@ TEST(SQLITE, RewardsSnapshotRetention)
   test::RewardsDBTest rewardsDB(cryptonote::network_type::FAKECHAIN, ":memory:");
   cryptonote::block_payments payments;
   payments[eth::address{}].amount = cryptonote::reward_money::from_coin(5);
-  rewardsDB.add_sn_rewards(cryptonote::hf::hf21_eth, payments, true);
+  rewardsDB.add_sn_rewards(cryptonote::hf::hf21_eth, payments);
   rewardsDB.publish_block();
   while (rewardsDB.height < 20'130)
     rewardsDB.publish_block();
@@ -470,7 +471,7 @@ TEST(SQLITE, RewardsChangesOnlyThroughAddBlock)
   test::RewardsDBTest rewardsDB(cryptonote::network_type::FAKECHAIN, ":memory:");
   cryptonote::block_payments payments;
   payments[eth::address{}].amount = cryptonote::reward_money::from_coin(5);
-  rewardsDB.add_sn_rewards(cryptonote::hf::hf21_eth, payments, true);
+  rewardsDB.add_sn_rewards(cryptonote::hf::hf21_eth, payments);
   rewardsDB.discard_pending();
   rewardsDB.publish_block();
   EXPECT_TRUE(rewardsDB.get_accrued_rows().lifetime.empty());
@@ -489,7 +490,7 @@ TEST(SQLITE, RewardsChangesOnlyThroughAddBlock)
   EXPECT_EQ(rewardsDB.height, 2);
   auto delayed = rewardsDB.get_delayed_payments();
   ASSERT_EQ(delayed.size(), 1);
-  EXPECT_EQ(delayed.begin()->second.amount.to_coin(), 1000);
+  EXPECT_EQ(delayed[0].amount, 1000u);
   EXPECT_EQ(rewardsDB.db.conn().prepared_get<int>("SELECT COUNT(*) FROM delayed_payments"), 1);
 }
 
@@ -531,7 +532,7 @@ TEST(SQLITE, RewardsHistory)
     payments[a].amount = cryptonote::reward_money::from_coin(1);
     if (i == 6)
       payments[b].amount = cryptonote::reward_money::from_coin(7);
-    rewardsDB.add_sn_rewards(cryptonote::hf::hf21_eth, payments, true);
+    rewardsDB.add_sn_rewards(cryptonote::hf::hf21_eth, payments);
     rewardsDB.publish_block();
   }
 
@@ -710,15 +711,15 @@ TEST(SQLITE, RewardsLifetimeValuesStopAtZero)
   using cryptonote::reward_money;
   test::RewardsDBTest rewardsDB(cryptonote::network_type::FAKECHAIN, ":memory:");
   const eth::address addr{};
-  cryptonote::block_payments payments;
-  auto& p = payments[addr];
-  p.amount = reward_money::from_coin(5);
-  p.liquidation = reward_money::from_coin(2);
-  rewardsDB.add_sn_rewards(cryptonote::hf::hf21_eth, payments, false);
+  cryptonote::stake_returns returns;
+  auto& r = returns[{addr, cryptonote::SESH_CURRENCY}];
+  r.amount = 5;
+  r.liquidation = 2;
+  rewardsDB.add_stake_returns(returns);
   rewardsDB.publish_block();
 
-  p.amount = reward_money::from_coin(1);
-  rewardsDB.add_sn_rewards(cryptonote::hf::hf21_eth, payments, false);
+  r.amount = 1;
+  rewardsDB.add_stake_returns(returns);
   EXPECT_NO_THROW(rewardsDB.publish_block());
   auto info = rewardsDB.get_accrued_rewards(addr);
   EXPECT_EQ(info.lifetime_unlocked_stakes, reward_money::from_coin(3));
@@ -733,6 +734,86 @@ TEST(SQLITE, RewardsLifetimeValuesStopAtZero)
   rewardsDB.submit_stakes_metadata(purged);
   EXPECT_NO_THROW(rewardsDB.publish_block());
   EXPECT_EQ(rewardsDB.get_accrued_rewards(addr).lifetime_locked_stakes, reward_money{});
+}
+
+// A stake in a node staked in FOLD (or any currency but SESH) locks, purges, waits as a delayed
+// payment and comes back in that currency's rows, with amounts far beyond 2^64, while the SESH
+// rows and the (SESH) wallet info of the same address are untouched.
+TEST(SQLITE, RewardsStakesInTheirCurrency)
+{
+  using cryptonote::FOLD_CURRENCY;
+  using cryptonote::SESH_CURRENCY;
+  test::RewardsDBTest rewardsDB(cryptonote::network_type::FAKECHAIN, ":memory:");
+  const auto fold = tools::make_from_hex_guts<eth::address>(
+          cryptonote::get_config(cryptonote::network_type::FAKECHAIN).ETHEREUM_FOLD_TOKEN);
+  ASSERT_EQ(rewardsDB.stake_currency(fold), FOLD_CURRENCY);
+  ASSERT_EQ(rewardsDB.stake_currency(eth::address{}), SESH_CURRENCY);
+  eth::address unknown{};
+  unknown.data_[0] = 0x99;
+  EXPECT_THROW(rewardsDB.stake_currency(unknown), std::logic_error);
+
+  eth::address addr{};
+  addr.data_[0] = 0x42;
+  const oxen::uint128 e18 = 1'000'000'000'000'000'000u;
+  auto row = [&](cryptonote::currency_index c) -> std::optional<cryptonote::lifetime_row> {
+    for (const auto& [key, r] : rewardsDB.get_accrued_rows().lifetime)
+      if (key == cryptonote::lifetime_key{addr, c})
+        return r;
+    return std::nullopt;
+  };
+
+  service_nodes::block_add_result locked{};
+  locked.locked_stakes.push_back({.addr = addr, .staking_token = fold, .amount = e18 * 25'000u});
+  locked.locked_stakes.push_back({.addr = addr, .amount = 7'000'000'000u});
+  rewardsDB.submit_stakes_metadata(locked);
+  rewardsDB.publish_block();
+  ASSERT_TRUE(row(FOLD_CURRENCY));
+  EXPECT_EQ(row(FOLD_CURRENCY)->lifetime_locked_stakes, e18 * 25'000u);
+  ASSERT_TRUE(row(SESH_CURRENCY));
+  EXPECT_EQ(row(SESH_CURRENCY)->lifetime_locked_stakes, 7'000'000'000u);
+  // The wallet info is of SESH alone, and so never sees the FOLD amounts
+  auto info = rewardsDB.get_accrued_rewards(addr);
+  EXPECT_TRUE(info.found);
+  EXPECT_EQ(info.locked_stakes, cryptonote::reward_money::from_coin(7'000'000'000));
+
+  service_nodes::block_add_result purged{};
+  purged.purged_stakes.push_back({.addr = addr, .staking_token = fold, .amount = e18 * 5'000u});
+  rewardsDB.submit_stakes_metadata(purged);
+  rewardsDB.publish_block();
+  EXPECT_EQ(row(FOLD_CURRENCY)->lifetime_locked_stakes, e18 * 20'000u);
+  EXPECT_EQ(row(SESH_CURRENCY)->lifetime_locked_stakes, 7'000'000'000u);
+
+  // The FOLD stake's exit, with a liquidation, waits as a FOLD delayed payment
+  const oxen::uint128 slash = e18 * 1'234u + 5u;
+  std::vector<service_nodes::delayed_stake> exits(1);
+  exits[0].stake = {.addr = addr,
+                    .staking_token = fold,
+                    .amount = e18 * 20'000u,
+                    .liquidation = slash,
+                    .block_height = 7,
+                    .tx_index = 1,
+                    .contributor_index = 0};
+  exits[0].payout_height = 100;
+  rewardsDB.add_delayed_payments(exits, rewardsDB.height + 1);
+  rewardsDB.publish_block();
+  auto delayed = rewardsDB.get_delayed_payments(addr);
+  ASSERT_EQ(delayed.size(), 1);
+  EXPECT_EQ(delayed[0].currency, FOLD_CURRENCY);
+  EXPECT_EQ(delayed[0].amount, e18 * 20'000u);
+  EXPECT_EQ(delayed[0].liquidation, slash);
+  EXPECT_EQ(rewardsDB.get_accrued_rewards(addr).timelocked_stakes, cryptonote::reward_money{});
+
+  // Its payout returns it to the FOLD row, less the liquidation, which is liquidated there
+  auto due = rewardsDB.delayed_payments_due(100);
+  ASSERT_EQ(due.size(), 1);
+  EXPECT_EQ(due.begin()->first, (cryptonote::lifetime_key{addr, FOLD_CURRENCY}));
+  rewardsDB.add_stake_returns(due);
+  rewardsDB.publish_block();
+  EXPECT_EQ(row(FOLD_CURRENCY)->lifetime_unlocked_stakes, e18 * 20'000u - slash);
+  EXPECT_EQ(row(FOLD_CURRENCY)->lifetime_liquidated_stakes, slash);
+  EXPECT_EQ(row(SESH_CURRENCY)->lifetime_unlocked_stakes, 0u);
+  EXPECT_EQ(row(SESH_CURRENCY)->lifetime_liquidated_stakes, 0u);
+  EXPECT_EQ(rewardsDB.get_accrued_rewards(addr).amount, cryptonote::reward_money{});
 }
 
 TEST(SQLITE, AddressModulus)
@@ -761,7 +842,7 @@ TEST(SQLITE, AddSNRewards)
 
   t1[wallet_address.address].amount = cryptonote::reward_money::from_intermediate(16'500000001'789/2);
 
-  EXPECT_NO_THROW(rewardsDB.add_sn_rewards(cryptonote::hf::hf19_reward_batching, t1, true));
+  EXPECT_NO_THROW(rewardsDB.add_sn_rewards(cryptonote::hf::hf19_reward_batching, t1));
   // Pending until the block is published
   EXPECT_EQ(rewardsDB.batching_count(), 0);
   rewardsDB.publish_block();

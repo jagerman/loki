@@ -133,6 +133,23 @@ TEST(stake_currency, registration_records_its_staking_token) {
     }
 }
 
+// A purged node's stakes are returned in its own currency
+TEST(stake_currency, purge_stakes_carry_the_staking_token) {
+    const auto fold = token(cryptonote::get_config(NET).ETHEREUM_FOLD_TOKEN);
+    service_node_list::state_t state{nullptr};
+    const auto v3 = registration<NewServiceNodeV3>(1000u, 5);
+    ASSERT_TRUE(state.process_confirmed_event(v3, confirm(HF23)).success);
+    // (insert_info only maps BLS keys with an SN list)
+    state.bls_map[v3.bls_pubkey] = v3.sn_pubkey;
+    eth::event::ServiceNodePurge purge{1, 101};
+    purge.bls_pubkey = v3.bls_pubkey;
+    auto result = state.process_confirmed_event(purge, confirm(HF23));
+    ASSERT_TRUE(result.success);
+    ASSERT_EQ(result.exit_stakes.size(), 1u);
+    EXPECT_EQ(result.exit_stakes[0].staking_token, fold);
+    EXPECT_EQ(result.exit_stakes[0].amount, 1000u);
+}
+
 // Before HF23 a V2 registration's record has no staking token (it is SESH by definition), and a V3
 // registration isn't valid
 TEST(stake_currency, before_hf23) {

@@ -33,6 +33,7 @@
 #include <cryptonote_core/service_node_list.h>  // service_node_list::state_t...
 
 #include <functional>
+#include <map>
 #include <optional>
 #include <shared_mutex>
 #include <span>
@@ -53,6 +54,14 @@ struct sql_payment {
 };
 
 using block_payments = std::unordered_map<rewards_address, sql_payment>;
+
+// The stakes returned to an address in a currency, and how much of them was liquidated (charged to
+// the operator, and not returned).  Amounts are atomic.
+struct stake_return {
+    oxen::uint128 amount;
+    oxen::uint128 liquidation;
+};
+using stake_returns = std::map<lifetime_key, stake_return, lifetime_key_less>;
 
 // A stake returned by a node's exit, held back until the block at `payout_height`, which credits it
 // to the contributor.  Amounts are atomic.
@@ -136,13 +145,17 @@ class RewardsDB {
     // isn't added.
     void discard_pending();
 
-    // Credits payments to the specified addresses.  If the payments are rewards set `is_rewards`
-    // to true to ensure that rewards are tracked separately; set it to `false` for delayed/exit
-    // payments, to separate them from the tracked rewards.
-    void add_sn_rewards(hf hf_version, const block_payments& payments, bool is_rewards);
+    // Credits SESH (from HF21) or OXEN rewards (before HF21, as their accrued balances) to the
+    // specified addresses.  Only the reward split before HF23 and the HF21 transition pay rewards
+    // this way: from HF23 split_rewards pays every currency.
+    void add_sn_rewards(hf hf_version, const block_payments& payments);
 
-    // Applies the locked and purged stakes to the non-consensus metadata that tracks the lifetime
-    // total locked stakes of each ethereum address.
+    // Credits returned stakes to the lifetime unlocked (and liquidated) stakes of each address in
+    // their currency.
+    void add_stake_returns(const stake_returns& returns);
+
+    // Applies the locked and purged stakes to the lifetime locked stakes of each address, in the
+    // currency of the node's staking token.
     void submit_stakes_metadata(const service_nodes::block_add_result& block_add);
 
     // Removes every address's accrued values: the HF21 transition drops the unconverted OXEN
@@ -172,9 +185,9 @@ class RewardsDB {
     // Queries
     // -------
 
-    // Pending delayed payments: of every address, or of one.
-    block_payments get_delayed_payments() const;
-    block_payments get_delayed_payments(const eth::address& addr) const;
+    // Pending delayed payments, in every currency: of every address, or of one.
+    std::vector<delayed_payment> get_delayed_payments() const;
+    std::vector<delayed_payment> get_delayed_payments(const eth::address& addr) const;
 
     struct wallet_info {
         uint64_t height = 0;  // Height at which the wallet info was retrieved for
@@ -315,6 +328,11 @@ class RewardsDB {
     // delayed payments.
     void add_delayed_payments(
             std::span<const service_nodes::delayed_stake> stakes, uint64_t at_height);
+    // The delayed payments that the block at `payout_height` returns, by address and currency.
+    stake_returns delayed_payments_due(uint64_t payout_height) const;
+    // The currency of a stake in a node with `staking_token`: SESH for a null one (a node from
+    // before HF23).  Throws if the token isn't a currency.
+    currency_index stake_currency(const eth::address& staking_token) const;
 
     // The carry of `currency` (the part of its rewards that the reward split hasn't paid out yet)
     // with the changes so far of the block being added; and a change to it.
@@ -373,9 +391,6 @@ class RewardsDB {
     // false for.
     void update_pending_rows(const std::function<bool(lifetime_row&)>& f);
     void update_pending_rows(const std::function<bool(oxen_row&)>& f);
-
-    // Delayed payments due at `payout_height`
-    block_payments delayed_payments_due(uint64_t payout_height) const;
 
     void reward_handler(
             const cryptonote::block& block,

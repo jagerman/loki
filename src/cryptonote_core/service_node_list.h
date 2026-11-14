@@ -256,6 +256,9 @@ struct pulse_sort_key {
 struct eth_stake {
     crypto::ed25519_public_key sn;
     eth::address addr;
+    // The node's staking token (service_node_info::staking_token), whose currency the amounts are
+    // in: null for a node from before HF23, staked in SESH.
+    eth::address staking_token{};
     oxen::uint128 amount;       // Original stake amount, atomic
     oxen::uint128 liquidation;  // Liquidation penalty on `amount` if applicable
     uint32_t block_height;      // Block that the exit event was mined in

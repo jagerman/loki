@@ -1893,7 +1893,7 @@ TEST(BlockchainSQLite, rewards_failure_leaves_nothing_in_write_transaction)
   p.amount = cryptonote::reward_money::from_coin(1);
   p.liquidation = cryptonote::reward_money::from_coin(2);
   rewards.add_delayed_payments(test_stakes(1, 1, 12), 2);
-  rewards.add_sn_rewards(hf::hf20_eth_transition, payments, true);
+  rewards.add_sn_rewards(hf::hf20_eth_transition, payments);
   EXPECT_THROW(rewards.publish_block(std::nullopt, tx), std::exception);
   EXPECT_EQ(rewards.height, 1);
   auto rows = rewards.get_accrued_rows();
