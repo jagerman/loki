@@ -2265,26 +2265,63 @@ struct GET_PENDING_EVENTS : PUBLIC {
 /// Outputs:
 ///  - `balances` -- an array of objects containing the reward metadata for the associated addresses
 ///    in the same order as specified in the input `addresses`, irrespective of if the wallet exists
-///    or not. Each object contains the following fields:
-///    - `address` -- the address of the wallet this object is for. This matches 1:1 with the given
-///    requested addresses in input. If no addresses were specified then all addresses are returned
-///    and this field identifies said address it's describing.
-///    - `amount` -- the total amount of claimable tokens for the given address. This includes the
-///    earnt rewards as well as unlocked stakes that are available to be claimed.
-///    - `found` -- flag that indicates if the address has ever participated in the network. When
-///    false, all rewards metadata values will be 0.
-///    - `lifetime_liquidated_stakes` -- the total amount of tokens in the lifetime of the network
-///    that have been liquidated from the stakes for this address.
-///    - `lifetime_locked_stakes` -- the total amount of tokens in the lifetime of the network that
-///    has been staked into nodes for this address.
-///    - `lifetime_rewards` -- the total amount of tokens in the lifetime of the network that has
-///    been earnt from staking into nodes for this address.
-///    - `lifetime_unlocked_stakes` -- the total amount of tokens in the lifetime of the network
-///    that has been unlocked from the nodes this address has staked into.
-///    - `locked_stakes` -- the amount of tokens currently locked into nodes on the network. This is
-///    defined as `lifetime locked - lifetime unlocked`.
-///    - `timelocked_stakes` -- the amount of tokens that have been unstaked from nodes but cannot
-//     be claimed until the time lock on those individual stakes have been unlocked.
+///    or not.  Each object contains `address` -- the address of the wallet this object is for (if
+///    no addresses were specified then all addresses are returned, and this field identifies which
+///    one it describes) -- and `found`, which indicates if the address has ever participated in the
+///    network (when false, its values are all zero).  The rest depends on the kind of address:
+///    - An Ethereum address has `amounts`: a dict of its values in each reward currency in which it
+///      has any, keyed by the currency's token address (written as the RPC writes token addresses
+///      everywhere else, such as a service node's `staking_token`); a currency that isn't there is
+///      all zero for this address.  Each value is a dict of (all in atomic units of that token, as
+///      "0x"-prefixed hex strings):
+///      - `claimable` -- the total amount of the token that the address can claim: the earnt
+///      rewards
+///        as well as unlocked stakes.
+///      - `lifetime_locked_stakes` -- the total amount of the token in the lifetime of the network
+///        that has been staked into nodes for this address.
+///      - `lifetime_unlocked_stakes` -- the total amount of the token in the lifetime of the
+///      network
+///        that has been unlocked from the nodes this address has staked into.
+///      - `lifetime_rewards` -- the total amount of the token in the lifetime of the network that
+///        has been earnt from staking into nodes for this address.
+///      - `lifetime_liquidated_stakes` -- the total amount of the token in the lifetime of the
+///        network that has been liquidated from the stakes for this address.
+///      - `locked_stakes` -- the amount of the token currently locked into nodes on the network
+///        (including `timelocked_stakes`): `lifetime locked - lifetime unlocked - lifetime
+///        liquidated`.
+///      - `timelocked_stakes` -- the amount of the token that has been unstaked from nodes but
+///        cannot be claimed until the time lock on those individual stakes has been unlocked.
+///    - An OXEN (pre-SESH) address has the same values as numbers, directly in the object, for
+///      OXEN: `amount` (the accrued OXEN to go into the next reward payout, in place of
+///      `claimable`), `lifetime_locked_stakes`, `lifetime_unlocked_stakes`, `lifetime_rewards`,
+///      `lifetime_liquidated_stakes`, `locked_stakes` and `timelocked_stakes`.
+///  - `height` -- the height that the values are as of.
+///
+/// Example output:
+///
+/// ```json
+/// {
+///   "balances": [
+///     {
+///       "address": "0xB4F7975dCD7c8384089c1902568591aDa833111B",
+///       "found": true,
+///       "amounts": {
+///         "0x10Ea9E5303670331Bdddfa66A4cEA47dae4fcF3b": {
+///           "claimable": "0x75bcd15",
+///           "lifetime_locked_stakes": "0x16bcc41e9000",
+///           "lifetime_unlocked_stakes": "0x0",
+///           "lifetime_rewards": "0x75bcd15",
+///           "lifetime_liquidated_stakes": "0x0",
+///           "locked_stakes": "0x16bcc41e9000",
+///           "timelocked_stakes": "0x0"
+///         }
+///       }
+///     }
+///   ],
+///   "height": 2300000,
+///   "status": "OK"
+/// }
+/// ```
 
 struct GET_ACCRUED_REWARDS : PUBLIC {
     static constexpr auto names() { return NAMES("get_accrued_rewards"); }

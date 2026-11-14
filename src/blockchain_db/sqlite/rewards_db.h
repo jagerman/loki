@@ -249,6 +249,8 @@ class RewardsDB {
     struct currency_wallet_info {
         currency_index currency = SESH_CURRENCY;
         eth::address token;
+        // Whether the address has a row in the currency (every value is 0 if not)
+        bool found = false;
         // What it may claim over all time: its unlocked stakes and its rewards
         oxen::uint128 claimable;
         oxen::uint128 lifetime_locked_stakes;
@@ -268,10 +270,17 @@ class RewardsDB {
     // in which it has none.  nullopt if the height isn't held.
     std::optional<std::vector<currency_wallet_info>> currency_wallet_infos(
             const eth::address& address, uint64_t at_height) const;
-    // Every ETH address with values in any currency, with those of every currency, at the current
-    // height.
-    std::vector<std::pair<eth::address, std::vector<currency_wallet_info>>>
-    all_currency_wallet_infos() const;
+    // The same at the current height, and that height.
+    std::pair<uint64_t, std::vector<currency_wallet_info>> currency_wallet_infos(
+            const eth::address& address) const;
+    // The values of every address with any, at the current height: an ETH address's in every
+    // currency, an OXEN address's (pre-HF21) batch balance as its wallet_info.
+    struct all_accrued {
+        uint64_t height = 0;
+        std::vector<std::pair<eth::address, std::vector<currency_wallet_info>>> eth;
+        std::vector<std::pair<account_public_address, wallet_info>> oxen;
+    };
+    all_accrued all_accrued_values() const;
 
     // `address`'s claim_balance at `at_height` in every currency where it isn't 0, ascending by
     // token address (which isn't currency index order); nullopt if the height isn't held.  Only for

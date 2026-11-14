@@ -1683,6 +1683,7 @@ std::vector<RewardsDB::currency_wallet_info> RewardsDB::make_currency_wallet_inf
         info.currency = c;
         info.token = currencies[c].token;
         if (const auto& row = rows[c]) {
+            info.found = true;
             info.lifetime_locked_stakes = row->lifetime_locked_stakes;
             info.lifetime_unlocked_stakes = row->lifetime_unlocked_stakes;
             info.lifetime_liquidated_stakes = row->lifetime_liquidated_stakes;
@@ -1725,23 +1726,42 @@ std::optional<std::vector<RewardsDB::currency_wallet_info>> RewardsDB::currency_
     return make_currency_wallet_infos(address, at_height, rows);
 }
 
-std::vector<std::pair<eth::address, std::vector<RewardsDB::currency_wallet_info>>>
-RewardsDB::all_currency_wallet_infos() const {
+std::pair<uint64_t, std::vector<RewardsDB::currency_wallet_info>> RewardsDB::currency_wallet_infos(
+        const eth::address& address) const {
     std::shared_lock lock{mutex};
     const auto h = lifetime.newest();
-    std::map<eth::address, std::vector<std::optional<lifetime_row>>> rows;
-    lifetime.for_each(h, [&](const lifetime_key& key, const lifetime_row& row) {
+    std::vector<std::optional<lifetime_row>> rows(currencies.size());
+    for (currency_index c = 0; c < currencies.size(); c++)
+        rows[c] = current_row(lifetime, lifetime_key{address, c}, h);
+    return {h, make_currency_wallet_infos(address, h, rows)};
+}
+
+RewardsDB::all_accrued RewardsDB::all_accrued_values() const {
+    std::shared_lock lock{mutex};
+    all_accrued result;
+    result.height = lifetime.newest();
+    std::map<eth::address, std::vector<std::optional<lifetime_row>>> eth_rows;
+    // An OXEN address's rows: its batch balance, and (on localdev, after HF21) a SESH row
+    std::map<rewards_address, address_rows, rewards_address_less> oxen_rows;
+    lifetime.for_each(result.height, [&](const lifetime_key& key, const lifetime_row& row) {
         if (const auto* eth = std::get_if<eth::address>(&key.address)) {
-            auto& r = rows[*eth];
+            auto& r = eth_rows[*eth];
             r.resize(currencies.size());
             if (key.currency < r.size())
                 r[key.currency] = row;
-        }
+        } else if (key.currency == SESH_CURRENCY)
+            oxen_rows[key.address].lifetime = row;
     });
-    std::vector<std::pair<eth::address, std::vector<currency_wallet_info>>> result;
-    result.reserve(rows.size());
-    for (const auto& [addr, r] : rows)
-        result.emplace_back(addr, make_currency_wallet_infos(addr, h, r));
+    oxen.for_each(result.height, [&](const rewards_address& addr, const oxen_row& row) {
+        oxen_rows[addr].oxen = row;
+    });
+    result.eth.reserve(eth_rows.size());
+    for (const auto& [addr, r] : eth_rows)
+        result.eth.emplace_back(addr, make_currency_wallet_infos(addr, result.height, r));
+    result.oxen.reserve(oxen_rows.size());
+    for (const auto& [addr, r] : oxen_rows)
+        result.oxen.emplace_back(
+                std::get<account_public_address>(addr), make_wallet_info(result.height, addr, r));
     return result;
 }
 

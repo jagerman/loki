@@ -3997,6 +3997,29 @@ static nlohmann::json wallet_info_to_json(
     };
 }
 
+// An ETH address's entry: its values by token address, for each currency in which it has a row
+static nlohmann::json currency_wallet_infos_to_json(
+        std::string address, const std::vector<RewardsDB::currency_wallet_info>& infos) {
+    bool found = false;
+    auto amounts = nlohmann::json::object();
+    for (const auto& c : infos) {
+        if (!c.found)
+            continue;
+        found = true;
+        amounts["{}"_format(c.token)] = nlohmann::json{
+                {"claimable", c.claimable},
+                {"lifetime_locked_stakes", c.lifetime_locked_stakes},
+                {"lifetime_unlocked_stakes", c.lifetime_unlocked_stakes},
+                {"lifetime_rewards", c.lifetime_rewards},
+                {"lifetime_liquidated_stakes", c.lifetime_liquidated_stakes},
+                {"locked_stakes", c.locked_stakes},
+                {"timelocked_stakes", c.timelocked_stakes},
+        };
+    }
+    return nlohmann::json{
+            {"address", std::move(address)}, {"found", found}, {"amounts", std::move(amounts)}};
+}
+
 void core_rpc_server::invoke(GET_ACCRUED_REWARDS& rpc, rpc_context) {
     auto& balances = rpc.response["balances"];
     balances = json::array();
@@ -4007,53 +4030,54 @@ void core_rpc_server::invoke(GET_ACCRUED_REWARDS& rpc, rpc_context) {
 
     nlohmann::json::array_t& array = balances.get_ref<nlohmann::json::array_t&>();
     uint64_t height = 0;
+    auto check_height = [&height](uint64_t h) {
+        if (height == 0)
+            height = h;
+        assert(h == height);
+    };
     if (req.addresses.size() > 0) {
         array.reserve(req.addresses.size());
         for (auto& address : req.addresses) {
-            RewardsDB::wallet_info wallet_info = {};
             if (eth::address eth{}; tools::try_load_from_hex_guts<eth::address>(address, eth)) {
-                address = "{}"_format(eth);  // Reformat so that we use the proper checksum even if
-                                             // a non-checksummed value was in the request.
-                wallet_info = sql_db.get_accrued_rewards(eth);
+                // Reformatted so that we use the proper checksum even if a non-checksummed value
+                // was in the request
+                auto [h, infos] = sql_db.currency_wallet_infos(eth);
+                array.push_back(currency_wallet_infos_to_json("{}"_format(eth), infos));
+                check_height(h);
             } else if (address_parse_info oxen{};
                        get_account_address_from_str(oxen, net, address)) {
-                wallet_info = sql_db.get_accrued_rewards(oxen.address);
-            }
-            array.push_back(wallet_info_to_json(std::move(address), wallet_info));
-            if (height == 0)
-                height = wallet_info.height;
-            assert(wallet_info.height == height);
+                auto wallet_info = sql_db.get_accrued_rewards(oxen.address);
+                array.push_back(wallet_info_to_json(std::move(address), wallet_info));
+                check_height(wallet_info.height);
+            } else
+                array.push_back(wallet_info_to_json(std::move(address), RewardsDB::wallet_info{}));
         }
     } else {
-        auto accrued = sql_db.get_all_accrued_rewards();
-        array.reserve(accrued.size());
-        for (const auto& [addr, wallet_info] : accrued) {
-            array.push_back(wallet_info_to_json(address_str(nettype(), addr), wallet_info));
-
-            if (height == 0)
-                height = wallet_info.height;
-            assert(wallet_info.height == height);
-        }
+        auto all = sql_db.all_accrued_values();
+        array.reserve(all.eth.size() + all.oxen.size());
+        for (const auto& [addr, infos] : all.eth)
+            array.push_back(currency_wallet_infos_to_json("{}"_format(addr), infos));
+        for (const auto& [addr, wallet_info] : all.oxen)
+            array.push_back(wallet_info_to_json(address_str(net, addr), wallet_info));
+        height = all.height;
     }
 
     if (rpc.request.oxen10_compat) {
         // Oxen 10.x wallets expect `"addresses": [...], "amounts": [...]`
         // serialization didn't support dicts, so rewrite it if this came through the old endpoint
-        // name to maintain compatibility.
+        // name to maintain compatibility.  Only OXEN addresses' entries (with an `amount`) go in:
+        // an ETH address's are per currency.
         auto& addrs = rpc.response["addresses"];
         auto& amts = rpc.response["amounts"];
         for (auto& it : array) {
             nlohmann::json::iterator address = it.find("address");
             nlohmann::json::iterator amount = it.find("amount");
-            if (address == it.end() || amount == it.end()) {
-                assert(address != it.end());
-                assert(amount != it.end());
-            } else {
-                assert(address->is_string());
-                assert(amount->is_number_unsigned());
-                addrs.emplace_back(address->get<std::string>());
-                amts.emplace_back(amount->get<uint64_t>());
-            }
+            if (address == it.end() || amount == it.end())
+                continue;
+            assert(address->is_string());
+            assert(amount->is_number_unsigned());
+            addrs.emplace_back(address->get<std::string>());
+            amts.emplace_back(amount->get<uint64_t>());
         }
         rpc.response.erase("balances");
     } else {

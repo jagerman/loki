@@ -14423,18 +14423,16 @@ void wallet2::refresh_batching_cache() {
 
     batching_records_cache.clear();
     for (const auto& it : res["balances"]) {
+        // Only an OXEN address's entry has an `amount` (its batch balance); an ETH address's has
+        // `amounts` by token, which a wallet has no use for.
         nlohmann::json::const_iterator address = it.find("address");
         nlohmann::json::const_iterator amount = it.find("amount");
-        if (address == it.end() || amount == it.end()) {
-            assert(address != it.end());
-            assert(amount != it.end());
-        } else {
-            assert(address->is_string());
-            assert(amount->is_number_unsigned());
-            const auto& address_str = address->get_ref<const std::string&>();
-            assert(batching_records_cache.count(address_str) == 0);
-            batching_records_cache[address_str] = amount->get<uint64_t>();
-        }
+        if (address == it.end() || amount == it.end() || !address->is_string() ||
+            !amount->is_number_unsigned())
+            continue;
+        const auto& address_str = address->get_ref<const std::string&>();
+        assert(batching_records_cache.count(address_str) == 0);
+        batching_records_cache[address_str] = amount->get<uint64_t>();
     }
 }
 

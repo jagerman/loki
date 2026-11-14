@@ -929,9 +929,19 @@ TEST(SQLITE, RewardsCurrencyWalletInfos)
   EXPECT_EQ((*infos_b)[FOLD_CURRENCY],
             (cryptonote::RewardsDB::currency_wallet_info{.currency = FOLD_CURRENCY, .token = fold}));
 
-  auto all = rewardsDB.all_currency_wallet_infos();
-  ASSERT_EQ(all.size(), 2u);
-  for (const auto& [addr, i] : all)
+  EXPECT_TRUE(s.found);
+  EXPECT_TRUE(f.found);
+  EXPECT_TRUE((*infos_b)[SESH_CURRENCY].found);
+
+  auto [h, current] = rewardsDB.currency_wallet_infos(a);
+  EXPECT_EQ(h, rewardsDB.height);
+  EXPECT_EQ(current, *infos);
+
+  auto all = rewardsDB.all_accrued_values();
+  EXPECT_EQ(all.height, rewardsDB.height);
+  EXPECT_TRUE(all.oxen.empty());
+  ASSERT_EQ(all.eth.size(), 2u);
+  for (const auto& [addr, i] : all.eth)
     EXPECT_EQ(i, addr == a ? *infos : *infos_b);
 
   EXPECT_FALSE(rewardsDB.currency_wallet_infos(a, rewardsDB.height + 1000));
