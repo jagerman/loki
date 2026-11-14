@@ -511,6 +511,8 @@ struct block_add_result {
     std::vector<pubkey_and_sninfo> payable_nodes;
     // From HF23, the weights of the payable nodes' wallets in the reward split.
     std::shared_ptr<const cryptonote::reward_weights> reward_weights;
+    // From HF23, the pool reward of every reward currency in the block, by currency index.
+    std::vector<oxen::uint128> payouts;
     std::vector<eth_stake> locked_stakes;
     std::vector<eth_stake> purged_stakes;
     std::vector<delayed_stake> exited_stakes;

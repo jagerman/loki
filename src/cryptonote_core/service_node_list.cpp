@@ -3344,6 +3344,9 @@ void service_node_list::block_add(
         if (block.major_version >= feature::WEIGHTED_REWARD_SPLIT)
             result.reward_weights = m_reward_weights.get(
                     block.major_version, blockchain.nettype(), result.payable_nodes);
+        if (block.major_version >= feature::CURRENCY_RATES)
+            result.payouts = cryptonote::pool_rewards(
+                    blockchain.db(), block.get_height(), blockchain.rewards_db().currency_count());
         if (!rescan || !rescan->skip_verify)
             verify_block(block, false /*alt_block*/, checkpoint, active_sn_count, hash_listed);
         if (block.has_pulse()) {
@@ -4377,6 +4380,9 @@ void service_node_list::state_t::block_updater::tally_l2_votes() {
     if (block.l2_votes.size() != state.unconfirmed_l2_txes.size())
         throw std::runtime_error{"Block L2 votes {} != pending L2 state change count {}"_format(
                 block.l2_votes.size(), state.unconfirmed_l2_txes.size())};
+    if (!block.l2_rate_votes.empty())
+        throw std::runtime_error{"Block rate votes {} != pending rate vote count 0"_format(
+                block.l2_rate_votes.size())};
 
     const uint32_t vote_weight =
             unconfirmed_l2_tx::FULL_SCORE / (block.has_pulse() ? 1 + block.pulse.round : 1);

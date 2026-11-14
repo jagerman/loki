@@ -292,6 +292,9 @@ namespace feature {
     constexpr auto WEIGHTED_REWARD_SPLIT = hf::hf23_larger_pulse;
     // Operator fees in basis points (out of STAKING_FEE_BASIS) rather than old::STAKING_PORTIONS
     constexpr auto OPERATOR_FEE_BASIS_POINTS = hf::hf23_larger_pulse;
+    // Every reward currency's rate in every block header (l2_rates), from which the reward split
+    // pays each currency
+    constexpr auto CURRENCY_RATES = hf::hf23_larger_pulse;
 }  // namespace feature
 
 enum class network_type : uint8_t {

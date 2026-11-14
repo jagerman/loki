@@ -65,7 +65,9 @@ namespace detail {
     template <typename Archive, class T>
     void serialize_container_element(Archive& ar, T& e) {
         using I = std::remove_cv_t<T>;
-        if constexpr (std::is_same_v<I, uint32_t> || std::is_same_v<I, uint64_t>)
+        if constexpr (
+                std::is_same_v<I, uint32_t> || std::is_same_v<I, uint64_t> ||
+                std::is_same_v<I, oxen::uint128>)
             varint(ar, e);
         else
             value(ar, e);

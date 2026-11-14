@@ -53,7 +53,8 @@ struct state {
     bool operator==(const state&) const = default;
 };
 
-// Adds HF23 blocks to a RewardsDB as the blockchain would, with the given reward and weights.
+// Adds HF23 blocks to a RewardsDB as the blockchain would, with the given SESH payout (and no FOLD
+// payout) and weights.
 struct harness {
     session::sqlite::Database sql{":memory:"};
     std::optional<split_db> db;
@@ -68,8 +69,8 @@ struct harness {
         cryptonote::block b{};
         b.major_version = HF23;
         b._height = db->height + 1;
-        b.reward = reward;
         service_nodes::block_add_result block_add{};
+        block_add.payouts = {reward, uint128{}};
         block_add.reward_weights = std::move(weights);
         return db->add_block(b, sn_state, block_add);
     }

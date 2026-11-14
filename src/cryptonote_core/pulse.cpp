@@ -434,7 +434,7 @@ crypto::hash msg_signature_hash(
     return result;
 }
 
-l2_reward_verdict check_l2_reward(const l2_reward_check& c) {
+l2_reward_verdict check_l2_height(const l2_reward_check& c) {
     using outcome = l2_reward_verdict::outcome;
     l2_reward_verdict v{};
     v.min_l2_height = c.safe_height - std::min(c.safe_height, c.max_lag);
@@ -442,7 +442,17 @@ l2_reward_verdict check_l2_reward(const l2_reward_check& c) {
         v.result = outcome::above_synced;
     else if (c.block_l2_height < v.min_l2_height)
         v.result = outcome::too_far_behind;
-    else if (!c.rate)
+    else
+        v.result = outcome::accept;
+    return v;
+}
+
+l2_reward_verdict check_l2_reward(const l2_reward_check& c) {
+    using outcome = l2_reward_verdict::outcome;
+    l2_reward_verdict v = check_l2_height(c);
+    if (v.result != outcome::accept)
+        return v;
+    if (!c.rate)
         v.result = outcome::rate_unknown;
     else {
         v.expected = std::clamp(*c.rate, c.min_reward, c.max_reward);
@@ -1889,22 +1899,27 @@ namespace {
     bool pulse_impl::l2_reward_acceptable(const cryptonote::block& block) {
         const auto& l2 = core.l2_tracker();
         const auto l2_heights = l2.get_l2_heights();
-        uint64_t min_reward, max_reward;
-        try {
-            std::tie(min_reward, max_reward) = core.blockchain.l2_reward_range(block.get_height());
-        } catch (const std::exception& e) {
-            log::warning(
-                    logcat,
-                    "{}Rejecting block: unable to determine the allowed l2_reward range: {}",
-                    *this,
-                    e.what());
-            return false;
+        const bool has_l2_reward = block.major_version < cryptonote::feature::CURRENCY_RATES;
+        uint64_t min_reward = 0, max_reward = 0;
+        std::optional<uint64_t> rate;
+        if (has_l2_reward) {
+            try {
+                std::tie(min_reward, max_reward) =
+                        core.blockchain.l2_reward_range(block.get_height());
+            } catch (const std::exception& e) {
+                log::warning(
+                        logcat,
+                        "{}Rejecting block: unable to determine the allowed l2_reward range: {}",
+                        *this,
+                        e.what());
+                return false;
+            }
+            rate = l2.get_reward_rate(block.l2_height);
         }
 
-        const auto rate = l2.get_reward_rate(block.l2_height);
         const uint64_t max_lag = core.get_net_config().L2_MAX_PRODUCER_LAG_BLOCKS;
         const uint64_t safe_height = l2.get_safe_height();
-        const auto verdict = check_l2_reward({
+        const auto verdict = (has_l2_reward ? check_l2_reward : check_l2_height)({
                 .block_l2_height = block.l2_height,
                 .block_l2_reward = block.l2_reward,
                 .synced_height = l2_heights.synced,

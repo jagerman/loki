@@ -66,6 +66,7 @@
 #include "cryptonote_basic/hardfork.h"
 #include "cryptonote_config.h"
 #include "cryptonote_core.h"
+#include "currency_rates.h"
 #include "ethereum_transactions.h"
 #include "l2_tracker/events.h"
 #include "logging/oxen_logger.h"
@@ -1872,6 +1873,19 @@ bool Blockchain::validate_block_rewards(
             return false;
         }
 
+        // From HF23 the block has no reward or l2_reward: each currency's rate in its l2_rates must
+        // be within a block's step of its rate in the block before it.
+        if (b.major_version >= feature::CURRENCY_RATES) {
+            try {
+                check_rates(
+                        block_rates(*m_db, height - 1, rewards_db().currency_count()), b.l2_rates);
+            } catch (const std::exception& e) {
+                log::error(logverify, "Block at height {} is invalid: {}", height, e.what());
+                return false;
+            }
+            return true;
+        }
+
         // The block's l2_reward published to the network is only permitted to change slightly from
         // the previous block's value.
         uint64_t min_l2r, max_l2r;
@@ -2070,6 +2084,30 @@ uint64_t Blockchain::eth_consensus_reward(uint64_t height) const {
     return min_l2_reward;
 }
 
+std::vector<oxen::uint128> cryptonote::block_rates(
+        const BlockchainDB& db, uint64_t height, size_t count) {
+    std::vector<oxen::uint128> rates(count);
+    auto header = db.get_block_header_from_height(height);
+    if (header.major_version >= feature::CURRENCY_RATES)
+        std::copy_n(
+                header.l2_rates.begin(), std::min(count, header.l2_rates.size()), rates.begin());
+    return rates;
+}
+
+std::vector<oxen::uint128> cryptonote::pool_rewards(
+        const BlockchainDB& db, uint64_t height, size_t count) {
+    const uint64_t first = height - std::min(height, L2_REWARD_CONSENSUS_BLOCKS);
+    if (first == height)
+        return std::vector<oxen::uint128>(count);
+    auto rewards = block_rates(db, first, count);
+    for (uint64_t h = first + 1; h < height; h++) {
+        const auto rates = block_rates(db, h, count);
+        for (size_t c = 0; c < count; c++)
+            rewards[c] = std::min(rewards[c], rates[c]);
+    }
+    return rewards;
+}
+
 std::pair<uint64_t, uint64_t> Blockchain::l2_reward_range(uint64_t height) const {
     auto eth_begins = hard_fork_begins(m_nettype, feature::ETH_BLS);
     if (!eth_begins || height < *eth_begins)
@@ -2227,21 +2265,25 @@ bool Blockchain::create_block_template_internal(
             return false;
         }
 
-        auto actual_reward = m_l2_tracker->get_reward_rate(b.l2_height);
-        if (!actual_reward) {
-            log::error(
-                    logcat,
-                    "L2 Tracker failed to retrieve the current block reward; unable to create a "
-                    "block");
-            return false;
-        }
+        if (hf_version >= feature::CURRENCY_RATES)
+            b.l2_rates = block_rates(*m_db, height - 1, rewards_db().currency_count());
+        else {
+            auto actual_reward = m_l2_tracker->get_reward_rate(b.l2_height);
+            if (!actual_reward) {
+                log::error(
+                        logcat,
+                        "L2 Tracker failed to retrieve the current block reward; unable to create "
+                        "a block");
+                return false;
+            }
 
-        // Clamp the l2_reward value into the maximum allowed range by the chain (this means sudden
-        // pool reward changes will only show up gradually in l2_reward, but prevents abuse by
-        // faulty/compromised L2 providers or pulse quorums).
-        auto l2r_range = l2_reward_range(height);
-        b.l2_reward = std::clamp(*actual_reward, l2r_range.first, l2r_range.second);
-        b.reward = eth_consensus_reward(height);
+            // Clamp the l2_reward value into the maximum allowed range by the chain (this means
+            // sudden pool reward changes will only show up gradually in l2_reward, but prevents
+            // abuse by faulty/compromised L2 providers or pulse quorums).
+            auto l2r_range = l2_reward_range(height);
+            b.l2_reward = std::clamp(*actual_reward, l2r_range.first, l2r_range.second);
+            b.reward = eth_consensus_reward(height);
+        }
         b.l2_votes = service_node_list.l2_pending_state_votes();
         b._height = height;
 

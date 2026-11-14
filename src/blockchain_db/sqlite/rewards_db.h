@@ -235,6 +235,15 @@ class RewardsDB {
     // The accrued rows at the current height.
     accrued_rows get_accrued_rows() const;
 
+    // The number of currencies (the `currencies` table): their indices are 0 to this, exclusive.
+    size_t currency_count() const;
+
+    // A row of `currencies`
+    struct currency_row {
+        eth::address token;
+        uint64_t height;
+    };
+
     // Passing a block height will return an array of payments that should be created in a coinbase
     // transaction on that block given the current accrued values.
     std::vector<cryptonote::batch_sn_payment> get_sn_payments(uint64_t block_height) const;
@@ -323,6 +332,8 @@ class RewardsDB {
     carry_history carry;
     // The delayed payments still to pay out at some height of the histories.
     std::vector<delayed_payment> delayed;
+    // The currencies (the `currencies` table), by currency index.
+    std::vector<currency_row> currencies;
     mutable std::shared_mutex mutex;
 
     // The changes of the block being added; only the block thread uses it.
@@ -366,14 +377,14 @@ class RewardsDB {
             const service_nodes::service_node_list::state_t& service_nodes_state,
             const service_nodes::block_add_result& block_add);
 
-    // The HF23 reward split of the block at `block_height`: for each currency, its payout (from
-    // `payouts`, which lists each currency at most once), plus the base emission for FOLD, plus its
-    // carry, is credited to the lifetime_rewards of each wallet in `weights` by its weight, and
-    // whatever isn't (the roundings down, or all of it when it is below REWARD_SPLIT_MINIMUM)
-    // becomes the currency's carry.
+    // The HF23 reward split of the block at `block_height`: for each currency, its payout
+    // (`payouts` by currency index; none for a currency beyond its end), plus the base emission for
+    // FOLD, plus its carry, is credited to the lifetime_rewards of each wallet in `weights` by its
+    // weight, and whatever isn't (the roundings down, or all of it when it is below
+    // REWARD_SPLIT_MINIMUM) becomes the currency's carry.
     void split_rewards(
             uint64_t block_height,
-            std::span<const std::pair<currency_index, oxen::uint128>> payouts,
+            std::span<const oxen::uint128> payouts,
             const reward_weights& weights);
 
     // Checks the block's batch payments against the accrued values, and subtracts them.

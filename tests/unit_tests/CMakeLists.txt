@@ -42,6 +42,7 @@ add_executable(unit_tests
   checkpoints.cpp
   command_line.cpp
   crypto.cpp
+  currency_rates.cpp
   device.cpp
   epee_utils.cpp
   expect.cpp

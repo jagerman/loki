@@ -106,6 +106,17 @@ enum blockchain_db_sync_mode {
  */
 using GetCheckpointsCallback = std::function<std::string_view(cryptonote::network_type network)>;
 
+// The reward rates of the block at `height` in `db`, by currency index, as `count` rates: its
+// l2_rates, with 0 for any currency it doesn't list (one created after it), and 0 for every
+// currency if the block is from before HF23.
+std::vector<oxen::uint128> block_rates(const BlockchainDB& db, uint64_t height, size_t count);
+
+// The pool reward of the block at `height` for each of `count` currencies, by currency index: the
+// lowest of its block_rates over the L2_REWARD_CONSENSUS_BLOCKS blocks before it, which must be in
+// `db`.  A rate in a block's header so first pays in the block after it: a decrease straight away,
+// an increase only once it has held for all of those blocks.
+std::vector<oxen::uint128> pool_rewards(const BlockchainDB& db, uint64_t height, size_t count);
+
 /************************************************************************/
 /*                                                                      */
 /************************************************************************/

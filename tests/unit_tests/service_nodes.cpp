@@ -721,6 +721,20 @@ TEST(pulse, l2_reward_check_heights)
   EXPECT_EQ(pulse::check_l2_reward(c).result, l2_outcome::above_synced);
 }
 
+// From HF23 only the l2_height is checked: the reward fields are ignored.
+TEST(pulse, l2_height_check_alone)
+{
+  auto c = l2_check_base();
+  c.rate = std::nullopt;
+  c.block_l2_reward = 1;
+  EXPECT_EQ(pulse::check_l2_height(c).result, l2_outcome::accept);
+  EXPECT_EQ(pulse::check_l2_reward(c).result, l2_outcome::rate_unknown);
+  c.block_l2_height = 1011;
+  EXPECT_EQ(pulse::check_l2_height(c).result, l2_outcome::above_synced);
+  c.block_l2_height = 994;
+  EXPECT_EQ(pulse::check_l2_height(c).result, l2_outcome::too_far_behind);
+}
+
 TEST(pulse, l2_reward_check_reward)
 {
   auto c = l2_check_base();

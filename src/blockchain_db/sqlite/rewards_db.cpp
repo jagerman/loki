@@ -1083,9 +1083,24 @@ static bool have_stored_snapshot(Connection& conn, uint64_t height) {
             as_i64(height));
 }
 
+// The currencies of the `currencies` table, by index (which is consecutive from 0).
+static std::vector<RewardsDB::currency_row> load_currencies(Connection& conn) {
+    std::vector<RewardsDB::currency_row> result;
+    for (auto [id, address, height] :
+         conn.prepared_results<int64_t, blob_guts<eth::address>, int64_t>(
+                 "SELECT id, address, height FROM currencies ORDER BY id")) {
+        if (id != static_cast<int64_t>(result.size()))
+            throw std::runtime_error{
+                    "Invalid currencies table: no currency {}"_format(result.size())};
+        result.push_back({address, as_u64(height)});
+    }
+    return result;
+}
+
 void RewardsDB::load_stored(Connection& conn, uint64_t new_height) {
     conn.prepared_exec("DELETE FROM rewards_snapshot_heights WHERE height > ?", as_i64(new_height));
     conn.prepared_exec("DELETE FROM delayed_payments WHERE height > ?", as_i64(new_height));
+    auto currencies_loaded = load_currencies(conn);
 
     lifetime_rows lifetime_loaded;
     for (auto [addr, currency, locked, unlocked, liquidated, rewards] :
@@ -1169,6 +1184,7 @@ void RewardsDB::load_stored(Connection& conn, uint64_t new_height) {
     oxen.reset(new_height, oxen_loaded);
     carry.reset(new_height, carry_loaded);
     delayed = std::move(pending_payments);
+    currencies = std::move(currencies_loaded);
     height = new_height;
 }
 
@@ -1249,8 +1265,14 @@ void RewardsDB::copy_state_from(const RewardsDB& other) {
     oxen = other.oxen;
     carry = other.carry;
     delayed = other.delayed;
+    currencies = other.currencies;
     height = other.height;
     pending.reset();
+}
+
+size_t RewardsDB::currency_count() const {
+    std::shared_lock lock{mutex};
+    return currencies.size();
 }
 
 // The row at the current height, which (as the values every block builds on) must be known.
@@ -1709,12 +1731,7 @@ void RewardsDB::reward_handler(
     if (block.major_version >= feature::WEIGHTED_REWARD_SPLIT) {
         if (!block_add.reward_weights)
             throw std::logic_error{"Internal error: no reward weights for an HF23 block"};
-        // The payouts are, for now, the block's reward in SESH and none from the pool in FOLD
-        // (which still gets its base emission): the rates of the other currencies aren't on the
-        // chain yet.
-        const std::array<std::pair<currency_index, oxen::uint128>, 1> payouts{
-                {{SESH_CURRENCY, block.reward}}};
-        split_rewards(block.get_height(), payouts, *block_add.reward_weights);
+        split_rewards(block.get_height(), block_add.payouts, *block_add.reward_weights);
         add_sn_rewards(
                 block.major_version,
                 delayed_payments_due(block.get_height()),
@@ -1794,12 +1811,12 @@ void RewardsDB::reward_handler(
 
 void RewardsDB::split_rewards(
         uint64_t block_height,
-        std::span<const std::pair<currency_index, oxen::uint128>> payouts,
+        std::span<const oxen::uint128> payouts,
         const reward_weights& weights) {
     ZoneScoped;
     std::map<currency_index, oxen::uint128> amounts;
-    for (const auto& [currency, payout] : payouts)
-        amounts[currency] += payout;
+    for (currency_index c = 0; c < payouts.size(); c++)
+        amounts[c] = payouts[c];
     const auto hf23 = hard_fork_begins(nettype, feature::WEIGHTED_REWARD_SPLIT);
     if (!hf23 || block_height < *hf23)
         throw std::logic_error{"Internal error: HF23 reward split before HF23"};

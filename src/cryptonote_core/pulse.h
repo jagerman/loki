@@ -171,6 +171,10 @@ struct l2_reward_verdict {
 // l2_height, clamped into the allowed range (which is what an honest producer sets).
 l2_reward_verdict check_l2_reward(const l2_reward_check& check);
 
+// The l2_height part of check_l2_reward alone (ignoring the l2_reward fields), which is all of it
+// that applies from HF23, whose blocks have no l2_reward.
+l2_reward_verdict check_l2_height(const l2_reward_check& check);
+
 }  // namespace pulse
 
 template <>
