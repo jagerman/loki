@@ -53,12 +53,12 @@ namespace
   };
 
   #define TEST_ALREADY_GENERATED_COINS(already_generated_coins, expected_reward)                                \
-    m_block_not_too_big = get_base_block_reward(current_block_weight, already_generated_coins, m_block_reward, m_block_reward_unpenalized, hf::hf7,0); \
+    m_block_not_too_big = get_base_block_reward(cryptonote::network_type::MAINNET, current_block_weight, already_generated_coins, m_block_reward, m_block_reward_unpenalized, hf::hf7,0); \
     ASSERT_TRUE(m_block_not_too_big);                                                                           \
     ASSERT_EQ(m_block_reward, expected_reward);
 
   #define TEST_ALREADY_GENERATED_COINS_V2(already_generated_coins, expected_reward, h)                          \
-    m_block_not_too_big = get_base_block_reward(current_block_weight, already_generated_coins, m_block_reward, m_block_reward_unpenalized, hf::hf8,h); \
+    m_block_not_too_big = get_base_block_reward(cryptonote::network_type::MAINNET, current_block_weight, already_generated_coins, m_block_reward, m_block_reward_unpenalized, hf::hf8,h); \
     ASSERT_TRUE(m_block_not_too_big);                                                                           \
     ASSERT_EQ(m_block_reward, expected_reward);
 
@@ -110,13 +110,13 @@ namespace
     m_block_reward_calc_success &= get_oxen_block_reward(current_block_weight, already_generated_coins, hf::hf9_service_nodes, reward_parts_v9, reward_context_v9);
 
     uint64_t reward_v7_orig = 0, reward_unpenalized_unused_;
-    m_block_reward_calc_success &= cryptonote::get_base_block_reward(current_block_weight, already_generated_coins, reward_v7_orig, reward_unpenalized_unused_, hf::hf7, 0);
+    m_block_reward_calc_success &= cryptonote::get_base_block_reward(cryptonote::network_type::MAINNET, current_block_weight, already_generated_coins, reward_v7_orig, reward_unpenalized_unused_, hf::hf7, 0);
 
     uint64_t reward_v8_orig = 0;
-    m_block_reward_calc_success &= cryptonote::get_base_block_reward(current_block_weight, already_generated_coins, reward_v8_orig, reward_unpenalized_unused_, hf::hf8, 0);
+    m_block_reward_calc_success &= cryptonote::get_base_block_reward(cryptonote::network_type::MAINNET, current_block_weight, already_generated_coins, reward_v8_orig, reward_unpenalized_unused_, hf::hf8, 0);
 
     uint64_t reward_v9_orig = 0;
-    m_block_reward_calc_success &= cryptonote::get_base_block_reward(current_block_weight, already_generated_coins, reward_v9_orig, reward_unpenalized_unused_, hf::hf9_service_nodes, 0);
+    m_block_reward_calc_success &= cryptonote::get_base_block_reward(cryptonote::network_type::MAINNET, current_block_weight, already_generated_coins, reward_v9_orig, reward_unpenalized_unused_, hf::hf9_service_nodes, 0);
 
     ASSERT_TRUE(m_block_reward_calc_success);                                                                           \
     ASSERT_EQ(reward_parts_v7.original_base_reward, reward_v7_orig);
@@ -128,18 +128,18 @@ namespace
   // TODO(doyle): The following tests, test using cryptonote::BLOCK_GRANTED_FULL_REWARD_ZONE_V1 which is not relevant to us.
 }
 
-// The HF8-HF14 base reward is computed with doubles, and every node must get exactly the value
-// that x86-64 gets (which the chain was built with).  x87 extended precision (32-bit x86) gets
-// mainnet height 73822 wrong by one atomic unit (which that block only survives because of the
-// one-atomic-unit reward tolerance).
+// The HF8-HF14 base reward on mainnet is exactly what the chain was built with (by double
+// arithmetic on x86-64): 73822 is the one height where that rounded differently from the integer
+// formula, and on x87 (32-bit x86) doubles it would be off by one there.
 TEST(block_reward, unpenalized_formula_v8_exact)
 {
-  EXPECT_EQ(cryptonote::block_reward_unpenalized_formula_v8(73822), 73400232943);
+  EXPECT_EQ(cryptonote::block_reward_unpenalized_formula_v8(cryptonote::network_type::MAINNET, 73822), 73400232943);
 
-  // FNV-1a over the little-endian rewards at every height from HF8 to HF15, as computed on x86-64.
+  // FNV-1a over the little-endian rewards at every height from HF8 to HF15, as the doubles computed
+  // them on x86-64.
   uint64_t hash = 0xcbf29ce484222325;
   for (uint64_t height = 64324; height < 496969; height++) {
-    uint64_t reward = cryptonote::block_reward_unpenalized_formula_v8(height);
+    uint64_t reward = cryptonote::block_reward_unpenalized_formula_v8(cryptonote::network_type::MAINNET, height);
     for (int i = 0; i < 8; i++) {
       hash ^= (reward >> (8 * i)) & 0xff;
       hash *= 0x100000001b3;

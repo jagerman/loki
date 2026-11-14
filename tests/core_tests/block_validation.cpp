@@ -456,7 +456,7 @@ static bool construct_miner_tx_with_extra_output(cryptonote::transaction& tx,
     // This will work, until size of constructed block is less then BLOCK_GRANTED_FULL_REWARD_ZONE
     const auto hard_fork_version = hf::hf7; // NOTE(oxen): We know this test doesn't need the new block reward formula
     uint64_t block_reward, block_reward_unpenalized;
-    if (!get_base_block_reward(0, already_generated_coins, block_reward, block_reward_unpenalized, hf::hf7, 0)) {
+    if (!get_base_block_reward(cryptonote::network_type::FAKECHAIN, 0, already_generated_coins, block_reward, block_reward_unpenalized, hf::hf7, 0)) {
         oxen::log::warning(globallogcat, "Block is too big");
         return false;
     }

@@ -1936,6 +1936,7 @@ bool Blockchain::validate_block_rewards(
     }
 
     oxen_block_reward_context block_reward_context = {};
+    block_reward_context.nettype = m_nettype;
     block_reward_context.fee = fee;
     block_reward_context.height = height;
     if (!calc_batched_governance_reward(height, block_reward_context.batched_governance)) {
@@ -5109,6 +5110,7 @@ byte_and_output_fees Blockchain::get_current_base_fee() const {
     uint64_t base_reward, base_reward_unpenalized;
     // Can't fail: a 1-byte block is never too big
     get_base_block_reward(
+            m_nettype,
             1,
             already_generated_coins,
             base_reward,

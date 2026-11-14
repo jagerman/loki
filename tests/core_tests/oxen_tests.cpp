@@ -839,7 +839,7 @@ bool oxen_core_block_reward_unpenalized_pre_pulse::generate(std::vector<test_eve
     txs.push_back(gen.create_and_add_big_tx(gen.first_miner_, dummy.get_keys().m_account_address, 95000, MK_COINS(5)));
 
   gen.create_and_add_next_block(txs);
-  uint64_t unpenalized_block_reward     = cryptonote::block_reward_unpenalized_formula_v8(gen.height());
+  uint64_t unpenalized_block_reward     = cryptonote::block_reward_unpenalized_formula_v8(cryptonote::network_type::FAKECHAIN, gen.height());
   uint64_t expected_service_node_reward = cryptonote::service_node_reward_formula(unpenalized_block_reward, newest_hf);
 
   oxen_register_callback(events, "check_block_rewards", [unpenalized_block_reward, expected_service_node_reward](cryptonote::core &c, size_t ev_index)
@@ -950,6 +950,7 @@ bool oxen_core_fee_burning::generate(std::vector<test_event_entry>& events)
 
   {
     oxen_block_reward_context ctx{};
+    ctx.nettype = cryptonote::network_type::FAKECHAIN;
     ctx.height = gen.blocks().back().block.get_height();
     ctx.fee = send_fee_burn[0][1] + send_fee_burn[1][1] - send_fee_burn[0][2] - send_fee_burn[1][2];
     block_reward_parts reward_parts;

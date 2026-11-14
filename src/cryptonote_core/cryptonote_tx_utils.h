@@ -167,6 +167,7 @@ struct block_reward_parts {
 
 struct oxen_block_reward_context {
     using portions = uint64_t;
+    network_type nettype;
     uint64_t height;
     uint64_t fee;
     uint64_t batched_governance;  // Optional: 0 hardfork v10, then must be calculated using

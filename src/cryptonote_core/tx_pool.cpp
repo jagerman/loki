@@ -1904,6 +1904,7 @@ bool tx_memory_pool::fill_block_template(
     if (version < feature::ETH_BLS) {
         // NOTE: Calculate base line empty block reward
         oxen_block_reward_context block_reward_context = {};
+        block_reward_context.nettype = m_blockchain.nettype();
         block_reward_context.height = height;
 
         block_reward_parts reward_parts = {};
@@ -1977,6 +1978,7 @@ bool tx_memory_pool::fill_block_template(
 
             // NOTE: Calculate the next block reward for the block producer
             oxen_block_reward_context next_block_reward_context = {};
+            next_block_reward_context.nettype = m_blockchain.nettype();
             next_block_reward_context.height = height;
             next_block_reward_context.fee = raw_fee + meta.fee;
 

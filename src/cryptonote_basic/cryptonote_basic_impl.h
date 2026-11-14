@@ -249,8 +249,12 @@ struct public_integrated_address_outer_blob {
 /* Cryptonote helper functions                                          */
 /************************************************************************/
 uint64_t block_reward_unpenalized_formula_v7(uint64_t already_generated_coins, uint64_t height);
-uint64_t block_reward_unpenalized_formula_v8(uint64_t height);
+// The HF8-HF14 base block reward: 28 + 100 / 2^(height / 64,800) OXEN, with the division by
+// oxen::div_exp2; except, on mainnet, at the heights where the double arithmetic that originally
+// computed it rounded differently (see double_rounding.h).
+uint64_t block_reward_unpenalized_formula_v8(network_type nettype, uint64_t height);
 bool get_base_block_reward(
+        network_type nettype,
         size_t current_block_weight,
         uint64_t already_generated_coins,
         uint64_t& reward,

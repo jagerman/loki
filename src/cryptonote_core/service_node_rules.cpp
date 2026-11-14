@@ -3,15 +3,15 @@
 #include <oxenc/endian.h>
 
 #include <boost/lexical_cast.hpp>
-#include <cfenv>
 #include <limits>
 #include <utility>
 #include <vector>
 
+#include "common/div_exp2.h"
 #include "common/oxen.h"
 #include "common/string_util.h"
 #include "common/uint128.h"
-#include "common/x87_precision.h"
+#include "cryptonote_basic/double_rounding.h"
 #include "cryptonote_basic/hardfork.h"
 #include "cryptonote_config.h"
 #include "network_config/network_config.h"
@@ -143,25 +143,21 @@ uint64_t get_default_staking_requirement(cryptonote::network_type nettype, uint6
         return static_cast<uint64_t>(result);
     }
 
-    uint64_t hardfork_height = 101250;
-    if (height < hardfork_height)
-        height = hardfork_height;
-
-    uint64_t height_adjusted = height - hardfork_height;
+    // From the service node fork to HF13: 10,000 + 35,000 / 2^(h / 129,600) OXEN before HF11, and
+    // 15,000 + 25,007 / 2^(h / 129,600) OXEN from it, h being the height since the fork, with the
+    // division by oxen::div_exp2; except at the heights where the double arithmetic that originally
+    // computed it rounded differently (see double_rounding.h).
+    constexpr uint64_t hardfork_height = 101250;
+    height = std::max(height, hardfork_height);
     const bool hf11 = is_hard_fork_at_least(nettype, hf::hf11_infinite_staking, height);
-    const uint64_t base = (hf11 ? 15000 : 10000) * oxen::COIN;
-    uint64_t variable;
-    std::fesetround(FE_TONEAREST);
-    {
-        oxen::x87_double_precision fp_guard;
-        fp_guard.fence(height_adjusted);
-        variable =
-                ((hf11 ? 25007.0 : 35000.0) * oxen::COIN) / oxen::exp2(height_adjusted / 129600.0);
-        fp_guard.fence(variable);
-    }
-
-    uint64_t result = base + variable;
-    return result;
+    const uint64_t requirement =
+            (hf11 ? 15000 : 10000) * oxen::COIN +
+            oxen::div_exp2((hf11 ? 25007 : 35000) * oxen::COIN, height - hardfork_height, 129600);
+    return double_rounding::rounded_as_doubles(
+            requirement,
+            height,
+            double_rounding::STAKING_REQUIREMENT_ROUNDED_UP,
+            double_rounding::STAKING_REQUIREMENT_ROUNDED_DOWN);
 }
 
 uint64_t portions_to_amount(uint64_t portions, uint64_t staking_requirement) {

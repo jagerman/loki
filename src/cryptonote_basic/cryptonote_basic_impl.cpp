@@ -31,15 +31,14 @@
 
 #include "cryptonote_basic_impl.h"
 
-#include <cfenv>
-
 #include "common/base58.h"
+#include "common/div_exp2.h"
 #include "common/oxen.h"
-#include "common/x87_precision.h"
 #include "crypto/hash.h"
 #include "crypto/int-util.h"
 #include "cryptonote_config.h"
 #include "cryptonote_format_utils.h"
+#include "double_rounding.h"
 #include "logging/oxen_logger.h"
 #include "networks.h"
 #include "serialization/binary_utils.h"
@@ -71,7 +70,6 @@ struct integrated_address {
 /* Cryptonote helper functions                                          */
 /************************************************************************/
 //-----------------------------------------------------------------------------------------------
-// TODO(oxen): Move into oxen_economy, this will require access to oxen::exp2
 uint64_t block_reward_unpenalized_formula_v7(
         uint64_t already_generated_coins, uint64_t /*height*/) {
     uint64_t emission_supply_component =
@@ -86,20 +84,16 @@ uint64_t block_reward_unpenalized_formula_v7(
     return result;
 }
 
-uint64_t block_reward_unpenalized_formula_v8(uint64_t height) {
-    std::fesetround(FE_TONEAREST);
-    uint64_t result;
-    {
-        oxen::x87_double_precision fp_guard;
-        fp_guard.fence(height);
-        result = 28'000'000'000. +
-                 100'000'000'000. / oxen::exp2(height / (720. * 90));  // halve every 90 days.
-        fp_guard.fence(result);
-    }
-    return result;
+uint64_t block_reward_unpenalized_formula_v8(network_type nettype, uint64_t height) {
+    const uint64_t reward = 28 * oxen::COIN + oxen::div_exp2(100 * oxen::COIN, height, 720 * 90);
+    if (nettype != network_type::MAINNET)
+        return reward;
+    return double_rounding::rounded_as_doubles(
+            reward, height, double_rounding::BLOCK_REWARD_V8_ROUNDED_UP);
 }
 
 bool get_base_block_reward(
+        network_type nettype,
         size_t current_block_weight,
         uint64_t already_generated_coins,
         uint64_t& reward,
@@ -115,8 +109,8 @@ bool get_base_block_reward(
 
     uint64_t base_reward = version >= hf::hf17     ? oxen::BLOCK_REWARD_HF17
                          : version >= hf::hf15_ons ? oxen::BLOCK_REWARD_HF15
-                         : version >= hf::hf8      ? block_reward_unpenalized_formula_v8(height)
-                                                   : block_reward_unpenalized_formula_v7(
+                         : version >= hf::hf8 ? block_reward_unpenalized_formula_v8(nettype, height)
+                                              : block_reward_unpenalized_formula_v7(
                                                         already_generated_coins, height);
 
     constexpr uint64_t median_weight = BLOCK_GRANTED_FULL_REWARD_ZONE;

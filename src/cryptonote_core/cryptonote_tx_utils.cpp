@@ -316,6 +316,7 @@ std::pair<bool, uint64_t> construct_miner_tx(
     add_service_node_winner_to_tx_extra(tx.extra, miner_tx_context.block_leader.key);
 
     oxen_block_reward_context block_reward_context = {};
+    block_reward_context.nettype = miner_tx_context.nettype;
     block_reward_context.fee = fee;
     block_reward_context.height = height;
     block_reward_context.block_leader_payouts = miner_tx_context.block_leader.payouts;
@@ -620,6 +621,7 @@ bool get_oxen_block_reward(
     result = {};
     uint64_t base_reward, base_reward_unpenalized;
     if (!get_base_block_reward(
+                oxen_context.nettype,
                 current_block_weight,
                 already_generated_coins,
                 base_reward,
