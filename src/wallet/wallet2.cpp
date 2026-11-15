@@ -1085,73 +1085,70 @@ namespace {
         };
     }
 
-    bool get_pruned_tx(
-            const nlohmann::json& entry, cryptonote::transaction& tx, crypto::hash& tx_hash) {
-        std::string bd;
-
-        // easy case if we have the whole tx
-        if (auto hex_it = entry.find("as_hex");
-            hex_it != entry.end() || (entry.contains("prunable") && entry.contains("pruned"))) {
-            std::string hex_blob;
-            if (hex_it != entry.end())
-                hex_blob = hex_it->get<std::string>();
-            else
-                hex_blob =
-                        entry["pruned"].get<std::string>() + entry["prunable"].get<std::string>();
-
-            if (!oxenc::is_hex(hex_blob)) {
-                log::error(logcat, "Invalid tx data");
-                return false;
-            }
-            bd = oxenc::from_hex(hex_blob);
-            if (!cryptonote::parse_and_validate_tx_from_blob(bd, tx)) {
-                log::error(logcat, "Invalid tx data");
-                return false;
-            }
-            tx_hash = cryptonote::get_transaction_hash(tx);
-            // if the hash was given, check it matches
-            auto tx_hash = entry.value("tx_hash", ""sv);
-            if (!(tx_hash.empty() || tools::hex_guts(tx_hash) == tx_hash)) {
-                log::error(logcat, "Response claims a different hash than the data yields");
-                return false;
-            }
-            return true;
-        }
-        // case of a pruned tx with its prunable data hash
-        if (entry.contains("pruned") && entry.contains("prunable_hash")) {
-            crypto::hash ph;
-            if (!tools::try_load_from_hex_guts(
-                        entry["prunable_hash"].get<std::string_view>(), ph)) {
-                log::error(logcat, "Failed to parse prunable hash");
-                return false;
-            }
-            if (!oxenc::is_hex(entry["pruned"].get<std::string_view>())) {
-                log::error(logcat, "Invalid pruned tx entry");
-                return false;
-            }
-            bd = oxenc::from_hex(entry["pruned"].get<std::string_view>());
-            if (!parse_and_validate_tx_base_from_blob(bd, tx)) {
-                log::error(logcat, "Invalid base tx data");
-                return false;
-            }
-            // only v2 txes can calculate their txid after pruned
-            if (bd[0] > 1) {
-                tx_hash = cryptonote::get_pruned_transaction_hash(tx, ph);
-            } else {
-                // for v1, we trust the dameon
-                if (!tools::try_load_from_hex_guts(
-                            entry["tx_hash"].get<std::string_view>(), tx_hash)) {
-                    log::error(logcat, "Failed to parse tx hash");
-                    return false;
-                }
-            }
-            return true;
-        }
-        return false;
-    }
-
     //-----------------------------------------------------------------
 }  // namespace
+
+bool get_pruned_tx(
+        const nlohmann::json& entry, cryptonote::transaction& tx, crypto::hash& tx_hash) {
+    std::string bd;
+
+    // easy case if we have the whole tx
+    if (auto hex_it = entry.find("as_hex");
+        hex_it != entry.end() || (entry.contains("prunable") && entry.contains("pruned"))) {
+        std::string hex_blob;
+        if (hex_it != entry.end())
+            hex_blob = hex_it->get<std::string>();
+        else
+            hex_blob = entry["pruned"].get<std::string>() + entry["prunable"].get<std::string>();
+
+        if (!oxenc::is_hex(hex_blob)) {
+            log::error(logcat, "Invalid tx data");
+            return false;
+        }
+        bd = oxenc::from_hex(hex_blob);
+        if (!cryptonote::parse_and_validate_tx_from_blob(bd, tx)) {
+            log::error(logcat, "Invalid tx data");
+            return false;
+        }
+        tx_hash = cryptonote::get_transaction_hash(tx);
+        // if the hash was given, check it matches
+        auto claimed_hash = entry.value("tx_hash", ""sv);
+        if (!(claimed_hash.empty() || tools::hex_guts(tx_hash) == claimed_hash)) {
+            log::error(logcat, "Response claims a different hash than the data yields");
+            return false;
+        }
+        return true;
+    }
+    // case of a pruned tx with its prunable data hash
+    if (entry.contains("pruned") && entry.contains("prunable_hash")) {
+        crypto::hash ph;
+        if (!tools::try_load_from_hex_guts(entry["prunable_hash"].get<std::string_view>(), ph)) {
+            log::error(logcat, "Failed to parse prunable hash");
+            return false;
+        }
+        if (!oxenc::is_hex(entry["pruned"].get<std::string_view>())) {
+            log::error(logcat, "Invalid pruned tx entry");
+            return false;
+        }
+        bd = oxenc::from_hex(entry["pruned"].get<std::string_view>());
+        if (!parse_and_validate_tx_base_from_blob(bd, tx)) {
+            log::error(logcat, "Invalid base tx data");
+            return false;
+        }
+        // only v2 txes can calculate their txid after pruned
+        if (bd[0] > 1) {
+            tx_hash = cryptonote::get_pruned_transaction_hash(tx, ph);
+        } else {
+            // for v1, we trust the dameon
+            if (!tools::try_load_from_hex_guts(entry["tx_hash"].get<std::string_view>(), tx_hash)) {
+                log::error(logcat, "Failed to parse tx hash");
+                return false;
+            }
+        }
+        return true;
+    }
+    return false;
+}
 
 const char* wallet2::ERR_MSG_NETWORK_VERSION_QUERY_FAILED =
         tr("Could not query the current network version, try later");

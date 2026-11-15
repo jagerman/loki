@@ -261,6 +261,11 @@ uint64_t sn_rpc_amount(const nlohmann::json& amount);
 // with none listed, as the daemon lists them only for a contributor with an OXEN address.
 const nlohmann::json& sn_locked_contributions(const nlohmann::json& contributor);
 
+// Reads a transaction from a daemon's get_transactions entry into `tx` and its hash into `tx_hash`:
+// from its whole hex (as_hex, or pruned + prunable), checking it against the entry's tx_hash if it
+// has one, or from its pruned part and prunable hash.  Returns false if the entry is unusable.
+bool get_pruned_tx(const nlohmann::json& entry, cryptonote::transaction& tx, crypto::hash& tx_hash);
+
 // The contributions of a get_service_nodes entry's `contributors` that the minimum contribution is
 // computed from: each locked contribution, and each reserved spot not yet contributed in full.
 size_t sn_existing_contributions(const nlohmann::json& contributors);
