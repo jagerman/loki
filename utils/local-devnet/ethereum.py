@@ -110,13 +110,19 @@ def basic_build_tx_params(account: EthLocalAccount, gas=3000000) -> EthTxParams:
     result: EthTxParams = {
         "from":  account.address,
         'gas':   gas,
-        'nonce': web3_client.eth.get_transaction_count(account.address)
+        # Pending, so that transactions sent while anvil isn't mining (see evm_setAutomine) each get
+        # their own nonce
+        'nonce': web3_client.eth.get_transaction_count(account.address, 'pending')
     }
     return result
 
-def submit_unsigned_tx(tx_label: str, account: EthLocalAccount, built_tx: EthTxParams) -> HexBytes:
+def submit_unsigned_tx(tx_label: str, account: EthLocalAccount, built_tx: EthTxParams, wait: bool = True) -> HexBytes:
+    """Signs and sends `built_tx`; unless `wait` is False (for a transaction to be mined later, with
+    anvil's automine off) waits for it to be mined, reporting why if it reverted."""
     signed_tx:  EthSignedTransaction = web3_client.eth.account.sign_transaction(built_tx, private_key=account.key)
     tx_hash:    HexBytes             = web3_client.eth.send_raw_transaction(signed_tx.raw_transaction)
+    if not wait:
+        return tx_hash
     tx_receipt: EthTxReceipt         = web3_client.eth.wait_for_transaction_receipt(tx_hash)
     web3_client.eth.wait_for_transaction_receipt(tx_hash)
 
@@ -172,6 +178,10 @@ def evm_increaseTime(seconds):
 
 def evm_mine():
     web3_client.provider.make_request('evm_mine', [])
+
+def evm_setAutomine(enabled: bool):
+    """With automine off, transactions sent wait to be mined together by the next evm_mine."""
+    web3_client.provider.make_request('evm_setAutomine', [enabled])
 
 # Classes ##########################################################################################
 class SNContribFactoryContract:
@@ -290,13 +300,13 @@ class ERC20Contract:
     def balanceOf(self, address: EthChecksumAddress):
         return self.contract.functions.balanceOf(web3_client.to_checksum_address(address)).call()
 
-    def transfer(self, sender: EthLocalAccount, to: EthChecksumAddress, value: int):
+    def transfer(self, sender: EthLocalAccount, to: EthChecksumAddress, value: int, wait: bool = True):
         unsent_tx = self.contract.functions.transfer(web3_client.to_checksum_address(to), value).build_transaction(basic_build_tx_params(sender))
-        return submit_unsigned_tx("Token transfer", sender, unsent_tx)
+        return submit_unsigned_tx("Token transfer", sender, unsent_tx, wait=wait)
 
-    def approve(self, sender: EthLocalAccount, spender: EthChecksumAddress, value: int):
+    def approve(self, sender: EthLocalAccount, spender: EthChecksumAddress, value: int, wait: bool = True):
         unsent_tx = self.contract.functions.approve(web3_client.to_checksum_address(spender), value).build_transaction(basic_build_tx_params(sender))
-        return submit_unsigned_tx("Token approval", sender, unsent_tx)
+        return submit_unsigned_tx("Token approval", sender, unsent_tx, wait=wait)
 
 def tx_succeeded(tx_hash) -> bool:
     return web3_client.eth.get_transaction_receipt(tx_hash)["status"] == 1
@@ -538,6 +548,31 @@ class SNRewardsContract:
 
     def newToken(self):
         return self.contract.functions.newToken().call()
+
+    def setClaimThreshold(self, token: EthChecksumAddress, limit: int):
+        """The most of `token` claimable per claim cycle (the upgraded contract's)."""
+        unsent_tx = self.contract.functions.setClaimThreshold(web3_client.to_checksum_address(token), limit).build_transaction(basic_build_tx_params(self.hardhat_account0))
+        return submit_unsigned_tx("Set claim threshold", self.hardhat_account0, unsent_tx)
+
+    # The upgraded reward rate pool's currencies (its owner is account 0, as the rewards contract's)
+    def addCurrency(self, token: EthChecksumAddress, rate: int, wait: bool = True):
+        """Adds a currency to the pool at `rate` (a simple annual rate in tenths of a percent)."""
+        unsent_tx = self.foundation_pool_contract.functions.addCurrency(web3_client.to_checksum_address(token), rate).build_transaction(basic_build_tx_params(self.hardhat_account0))
+        return submit_unsigned_tx("Add pool currency", self.hardhat_account0, unsent_tx, wait=wait)
+
+    def setPayoutRate(self, token: EthChecksumAddress, rate: int, wait: bool = True):
+        unsent_tx = self.foundation_pool_contract.functions.setPayoutRate(web3_client.to_checksum_address(token), rate).build_transaction(basic_build_tx_params(self.hardhat_account0))
+        return submit_unsigned_tx("Set pool payout rate", self.hardhat_account0, unsent_tx, wait=wait)
+
+    def depositToPool(self, sender: EthLocalAccount, token: EthChecksumAddress, amount: int, wait: bool = True):
+        """Deposits `amount` of a pool currency from `sender`, who must have approved the pool."""
+        unsent_tx = self.foundation_pool_contract.functions.deposit(web3_client.to_checksum_address(token), amount).build_transaction(basic_build_tx_params(sender))
+        return submit_unsigned_tx("Pool deposit", sender, unsent_tx, wait=wait)
+
+    def poolRewardRate(self, token: EthChecksumAddress):
+        """The pool's current per-block (2 minute) reward of `token`, as oxend reads it."""
+        # (rewardRate() is SESH's)
+        return self.foundation_pool_contract.get_function_by_signature('rewardRate(address)')(web3_client.to_checksum_address(token)).call()
 
     def version(self):
         return self.contract.functions.VERSION().call()

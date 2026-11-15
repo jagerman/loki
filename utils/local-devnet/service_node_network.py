@@ -64,6 +64,8 @@ FOLD_REQUIREMENT    = 25_000 * FOLD_UNIT
 FOLD_CLAIM_LIMIT    = 1_000_000 * FOLD_UNIT
 # oxend's FOLD_EMISSION_FLAT_REWARD: FOLD's fixed emission per block, from the first HF23 block
 FOLD_FLAT_REWARD    = 11_392_116_655_274_550_011
+# The devnet's account 8, which deploys its further fake tokens and does nothing else
+TOKEN_ACCOUNT_KEY   = '0xdbda1821b80551c9d65939329250298aa3472ba22feea921c0cf5d620ea67b97'
 
 # Every node the devnet registers through Oxen (i.e. before the ETH transition) uses the fixed
 # localdev requirement of 100 OXEN.
@@ -538,7 +540,7 @@ class SNNetwork:
     all_nodes: list[Daemon] = []
     wallets                 = []
 
-    def __init__(self, datadir, *, oxen_bin_dir, anvil_path, eth_sn_contracts_dir, sns=12, nodes=3, keep_data_dir=False, start_at_hf20=False, stop_at_hf20=False, exit_tests=True, hf22_height=220, upgraded_contracts_dir=None, hf23_height=300):
+    def __init__(self, datadir, *, oxen_bin_dir, anvil_path, eth_sn_contracts_dir, sns=12, nodes=3, keep_data_dir=False, start_at_hf20=False, stop_at_hf20=False, exit_tests=True, hf22_height=220, upgraded_contracts_dir=None, hf23_height=300, no_pool_rates=False):
         begin_time = time.perf_counter()
         self.checks = []
         self.reports = []
@@ -1050,11 +1052,18 @@ class SNNetwork:
 
         if upgraded_contracts_dir is not None:
             try:
-                self.upgrade_and_cross_hf23(upgraded_contracts_dir=pathlib.Path(upgraded_contracts_dir),
-                                            hf23_height=hf23_height, staker=staker, beneficiary=beneficiary,
-                                            transition_addr=transition_addr, expected_sns=expected_sns)
+                hf23 = self.upgrade_and_cross_hf23(upgraded_contracts_dir=pathlib.Path(upgraded_contracts_dir),
+                                                   hf23_height=hf23_height, staker=staker, beneficiary=beneficiary,
+                                                   transition_addr=transition_addr, expected_sns=expected_sns)
             except Exception:
+                hf23 = None
                 self.check("the contract upgrade and HF23 checks ran to the end", False, traceback.format_exc())
+            if hf23 is not None and not no_pool_rates:
+                try:
+                    self.pool_rates(hf23=hf23, upgraded_contracts_dir=pathlib.Path(upgraded_contracts_dir),
+                                    hf23_height=hf23_height, beneficiary=beneficiary, transition_addr=transition_addr)
+                except Exception:
+                    self.check("the pool rate checks ran to the end", False, traceback.format_exc())
 
         # NOTE: Tests complete
         elapsed_time = time.perf_counter() - begin_time
@@ -1338,6 +1347,7 @@ class SNNetwork:
                                  "active": True, "contributors": True}}
         fees_before = {s['service_node_pubkey']: s['operator_fee'] for s in
                        node.json_rpc("get_service_nodes", fee_fields).json()['result']['service_node_states']}
+        lifetime_before, _ = self.lifetime_rewards(node)
         sampled_at = node.height() - 1
         self.check("the fees before HF23 are those of its last HF22 block", sampled_at == hf23_height - 1,
                    "taken at height {}".format(sampled_at))
@@ -1504,6 +1514,453 @@ class SNNetwork:
         accrued = node.get_accrued_rewards([beneficiary.address], token=sesh)[0]
         self.check("get_accrued_rewards gives amounts in both currencies", set(accrued.amounts) == {sesh, fold_token},
                    json.dumps(accrued.amounts))
+
+        return dict(artifact=artifact, fold=fold, fold_account=fold_account, fold_pk=fold_pk,
+                    lifetime_before=lifetime_before, lifetime_before_height=sampled_at)
+
+    def lifetime_rewards(self, node):
+        """Every wallet's lifetime rewards added up per token (lower-case address), and the top block
+        height they are as of."""
+        while True:
+            top = node.height() - 1
+            balances = node.json_rpc("get_accrued_rewards", {"addresses": []}).json()['result']['balances']
+            if node.height() - 1 == top:
+                break
+        totals = {}
+        for entry in balances:
+            for token, amounts in entry.get('amounts', {}).items():
+                totals[token.lower()] = totals.get(token.lower(), 0) + rpc_amount(amounts.get('lifetime_rewards', 0))
+        return totals, top
+
+    def capture_blocks(self, addresses):
+        """Starts recording, in the background, for each new top block height: the pool rate votes as
+        of it, and the lifetime rewards per token of `addresses`.  Returns the dict (height: that) it
+        fills, and an event that stops it."""
+        snaps = {}
+        stop = threading.Event()
+        node = self.sns[0]
+        def run():
+            while not stop.is_set():
+                try:
+                    top = node.height() - 1
+                    if top not in snaps:
+                        votes = node.json_rpc("get_pool_rate_votes").json()['result']
+                        accrued = node.json_rpc("get_accrued_rewards", {"addresses": addresses}).json()['result']['balances']
+                        if votes.get('height') == top and node.height() - 1 == top:
+                            snaps[top] = {
+                                'votes': votes['votes'],
+                                'lifetime': {e['address'].lower(): {t.lower(): rpc_amount(v.get('lifetime_rewards', 0))
+                                                                    for t, v in e.get('amounts', {}).items()}
+                                             for e in accrued}}
+                except Exception as e:
+                    vprint("block capture: {}".format(e))
+                time.sleep(1)
+        threading.Thread(target=run, daemon=True).start()
+        return snaps, stop
+
+    def start_l2_ticker(self, interval=2):
+        """Mines an L2 block every `interval` seconds, as a live L2 produces them, until the returned
+        event is set.  Anvil otherwise mines only when a transaction arrives, and oxend reads the pool
+        at the start of each slot (every L2_REWARD_POOL_UPDATE_BLOCKS blocks), so a pool change would
+        not reach oxend until enough later blocks existed.  Hold self.l2_lock to keep it from mining."""
+        stop = threading.Event()
+        def run():
+            while not stop.wait(interval):
+                with self.l2_lock:
+                    ethereum.evm_mine()
+        threading.Thread(target=run, daemon=True).start()
+        return stop
+
+    def pool_rates(self, **kwargs):
+        """After HF23, on the upgraded contracts: FOLD and new tokens in the pool, step following, jump
+        votes, a 0-rating, two votes at once, a failing vote, the payment threshold, stranded carry,
+        conservation, a claim of several tokens, and agreement between the nodes."""
+        self.l2_lock = threading.Lock()
+        stop_ticker = self.start_l2_ticker()
+        try:
+            self.pool_rates_checks(**kwargs)
+        finally:
+            stop_ticker.set()
+
+    def pool_rates_checks(self, *, hf23, upgraded_contracts_dir, hf23_height, beneficiary, transition_addr):
+        node = self.sns[0]
+        full = self.nodes[0]
+        sesh = self.sent_contract.contract.address.lower()
+        fold = FOLD_TOKEN.lower()
+        rewards_addr = self.sn_contract.contract.address
+        pool_addr = self.sn_contract.foundation_pool_address
+        fold_account = hf23['fold_account']
+        token_account = ethereum.web3_client.eth.account.from_key(TOKEN_ACCOUNT_KEY)
+        artifact = hf23['artifact']
+        watched = [transition_addr.lower(), beneficiary.address.lower()]
+
+        # The tokens: NEW18 (18 decimals, becomes currency 2), T6 (6 decimals, for the payment
+        # threshold: becomes currency 3), T4 (18 decimals, its vote is made to fail)
+        dest = upgraded_contracts_dir / 'contracts/test/devnet'
+        dest.mkdir(parents=True, exist_ok=True)
+        shutil.copy(pathlib.Path(__file__).resolve().parent / 'contracts/FakeToken.sol', dest / 'FakeToken.sol')
+        env = dict(os.environ, TOKENS=json.dumps([["Fake NEW18", "NEW18", str(100_000_000 * 10**18), 18],
+                                                   ["Fake T6", "T6", str(10**15), 6],
+                                                   ["Fake T4", "T4", str(100_000_000 * 10**18), 18]]))
+        proc = subprocess.run(['npx', 'hardhat', 'run', str(pathlib.Path(__file__).resolve().parent / 'deploy-tokens.js'),
+                               '--network', 'localhost'], cwd=upgraded_contracts_dir, env=env, capture_output=True, text=True, timeout=600)
+        vprint("Token deploy exited with {}:\n{}{}".format(proc.returncode, proc.stdout, proc.stderr))
+        addresses = json.loads(proc.stdout.strip().splitlines()[-1])
+        with open(upgraded_contracts_dir / 'artifacts/contracts/test/devnet/FakeToken.sol/FakeToken.json') as f:
+            fake_json = json.load(f)
+        new18, t6, t4 = (addresses[s].lower() for s in ('NEW18', 'T6', 'T4'))
+        erc20 = {fold: hf23['fold'], new18: ethereum.ERC20Contract(new18, fake_json),
+                 t6: ethereum.ERC20Contract(t6, fake_json), t4: ethereum.ERC20Contract(t4, fake_json)}
+        holder = {fold: fold_account, new18: token_account, t6: token_account, t4: token_account}
+        name = {sesh: "SESH", fold: "FOLD", new18: "NEW18", t6: "T6", t4: "T4"}
+        for token in (fold, new18, t6, t4):
+            erc20[token].approve(holder[token], pool_addr, 2**200)
+        self.report("Tokens: NEW18 {}, T6 {}, T4 {}".format(new18, t6, t4))
+
+        snaps, stop_capture = self.capture_blocks(watched)
+        def votes_for(token, since=0):
+            """Every vote seen for `token` (by txid): its first and last snapshot heights, last
+            record, and the height it passed in, if it did."""
+            seen = {}
+            for h in sorted(snaps):
+                if h < since:
+                    continue
+                for v in snaps[h]['votes']:
+                    if v['token'].lower() != token:
+                        continue
+                    s = seen.setdefault(v['txid'], {'first': h, 'records': {}})
+                    s['last'] = h
+                    s['records'][h] = v
+                    if v.get('passed'):
+                        s['passed'] = h
+            return seen
+        def wait_until(what, cond, timeout=900):
+            expiry = time.time() + timeout
+            while not cond():
+                if time.time() > expiry:
+                    raise AssertionError("timed out waiting for {} (top {})".format(what, node.height() - 1))
+                time.sleep(1)
+        def wait_vote(token, key, since=0):
+            """Waits for a vote for `token` (seen since `since`) to have `key` ('first' or 'passed');
+            returns (txid, record)."""
+            def find():
+                for txid, s in votes_for(token, since).items():
+                    if key in s:
+                        return txid, s
+                return None
+            wait_until("a {} vote ({})".format(name[token], key), lambda: find() is not None)
+            return find()
+
+        # 1. FOLD (already currency 1: a vote from 0) and NEW18 (a creating vote) into the pool in one L2
+        # block.  The pool reads a token's balance, so the deposits are plain transfers, which need no
+        # ordering against addCurrency within the block.
+        p1 = node.height() - 1
+        with self.l2_lock:
+            ethereum.evm_setAutomine(False)
+            txs = [self.sn_contract.addCurrency(FOLD_TOKEN, 1000, wait=False),
+                   self.sn_contract.addCurrency(new18, 1000, wait=False),
+                   erc20[fold].transfer(fold_account, pool_addr, 1_000_000 * 10**18, wait=False),
+                   erc20[new18].transfer(token_account, pool_addr, 1_000_000 * 10**18, wait=False)]
+            ethereum.evm_mine()
+            ethereum.evm_setAutomine(True)
+        receipts = [ethereum.web3_client.eth.wait_for_transaction_receipt(t) for t in txs]
+        self.check("FOLD and NEW18 enter the pool (with their deposits) in the same L2 block",
+                   all(r['status'] == 1 for r in receipts) and len({r['blockNumber'] for r in receipts}) == 1,
+                   "L2 block {}, at height {}; readings FOLD {}, NEW18 {}".format(
+                       receipts[0]['blockNumber'], p1, self.sn_contract.poolRewardRate(FOLD_TOKEN), self.sn_contract.poolRewardRate(new18)))
+        fold_vote, _ = wait_vote(fold, 'first', p1)
+        new18_vote, _ = wait_vote(new18, 'first', p1)
+
+        # T4: into the pool, and once its vote is proposed, back to 0 before the vote can pass
+        self.sn_contract.addCurrency(t4, 1000)
+        erc20[t4].transfer(token_account, pool_addr, 1_000_000 * 10**18)
+        t4_vote, t4_seen = wait_vote(t4, 'first', p1)
+        self.sn_contract.setPayoutRate(t4, 0)
+        t4_undone = node.height() - 1
+
+        # T6: one block's pool reward about a quarter of the 1,000,000-unit payment threshold
+        # (balance * rate * 120 s / (1000 * 1 year) per block, at a rate of 100% a year)
+        t6_deposit = 260_000 * 262_800
+        self.sn_contract.addCurrency(t6, 1000)
+        erc20[t6].transfer(token_account, pool_addr, t6_deposit)
+        t6_vote, _ = wait_vote(t6, 'first', p1)
+
+        # FOLD's and NEW18's votes pass; their payouts start once 15 headers carry the rates
+        _, fold_s = wait_vote(fold, 'passed', p1)
+        _, new18_s = wait_vote(new18, 'passed', p1)
+        n_fold, n_new18 = fold_s['passed'], new18_s['passed']
+        self.wait_for_top(max(n_fold, n_new18) + 17)
+
+        # 2. Step following: advance the pool's clock 8.76 hours, so that each reading drops by 0.1%
+        # (more than a block's step, less than the 0.3% trigger), and mine past the next slot
+        ethereum.evm_increaseTime(31_536)
+        for _ in range(5):
+            ethereum.evm_mine()
+        drain = node.height() - 1
+        fold_reading_after_drain = self.sn_contract.poolRewardRate(FOLD_TOKEN)
+
+        # 3. A jump up: NEW18's pool balance up by half
+        self.sn_contract.depositToPool(token_account, new18, 500_000 * 10**18)
+        jump_vote, _ = wait_vote(new18, 'first', drain)
+
+        # 4. The payment threshold: wait for T6's payouts to have run for a while
+        _, t6_s = wait_vote(t6, 'passed', p1)
+        n_t6 = t6_s['passed']
+        self.wait_for_top(n_t6 + 16 + 14)
+
+        # 5. T6 to 0 (the N, N+1, N+2 timing, then its stranded carry), then back
+        zero_from = node.height() - 1
+        self.sn_contract.setPayoutRate(t6, 0)
+        zero_vote, _ = wait_vote(t6, 'first', zero_from)
+        _, zero_s = wait_vote(t6, 'passed', zero_from)
+        n_zero = zero_s['passed']
+        self.wait_for_top(n_zero + 12)
+        restore_from = node.height() - 1
+        self.sn_contract.setPayoutRate(t6, 1000)
+        restore_vote, _ = wait_vote(t6, 'first', restore_from)
+        _, restore_s = wait_vote(t6, 'passed', restore_from)
+        n_restore = restore_s['passed']
+        _, jump_s = wait_vote(new18, 'passed', drain)
+        n_jump = jump_s['passed']
+        # Past the restored payouts' start and T6's next payment
+        self.wait_for_top(max(n_restore + 16 + 6, n_jump + 17))
+
+        stop_capture.set()
+        lifetime_end, end = self.lifetime_rewards(node)
+        self.sync_nodes(end + 1, timeout=120)
+        self.check("the pool rate scenario ran from height {} to {}".format(p1, end), True,
+                   "FOLD and NEW18 passed at {} and {}, T6 created at {}, NEW18's jump passed at {}, T6 0-rated at {}, "
+                   "restored at {}".format(n_fold, n_new18, n_t6, n_jump, n_zero, n_restore))
+
+        # The headers and block rewards of the whole HF23 part, from the --full-history node
+        headers = {}
+        for lo in range(hf23_height - 16, end + 1, 100):
+            for b in full.json_rpc("get_block_header_by_height", {"heights": list(range(lo, min(lo + 100, end + 1)))}).json()['result']['block_headers']:
+                headers[b['height']] = b
+        def rates(h):
+            return [rpc_amount(r) for r in headers[h].get('l2_rates', [])] if h >= hf23_height else []
+        def rate(h, idx):
+            r = rates(h)
+            return r[idx] if idx < len(r) else 0
+        rewards = {}
+        for h in range(hf23_height - 1, end + 1):
+            r = full.json_rpc("get_block_rewards", {"height": h}).json()['result']
+            rewards[h] = {e['token'].lower(): e for e in r.get('rewards', [])}
+        def reward(h, token, field):
+            return rpc_amount(rewards[h].get(token, {}).get(field, 0))
+        index = {sesh: 0, fold: 1, new18: 2, t6: 3}
+
+        # Currencies: NEW18 is index 2 from the block after its vote, T6 index 3 after its own
+        lengths = {h: len(rates(h)) for h in range(hf23_height, end + 1)}
+        expected_len = {h: 2 + (h > n_new18) + (h > n_t6) for h in lengths}
+        self.check("the header has one rate per currency: NEW18 index 2 from {}, T6 index 3 from {}".format(n_new18 + 1, n_t6 + 1),
+                   lengths == expected_len and n_new18 < n_t6,
+                   "lengths {}".format(sorted(set((l, min(h for h in lengths if lengths[h] == l)) for l in lengths.values()))))
+
+        # Step rule, every block: within a step of the previous rate (the voted rate after a vote
+        # passed); payout = the lowest of the previous 15 headers' rates
+        passed_at = {}
+        for token in (fold, new18, t6, t4):
+            for txid, s in votes_for(token).items():
+                if 'passed' in s:
+                    passed_at[(s['passed'], token)] = rpc_amount(s['records'][s['passed']]['rate'])
+        step_bad, payout_bad = [], []
+        for h in range(hf23_height + 1, end + 1):
+            for token, idx in index.items():
+                if idx >= lengths[h]:
+                    continue
+                prev = passed_at.get((h - 1, token), rate(h - 1, idx))
+                cur = rate(h, idx)
+                if not (prev - prev // 25_000 <= cur <= prev + prev // 50_000):
+                    step_bad.append((h, name[token], prev, cur))
+            for token, idx in index.items():
+                expected = min(rate(k, idx) for k in range(h - 15, h))
+                if reward(h, token, 'pool_reward') != expected:
+                    payout_bad.append((h, name[token], reward(h, token, 'pool_reward'), expected))
+        self.check("every header rate is within a step of the previous rate (the voted rate after a vote)",
+                   not step_bad, "{}".format(step_bad[:5]))
+        self.check("every block's pool reward is the lowest rate of the 15 headers before it",
+                   not payout_bad, "{}".format(payout_bad[:5]))
+
+        # 1. Step following: FOLD moves no faster than a step after the drain, with no vote, and catches up
+        fold_votes = votes_for(fold)
+        down_steps = sum(1 for h in range(drain + 1, end + 1)
+                         if rate(h - 1, 1) - rate(h, 1) == rate(h - 1, 1) // 25_000 and rate(h - 1, 1) // 25_000 > 0)
+        self.check("after the drain FOLD's rate follows the reading by steps, with no vote (one FOLD vote in all)",
+                   len(fold_votes) == 1 and down_steps >= 5 and abs(rate(end, 1) - self.sn_contract.poolRewardRate(FOLD_TOKEN)) <= rate(end, 1) // 25_000 + 1,
+                   "{} full down steps from {}; rate {} at {}, reading {} (just after the drain {})".format(
+                       down_steps, drain, rate(end, 1), end, self.sn_contract.poolRewardRate(FOLD_TOKEN), fold_reading_after_drain))
+
+        # 2. A jump: one proposal, its tally growing, the rate in the next header, the payout after 15
+        def tallies(token, txid):
+            records = votes_for(token)[txid]['records']
+            return [(h, rpc_amount(r['yes']), rpc_amount(r['no'])) for h, r in sorted(records.items())]
+        jt = tallies(new18, jump_vote)
+        new18_votes = votes_for(new18)
+        x_jump = passed_at[(n_jump, new18)]
+        self.check("NEW18's jump: one proposal, its yes votes growing, it passes, the header carries it next, the payout 15 blocks later",
+                   len(new18_votes) == 2 and jt[-1][1] > jt[0][1]
+                   and abs(rate(n_jump + 1, 2) - x_jump) <= x_jump // 25_000
+                   and reward(n_jump + 15, new18, 'pool_reward') < x_jump * 9 // 10
+                   and reward(n_jump + 16, new18, 'pool_reward') >= x_jump - 16 * (x_jump // 25_000),
+                   "proposed at {}, passed at {} ({} to {} yes), x {}; header {} at {}; pool reward {} at {}, {} at {}".format(
+                       jt[0][0], n_jump, jt[0][1], jt[-1][1], x_jump, rate(n_jump + 1, 2), n_jump + 1,
+                       reward(n_jump + 15, new18, 'pool_reward'), n_jump + 15, reward(n_jump + 16, new18, 'pool_reward'), n_jump + 16))
+        x_fold = passed_at[(n_fold, fold)]
+        self.check("FOLD's vote from 0: its pool reward starts once all 15 headers before a block carry the rate",
+                   reward(n_fold + 15, fold, 'pool_reward') == 0 and reward(n_fold + 16, fold, 'pool_reward') > 0
+                   and abs(rate(n_fold + 1, 1) - x_fold) <= x_fold // 25_000,
+                   "passed at {} for {}; header {} at {}; pool reward 0 at {}, {} at {}".format(
+                       n_fold, x_fold, rate(n_fold + 1, 1), n_fold + 1, n_fold + 15, reward(n_fold + 16, fold, 'pool_reward'), n_fold + 16))
+
+        # 3. 0-rating: passes in N, N+1's header is 0, N+1 still pays, N+2 pays nothing
+        self.check("T6 0-rated: the vote passes in block N={}; N+1's header is 0; N+1 still has a pool reward; N+2 has none".format(n_zero),
+                   rate(n_zero + 1, 3) == 0 and reward(n_zero + 1, t6, 'pool_reward') > 0 and reward(n_zero + 2, t6, 'pool_reward') == 0,
+                   "header {} {}; pool reward {} at {}, {} at {}".format(
+                       rate(n_zero, 3), rate(n_zero + 1, 3), reward(n_zero + 1, t6, 'pool_reward'), n_zero + 1,
+                       reward(n_zero + 2, t6, 'pool_reward'), n_zero + 2))
+
+        # 4. Two votes at once, in txid order; one bit per pending vote in every block
+        together = [h for h in sorted(snaps) if {fold_vote, new18_vote} <= {v['txid'] for v in snaps[h]['votes']}]
+        ordered = all([v['txid'] for v in snaps[h]['votes']] == sorted(v['txid'] for v in snaps[h]['votes']) for h in snaps)
+        bits_bad = []
+        for h in sorted(snaps):
+            if h + 1 in headers and h + 1 >= hf23_height:
+                pending = sum(1 for v in snaps[h]['votes'] if not v.get('passed'))
+                bits = headers[h + 1].get('l2_rate_votes', [])
+                if len(bits) != pending:
+                    bits_bad.append((h + 1, len(bits), pending))
+        self.check("FOLD's and NEW18's votes are pending together and both pass; votes are listed in txid order; "
+                   "every block has one rate vote bit per pending vote",
+                   together and ordered and not bits_bad and 'passed' in fold_s and 'passed' in new18_s,
+                   "together at {} heights from {}; bits differ: {}; {} blocks captured".format(
+                       len(together), together[0] if together else None, bits_bad[:5], len(snaps)))
+
+        # 5. The undone vote fails, and T4 never becomes a currency
+        t4_votes = votes_for(t4)
+        t4_rec = t4_votes.get(t4_vote, {})
+        t4_last = t4_rec.get('records', {}).get(t4_rec.get('last'), {})
+        self.check("T4's vote, undone in the pool after it was proposed, gets no votes, fails and is gone",
+                   len(t4_votes) == 1 and 'passed' not in t4_rec and t4_rec.get('last', end) < end
+                   and t4_rec['last'] <= int(t4_last.get('last_height', 0)) and all(l <= 4 for l in lengths.values()),
+                   "proposed at {}, undone at {}, last seen at {} (yes {}, no {}, last height {})".format(
+                       t4_rec.get('first'), t4_undone, t4_rec.get('last'), t4_last.get('yes'), t4_last.get('no'), t4_last.get('last_height')))
+
+        # 7. The payment threshold: T6 pays only once a block's amount reaches 1,000,000
+        start_t6 = n_t6 + 16
+        cycles, pattern_bad, last_pay = [], [], None
+        for h in range(start_t6, n_zero + 1):
+            payout, carried = reward(h, t6, 'block_payout'), reward(h, t6, 'carried')
+            amount = reward(h, t6, 'pool_reward') + reward(h - 1, t6, 'carried')
+            if payout:
+                if amount < 1_000_000 or payout != amount - carried:
+                    pattern_bad.append((h, payout, amount, carried))
+                if last_pay is not None:
+                    cycles.append(h - last_pay)
+                last_pay = h
+            elif amount >= 1_000_000 or carried != amount:
+                pattern_bad.append((h, payout, amount, carried))
+        paying = [h for h in range(start_t6 + 1, n_zero + 1) if reward(h, t6, 'block_payout')]
+        wallet_bad = [h for h in range(start_t6 + 1, n_zero + 1) if h in snaps and h - 1 in snaps
+                      and (snaps[h]['lifetime'].get(watched[0], {}).get(t6, 0) != snaps[h - 1]['lifetime'].get(watched[0], {}).get(t6, 0))
+                          != (h in paying)]
+        self.check("T6 below the payment threshold: nothing paid and the carry growing until a block's amount reaches "
+                   "1,000,000, which pays it all; the wallets change only in those blocks",
+                   not pattern_bad and len(cycles) >= 2 and all(3 <= c <= 5 for c in cycles) and not wallet_bad,
+                   "paying blocks {} (every {} blocks); bad {}; wallets differ at {}".format(paying, cycles, pattern_bad[:3], wallet_bad[:5]))
+
+        # 8. Stranded carry: unchanged while T6's rate is 0, paid with its next payout
+        stranded = reward(n_zero + 2, t6, 'carried')
+        held = all(reward(h, t6, 'carried') == stranded and reward(h, t6, 'block_payout') == 0
+                   for h in range(n_zero + 2, n_restore + 16))
+        first_pay = next((h for h in range(n_restore + 16, end + 1) if reward(h, t6, 'block_payout')), None)
+        self.check("T6's carry is unchanged while its rate is 0 and is paid with its next payout",
+                   held and first_pay is not None and reward(first_pay, t6, 'block_payout') == reward(first_pay, t6, 'pool_reward')
+                   + reward(first_pay - 1, t6, 'carried') - reward(first_pay, t6, 'carried'),
+                   "carry {} from {} to {}; next paid at {}: {}".format(
+                       stranded, n_zero + 2, n_restore + 15, first_pay, reward(first_pay, t6, 'block_payout') if first_pay else None))
+
+        # 9. Dust and conservation, every currency, the whole HF23 part
+        cons_bad = []
+        for token in (sesh, fold, new18, t6):
+            total_payout = total_in = 0
+            for h in range(hf23_height, end + 1):
+                e = rewards[h].get(token)
+                if e is None:
+                    continue
+                prev_carried = reward(h - 1, token, 'carried')
+                expected = reward(h, token, 'pool_reward') + reward(h, token, 'fixed_reward') + prev_carried - reward(h, token, 'carried')
+                if reward(h, token, 'block_payout') != expected:
+                    cons_bad.append((h, name[token], "identity"))
+                total_payout += reward(h, token, 'block_payout')
+                total_in += reward(h, token, 'pool_reward') + reward(h, token, 'fixed_reward')
+            start_carry = reward(hf23_height - 1, token, 'carried')
+            if total_payout + reward(end, token, 'carried') != total_in + start_carry:
+                cons_bad.append((name[token], "sum", total_payout, reward(end, token, 'carried'), total_in, start_carry))
+            gained = lifetime_end.get(token, 0) - hf23['lifetime_before'].get(token, 0)
+            if gained != total_payout:
+                cons_bad.append((name[token], "wallets", gained, total_payout))
+        self.check("every currency, blocks {} to {}: block_payout = pool_reward + fixed_reward + previous carried - carried; "
+                   "the payouts plus the last carry equal the rewards in; the payouts equal the wallets' lifetime rewards gained".format(hf23_height, end),
+                   not cons_bad, "{}".format(cons_bad[:5]))
+
+        # NEW18 balances
+        accrued = node.json_rpc("get_accrued_rewards", {"addresses": watched}).json()['result']['balances']
+        self.check("balances appear in NEW18 and T6", all(new18 in {t.lower() for t in e.get('amounts', {})}
+                                                           and t6 in {t.lower() for t in e.get('amounts', {})} for e in accrued))
+
+        # 10. A claim of every currency: one signed list, ascending by token address
+        resp = node.get_bls_rewards(beneficiary.address)['result']
+        balances = resp.get('balances', [])
+        listed = [(b['token'].lower(), rpc_amount(b['amount'])) for b in balances]
+        blob = b''.join(bytes.fromhex(b['token'][2:]) + rpc_amount(b['amount']).to_bytes(32, 'big') for b in balances)
+        sig = resp.get('signature', '')
+        tx = self.sn_contract.updateRewardsBalances(
+                recipientAddress=beneficiary.address, balances=blob,
+                blsSignature=BLSSignatureParams(sigs0=int(sig[:64], 16), sigs1=int(sig[64:128], 16),
+                                                sigs2=int(sig[128:192], 16), sigs3=int(sig[192:256], 16)),
+                ids=resp.get('non_signer_indices', []))
+        self.check("updateRewardsBalances accepts a claim of {} currencies, listed ascending by token address".format(len(listed)),
+                   ethereum.tx_succeeded(tx) and len(listed) >= 3 and [t for t, _ in listed] == sorted(t for t, _ in listed),
+                   "{}".format([(name.get(t, t), a) for t, a in listed]))
+        unclaimed = {}
+        for token, _ in listed:
+            got, claimed = self.sn_contract.recipientBalances(beneficiary.address, token)
+            unclaimed[token] = got - claimed
+        for token in (new18, t6):
+            self.sn_contract.setClaimThreshold(token, 10**30)
+        sesh_erc20 = ethereum.ERC20Contract(self.sent_contract.contract.address, artifact('MockWOXEN'))
+        for token, amount in unclaimed.items():
+            if token == sesh:
+                sesh_erc20.transfer(self.sn_contract.hardhat_account0, rewards_addr, amount)
+            else:
+                erc20[token].transfer(holder[token], rewards_addr, amount)
+        contracts = {sesh: sesh_erc20, **erc20}
+        before = {t: contracts[t].balanceOf(beneficiary.address) for t in unclaimed}
+        tx = self.sn_contract.claimRewards(beneficiary)
+        paid = {t: contracts[t].balanceOf(beneficiary.address) - before[t] for t in unclaimed}
+        self.check("claimRewards pays every currency's unclaimed rewards (all pool currencies now)",
+                   ethereum.tx_succeeded(tx) and paid == unclaimed,
+                   "paid {} of {}".format({name.get(t, t): v for t, v in paid.items()}, {name.get(t, t): v for t, v in unclaimed.items()}))
+
+        # 11. Every node agrees, at the end
+        for attempt in range(3):
+            top = node.height() - 1
+            self.sync_nodes(top + 1, timeout=60)
+            hashes = {d.json_rpc("get_block_header_by_height", {"height": top}).json()['result']['block_header']['hash'] for d in self.all_nodes}
+            accrued_all = {json.dumps(sorted((e['address'], json.dumps(e.get('amounts'), sort_keys=True)) for e in
+                                             d.json_rpc("get_accrued_rewards", {"addresses": []}).json()['result']['balances']))
+                           for d in self.all_nodes}
+            block_rewards = {json.dumps(d.json_rpc("get_block_rewards", {"height": top}).json()['result'], sort_keys=True) for d in self.all_nodes}
+            if node.height() - 1 == top:
+                break
+        self.check("every node has the same block, accrued rewards and block rewards at height {}".format(top),
+                   len(hashes) == 1 and len(accrued_all) == 1 and len(block_rewards) == 1,
+                   "{} hashes, {} accrued, {} block rewards".format(len(hashes), len(accrued_all), len(block_rewards)))
+
+        self.report("An invalid pool rate vote (0 for a token that isn't a currency) isn't submitted here: making "
+                    "one by hand needs a transaction serializer.  Covered by unit test rate_votes.zero_for_a_new_token "
+                    "(rate_vote_valid, which the mempool uses at tx_pool.cpp, and the block refusal).")
 
     def shutdown(self):
         """Stops every daemon and wallet this network started, and anvil."""
@@ -1673,6 +2130,11 @@ def run():
                                  'the HF22 checks the contracts are upgraded to it, and the network is '
                                  'checked across HF23.',
                             default=None)
+    arg_parser.add_argument('--no-pool-rates',
+                            help='After the HF23 checks, skip the pool rate, vote, new token, threshold and '
+                                 'conservation checks.',
+                            default=False,
+                            action='store_true')
     arg_parser.add_argument('--hf23-height',
                             help='The height of HF23 in localdev\'s hard fork table.',
                             default=300,
@@ -1717,7 +2179,8 @@ def run():
                         exit_tests=not args.no_exit_tests,
                         hf22_height=args.hf22_height,
                         upgraded_contracts_dir=args.upgraded_contracts_dir,
-                        hf23_height=args.hf23_height)
+                        hf23_height=args.hf23_height,
+                        no_pool_rates=args.no_pool_rates)
     else:
         vprint("reusing SNN")
         snn.alice.new_wallet()
