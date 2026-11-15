@@ -778,6 +778,20 @@ bool core::init(
     // Service Nodes
     service_node_list.set_full_history(command_line::get_arg(vm, arg_full_history));
 
+    service_node_list.omq_sn_keys_notifier = [this](bool full,
+                                                    std::vector<std::string> added,
+                                                    std::vector<std::string> removed) {
+        oxenmq::pubkey_set add{
+                std::make_move_iterator(added.begin()), std::make_move_iterator(added.end())};
+        if (full) {
+            m_omq->set_active_sns(std::move(add));
+            return;
+        }
+        oxenmq::pubkey_set remove{
+                std::make_move_iterator(removed.begin()), std::make_move_iterator(removed.end())};
+        m_omq->update_active_sns(std::move(add), std::move(remove));
+    };
+
     // NOTE: Implicit dependency. Service node list needs to be hooked before checkpoints.
     blockchain.hook_blockchain_detached(
             [this](const auto& info) { service_node_list.blockchain_detached(info.height); });
@@ -793,8 +807,6 @@ bool core::init(
     blockchain.hook_blockchain_detached([this](const auto& info) {
         m_quorum_cop.blockchain_detached(info.height, info.by_pop_blocks);
     });
-
-    blockchain.hook_block_post_add([this](const auto&) { update_omq_sns(); });
 
     // Checkpoints
     m_checkpoints_path = m_config_folder / JSON_HASH_FILE_NAME;
@@ -1447,8 +1459,6 @@ void core::init_oxenmq(const boost::program_options::variables_map& vm) {
 }
 
 void core::start_oxenmq() {
-    update_omq_sns();  // Ensure we have SNs set for the current block before starting
-
     if (m_service_node) {
         m_pulse_thread_id = m_omq->add_tagged_thread("pulse");
         m_pulse.init(m_quorumnet_state);
@@ -2660,13 +2670,6 @@ bool core::handle_incoming_block(
 } catch (const std::exception& e) {
     log::error(logcat, "Exception in core::handle_incoming_block(): {}", e.what());
     return false;
-}
-
-void core::update_omq_sns() {
-    // TODO: let callers (e.g. lokinet, ss) subscribe to callbacks when this fires
-    oxenmq::pubkey_set active_sns;
-    service_node_list.copy_x25519_pubkeys(std::inserter(active_sns, active_sns.end()));
-    m_omq->set_active_sns(std::move(active_sns));
 }
 
 static bool check_external_ping(

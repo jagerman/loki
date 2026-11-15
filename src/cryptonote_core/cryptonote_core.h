@@ -301,10 +301,6 @@ class core final {
      */
     bool cleanup_handle_incoming_blocks(bool force_sync = false);
 
-    /// Called (from service_node_quorum_cop) to tell quorumnet that it need to refresh its list of
-    /// active SNs.
-    void update_omq_sns();
-
     /**
      * @brief get the cryptonote protocol instance
      *

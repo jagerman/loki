@@ -56,6 +56,7 @@
 #include "common/guts.h"
 #include "common/i18n.h"
 #include "common/lock.h"
+#include "common/oxen.h"
 #include "common/random.h"
 #include "common/systemd.h"
 #include "common/threadpool.h"
@@ -500,6 +501,7 @@ void service_node_list::init() {
     std::lock_guard lock(m_sn_mutex);
     if (blockchain.get_network_version() < hf::hf9_service_nodes) {
         reset(true);
+        update_omq_sn_keys(nullptr);
         return;
     }
 
@@ -522,6 +524,7 @@ void service_node_list::init() {
     }
 
     verify_rewards_db_values(blockchain, m_state);
+    update_omq_sn_keys(nullptr);
 }
 
 template <std::predicate<const service_node_info&> UnaryPredicate>
@@ -2607,6 +2610,7 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
     bls_map.erase(exit.bls_pubkey);
 
     // NOTE: Remove the node from the staging area (successfully liquidated/exited)
+    note_membership(node->service_node_pubkey);
     recently_removed_nodes.erase(node);
 
     // A exit event does not trigger a swarm update because the node is not in the SNL, it's in a
@@ -3484,7 +3488,8 @@ void service_node_list::block_add(
     if (auto* sql_db = blockchain.maybe_rewards_db())
         sql_db->add_block(block, m_state, result, rescan, blockchain.rewards_write_tx());
 
-    if (mocknet_is_forking(m_state.height)) {
+    const bool mocknet_forking = mocknet_is_forking(m_state.height);
+    if (mocknet_forking) {
         mocknet_inject_nodes(
                 static_cast<uint8_t>(blockchain.nettype()),
                 &m_state,
@@ -3494,6 +3499,11 @@ void service_node_list::block_add(
     if (block.major_version >= hf::hf9_service_nodes && states_in_db() &&
         m_state.height % STATE_SNAPSHOT_INTERVAL == 0)
         store_state_snapshot();
+
+    // Only now that the block is fully added: if it fails, the detach that undoes it gives the
+    // whole set.  (The mocknet's injected nodes aren't in the block's changes.)
+    std::lock_guard lock{m_sn_mutex};
+    update_omq_sn_keys(mocknet_forking ? nullptr : &result.membership);
 }
 
 static boost::random::mt19937_64 quorum_rng(
@@ -4040,8 +4050,10 @@ static void apply_fixups(
                     });
             if (it == state.recently_removed_nodes.end())
                 log::error(logcat, "Did not find expected key '{}' in recently_removed_nodes", key);
-            else
+            else {
+                state.note_membership(key);
                 state.recently_removed_nodes.erase(it);
+            }
         }
 
         // Credit the denied exits, purges and registrations
@@ -4401,8 +4413,18 @@ void service_node_list::state_t::block_updater::apply_hardfork_transitions() {
         print_sns();
         oxen::sesh::transition_context context =
                 oxen::sesh::get_transition_context(nettype, state.height);
+        // The transition rebuilds the registered nodes (leaving the recently removed ones alone),
+        // so every member before it is noted, and a registered node after it that wasn't one of
+        // them wasn't a member before.
+        for (const auto& [pubkey, info] : state.service_nodes_infos)
+            state.note_membership(pubkey);
+        for (const auto& node : state.recently_removed_nodes)
+            state.note_membership(node.service_node_pubkey);
         oxen::sesh::transition(
                 context, state, *rewards_db_ptr, nettype, result, block.tx_hashes.size());
+        if (state.membership_before.map)
+            for (const auto& [pubkey, info] : state.service_nodes_infos)
+                state.membership_before.map->try_emplace(pubkey, false);
         print_sns();
     }
 
@@ -4818,25 +4840,28 @@ block_add_result service_node_list::state_t::update_from_block(
             .hf_version = block.major_version,
     };
 
-    updater.prepare();
-    updater.precompute_pre_block_data();
-    // Generate Pulse Quorum and winner before we make any changes to the state because changing the
-    // height, processing state changes, and so on can affect the block leader and pulse quorums.
-    updater.select_winner_and_pulse_quorum();
-    updater.advance_height();
-    updater.apply_hardfork_transitions();
-    updater.expire_key_images_and_nodes();
-    updater.advance_reward_candidate();
-    // Process any votes to pending eth state changes (this has to be done before we process
-    // transactions, because that might add new unconfirmed txes and make the vote index no longer
-    // match up).
-    updater.tally_l2_votes();
-    // The same goes for pool rate votes.
-    updater.tally_rate_votes();
-    updater.process_transactions();
-    updater.build_post_block_lists();
-    updater.update_swarms();
-    updater.build_quorums();
+    updater.result.membership = track_membership([&] {
+        updater.prepare();
+        updater.precompute_pre_block_data();
+        // Generate Pulse Quorum and winner before we make any changes to the state because changing
+        // the height, processing state changes, and so on can affect the block leader and pulse
+        // quorums.
+        updater.select_winner_and_pulse_quorum();
+        updater.advance_height();
+        updater.apply_hardfork_transitions();
+        updater.expire_key_images_and_nodes();
+        updater.advance_reward_candidate();
+        // Process any votes to pending eth state changes (this has to be done before we process
+        // transactions, because that might add new unconfirmed txes and make the vote index no
+        // longer match up).
+        updater.tally_l2_votes();
+        // The same goes for pool rate votes.
+        updater.tally_rate_votes();
+        updater.process_transactions();
+        updater.build_post_block_lists();
+        updater.update_swarms();
+        updater.build_quorums();
+    });
 
     return std::move(updater.result);
 }
@@ -5195,6 +5220,7 @@ void service_node_list::blockchain_detached(uint64_t height) {
 
     if (rewards)
         rewards->blockchain_detached(m_state.height, blockchain.rewards_write_tx());
+    update_omq_sn_keys(nullptr);
 }
 
 bool service_node_list::before_hf9(uint64_t height) const {
@@ -5259,6 +5285,7 @@ std::optional<uint64_t> service_node_list::restore_stored_state(uint64_t height)
             height);
     if (auto* rewards = blockchain.maybe_rewards_db())
         rewards->blockchain_detached(m_state.height, blockchain.rewards_write_tx());
+    update_omq_sn_keys(nullptr);
     return m_state.height;
 }
 
@@ -6769,6 +6796,61 @@ crypto::public_key service_node_list::get_random_pubkey() {
     return crypto::null<crypto::public_key>;
 }
 
+void service_node_list::update_omq_sn_keys(const membership_changes* changes) {
+    if (!omq_sn_keys_notifier)
+        return;
+    const auto nettype = blockchain.nettype();
+    if (!sn_keys_for_oxenmq(nettype, get_network_version(nettype, m_state.height))) {
+        if (m_omq_sn_keys_given) {
+            log::debug(
+                    logcat,
+                    "Clearing OxenMQ's service node keys at height {}: none are given at this "
+                    "hard fork",
+                    m_state.height);
+            omq_sn_keys_notifier(true, {}, {});
+            m_omq_sn_keys_given = false;
+        }
+        return;
+    }
+
+    auto append_key = [](std::vector<std::string>& keys, const crypto::public_key& pubkey) {
+        if (auto xpk = try_snpk_to_xpk(pubkey))
+            keys.emplace_back(reinterpret_cast<const char*>(xpk->data()), xpk->size());
+    };
+
+    if (!changes || !m_omq_sn_keys_given) {
+        std::vector<std::string> keys;
+        keys.reserve(m_state.service_nodes_infos.size() + m_state.recently_removed_nodes.size());
+        for (const auto& [pubkey, info] : m_state.service_nodes_infos)
+            append_key(keys, pubkey);
+        for (const auto& node : m_state.recently_removed_nodes)
+            append_key(keys, node.service_node_pubkey);
+        log::debug(
+                logcat,
+                "Giving OxenMQ the full list of {} service node keys at height {}",
+                keys.size(),
+                m_state.height);
+        omq_sn_keys_notifier(true, std::move(keys), {});
+        m_omq_sn_keys_given = true;
+        return;
+    }
+
+    if (changes->joined.empty() && changes->left.empty())
+        return;
+    std::vector<std::string> added, removed;
+    for (const auto& pubkey : changes->joined)
+        append_key(added, pubkey);
+    for (const auto& pubkey : changes->left)
+        append_key(removed, pubkey);
+    log::debug(
+            logcat,
+            "Updating OxenMQ's service node keys at height {}: {} added, {} removed",
+            m_state.height,
+            added.size(),
+            removed.size());
+    omq_sn_keys_notifier(false, std::move(added), std::move(removed));
+}
+
 std::string service_node_list::remote_lookup(std::string_view xpk) {
     if (xpk.size() != sizeof(crypto::x25519_public_key))
         return "";
@@ -7047,8 +7129,29 @@ void service_node_list::state_t::initialize_bls_map() {
         bls_map.emplace(it.info.bls_public_key, it.service_node_pubkey);
 }
 
+service_nodes::membership_changes service_node_list::state_t::track_membership(
+        const std::function<void()>& f) {
+    std::unordered_map<crypto::public_key, bool> before;
+    membership_before.map = &before;
+    auto done = oxen::defer([this] { membership_before.map = nullptr; });
+    f();
+    membership_changes changes;
+    for (const auto& [pubkey, was_member] : before)
+        if (bool member = is_member(pubkey); member != was_member)
+            (member ? changes.joined : changes.left).push_back(pubkey);
+    return changes;
+}
+
+bool service_node_list::state_t::is_member(const crypto::public_key& pubkey) const {
+    return service_nodes_infos.count(pubkey) ||
+           std::ranges::any_of(recently_removed_nodes, [&pubkey](const auto& node) {
+               return node.service_node_pubkey == pubkey;
+           });
+}
+
 void service_node_list::state_t::insert_info(
         const crypto::public_key& pubkey, std::shared_ptr<service_node_info>&& info_ptr) {
+    note_membership(pubkey);
     auto& info = service_nodes_infos[pubkey];
     info = std::move(info_ptr);
 
@@ -7061,6 +7164,7 @@ service_nodes_infos_t::iterator service_node_list::state_t::erase_info(
         const service_nodes_infos_t::iterator& it, recently_removed_node::type_t exit_type) {
     ZoneScoped;
     const auto& snpk = it->first;
+    note_membership(snpk);
 
     cryptonote::network_type nettype =
             sn_list ? sn_list->blockchain.nettype() : cryptonote::network_type::FAKECHAIN;

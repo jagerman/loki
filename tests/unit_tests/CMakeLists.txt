@@ -64,6 +64,7 @@ add_executable(unit_tests
   logging.cpp
   lwma_difficulty.cpp
   operator_fee.cpp
+  oxenmq_sn_keys.cpp
   oxen_name_system.cpp
   main.cpp
   median.cpp

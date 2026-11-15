@@ -73,6 +73,18 @@ inline constexpr pulse::bitset_t pulse_validator_bit_mask(size_t num_validators)
     return (pulse::bitset_t{1} << num_validators) - 1;
 }
 
+// Whether OxenMQ is given the service nodes' X25519 keys (those derived from their registration
+// keys, see snpk_to_xpk) at hard fork `hf`.  On mainnet not before HF21: until then a node's
+// primary key could differ from the Ed25519 key it broadcast, so a key derived from the primary key
+// could be the wrong one.  Every other network has them at every hard fork: none of their nodes
+// ever had split keys, and testnet, stagenet and devnet can be rebooted, starting again from an
+// early hard fork with unified keys, where service nodes must be reachable over quorumnet before
+// HF21.
+constexpr bool sn_keys_for_oxenmq(cryptonote::network_type nettype, cryptonote::hf hf) {
+    return nettype != cryptonote::network_type::MAINNET ||
+           hf >= cryptonote::feature::SN_PK_IS_ED25519;
+}
+
 // Service node decommissioning: as service nodes stay up they earn "credits" (measured in blocks)
 // towards a future outage.  A new service node starts out with INITIAL_CREDIT, and then builds up 1
 // block every CREDIT_TIME worth of blocks as long as the service node remains active up to a

@@ -531,7 +531,17 @@ using pubkey_and_sninfo = std::pair<crypto::public_key, std::shared_ptr<const se
 using service_nodes_infos_t =
         std::unordered_map<crypto::public_key, std::shared_ptr<const service_node_info>>;
 
+// The service nodes that joined and left a state: a node is in it from when it is registered until
+// it is finally gone (a contract-era node that is deregistered stays among the recently removed
+// nodes until its exit or purge is processed).
+struct membership_changes {
+    std::vector<crypto::public_key> joined;
+    std::vector<crypto::public_key> left;
+};
+
 struct block_add_result {
+    // The service nodes that joined and left in the block.
+    membership_changes membership;
     // The payable nodes after the block, sorted by pubkey; empty before HF19.
     std::vector<pubkey_and_sninfo> payable_nodes;
     // From HF23, the weights of the payable nodes' wallets in the reward split.
@@ -890,21 +900,6 @@ class service_node_list {
         }
     }
 
-    /// Copies the x25519 pubkeys (as strings) of all registered and recently removed SNs into the
-    /// given output iterator, skipping any pubkey that has none (see try_snpk_to_xpk).
-    template <std::output_iterator<std::string> OutputIt>
-    void copy_x25519_pubkeys(OutputIt out) const {
-        std::lock_guard lock{m_sn_mutex};
-        auto copy = [&out](const crypto::public_key& pk) {
-            if (auto xpk = try_snpk_to_xpk(pk))
-                *out++ = std::string{reinterpret_cast<const char*>(xpk->data()), xpk->size()};
-        };
-        for (const auto& [pk, _ignore] : m_state.service_nodes_infos)
-            copy(pk);
-        for (const auto& node : m_state.recently_removed_nodes)
-            copy(node.service_node_pubkey);
-    }
-
     /// Iterates through `service_node_address`es (pubkeys, ip, port) of all current and expired
     /// (yet to be removed from smart contract) SNs with potentially reachable, known addresses (via
     /// a recently received valid proof), calling the given callback with the address info.  Service
@@ -1007,6 +1002,13 @@ class service_node_list {
 
     std::function<void(const uptime_proof::Proof&, const crypto::x25519_public_key&)>
             snode_addr_change_notifier;
+
+    /// Given the X25519 pubkeys (as strings) of the service nodes that OxenMQ is to treat as
+    /// service nodes: the registered and recently removed nodes, while sn_keys_for_oxenmq allows.
+    /// With `full` set, `added` is the whole set, replacing what OxenMQ had; otherwise `added` and
+    /// `removed` change it.  Called with the SN list lock held.
+    std::function<void(bool full, std::vector<std::string> added, std::vector<std::string> removed)>
+            omq_sn_keys_notifier;
 
     void record_checkpoint_participation(
             crypto::public_key const& pubkey, uint64_t height, bool participated);
@@ -1447,8 +1449,40 @@ class service_node_list {
         // nothing if the feature::ETH_BLS fork hasn't happened for this state height.
         void initialize_bls_map();
 
+        // Runs `f`, which changes this state, returning the service nodes that joined and left it
+        // meanwhile (see membership_changes).
+        membership_changes track_membership(const std::function<void()>& f);
+
+        // Whether the node is registered or recently removed
+        bool is_member(const crypto::public_key& pubkey) const;
+
+        // Records, while track_membership is running, whether the node was a member before this
+        // change, unless an earlier change already recorded it.  Called before anything that can
+        // add or remove the node.
+        void note_membership(const crypto::public_key& pubkey) {
+            if (membership_before.map)
+                membership_before.map->try_emplace(pubkey, is_member(pubkey));
+        }
+
+        // Whether track_membership is running on this state
+        bool tracking_membership() const { return membership_before.map; }
+
       private:
         mutable std::optional<service_nodes::payout> next_block_leader_cache;
+
+        // While track_membership is running, the membership before it of each node that may have
+        // changed.  It points into track_membership's frame, so a copy (or a move) of the state, or
+        // an assignment to it, never has it.
+        struct membership_tracking {
+            std::unordered_map<crypto::public_key, bool>* map = nullptr;
+
+            membership_tracking() = default;
+            membership_tracking(const membership_tracking&) {}
+            membership_tracking& operator=(const membership_tracking&) {
+                map = nullptr;
+                return *this;
+            }
+        } membership_before;
 
         // A V2 or V3 registration, of a node staked in `staking_token` (from HF23)
         confirm_result process_confirmed_registration(
@@ -1606,6 +1640,15 @@ class service_node_list {
     // quorums of the heights before it that a restart from it needs, and deletes the stored
     // states that have dropped out of what is kept.  Only used when states_in_db().
     void store_state_snapshot();
+
+    // Gives OxenMQ (through omq_sn_keys_notifier) the service nodes' keys at m_state: the whole
+    // set if `changes` is null (when m_state has been replaced) or OxenMQ doesn't have them yet,
+    // otherwise those of the nodes in `changes`.  Gives nothing (clearing what OxenMQ has) where
+    // sn_keys_for_oxenmq doesn't allow it.  Requires the SN list lock.
+    void update_omq_sn_keys(const membership_changes* changes);
+
+    // Whether OxenMQ has been given the service nodes' keys (and is kept up to date with them)
+    bool m_omq_sn_keys_given = false;
 
     mutable std::recursive_mutex m_sn_mutex;
     const service_node_keys* m_service_node_keys;
