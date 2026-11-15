@@ -30,6 +30,9 @@ transition_context get_transition_context(network_type net, uint64_t top_block_h
     if (net == cryptonote::network_type::MAINNET) {
         result.staking_requirement = SESH_STAKING_REQUIREMENT;
         result.oxen_staking_requirement = OXEN_STAKING_REQUIREMENT;
+    } else if (net == cryptonote::network_type::LOCALDEV) {
+        result.staking_requirement = SESH_STAKING_REQUIREMENT_LOCALDEV;
+        result.oxen_staking_requirement = OXEN_STAKING_REQUIREMENT_TESTNET;
     } else {
         result.staking_requirement = SESH_STAKING_REQUIREMENT_TESTNET;
         result.oxen_staking_requirement = OXEN_STAKING_REQUIREMENT_TESTNET;
@@ -60,8 +63,16 @@ transition_context get_transition_context(network_type net, uint64_t top_block_h
             result.transition_bonus = &mainnet::transition_bonus;
             break;
 
+        // The local devnet's nodes and wallets, from utils/local-devnet/static-startup
+        case network_type::LOCALDEV:
+            result.addresses = &localdev::addresses;
+            result.proper_ed_keys = &localdev::proper_ed_keys;
+            result.bls_keys = &localdev::bls_keys;
+            result.conv_ratio = localdev::conv_ratio;
+            result.transition_bonus = &localdev::transition_bonus;
+            break;
+
         case network_type::STAGENET: [[fallthrough]];
-        case network_type::LOCALDEV: [[fallthrough]];
         case network_type::FAKECHAIN: [[fallthrough]];
         case network_type::UNDEFINED:
 
