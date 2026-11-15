@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 
+import os
 import sys
 import random
 import requests
@@ -179,7 +180,7 @@ class Daemon(RPCDaemon):
             name=None,
             datadir=None,
             service_node=False,
-            log_level=3,
+            log_level=os.environ.get('OXEND_LOG_LEVEL', 3),
             peers=()):
         self.rpc_port = rpc_port or next_port()
         if name is None:
