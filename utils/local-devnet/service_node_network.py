@@ -1112,15 +1112,24 @@ def run():
     atexit.register(cleanup)
     global snn, verbose
     if not snn:
-        if os.path.isdir(datadirectory+'/') and not args.keep_data_dir:
-            vprint("Removing existing directory at " + datadirectory + "/")
-            shutil.rmtree(datadirectory+'/')
+        if not args.keep_data_dir:
+            if os.path.isdir(datadirectory+'/'):
+                vprint("Removing existing directory at " + datadirectory + "/")
+                shutil.rmtree(datadirectory+'/')
+            # The nodes and wallets start from fixed keys: localdev's HF21 transition data
+            # (src/cryptonote_core/sesh_transition/localdev.cpp) converts the stakes of these
+            # wallets in these nodes, and of no others.
+            # (Only their keys: a wallet's cache belongs to the chain it was made on.)
+            static_startup = pathlib.Path(__file__).resolve().parent / 'static-startup'
+            vprint("Copying {} to {}/".format(static_startup, datadirectory))
+            shutil.copytree(static_startup, datadirectory,
+                            ignore=lambda d, names: [n for n in names if n in ('wallet', 'log.txt')])
         vprint("new SNN")
         snn = SNNetwork(oxen_bin_dir=args.oxen_bin_dir,
                         anvil_path=args.anvil_path,
                         eth_sn_contracts_dir=args.eth_sn_contracts_dir,
                         datadir=datadirectory+'/',
-                        keep_data_dir=args.keep_data_dir,
+                        keep_data_dir=True,
                         start_at_hf20=args.start_at_hf20,
                         stop_at_hf20=args.stop_at_hf20)
     else:
