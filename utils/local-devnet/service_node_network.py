@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 
-from daemons import Daemon, Wallet
+from daemons import Daemon, Wallet, rpc_amount
 import ethereum
 from ethereum import (
     SENTContract,
@@ -767,7 +767,7 @@ class SNNetwork:
 
             for entry in contributors:
                 contributor = ContractServiceNodeContributor(ContractServiceNodeStaker(staker.address, beneficiary.address),
-                                                             int((entry["amount"] / oxen_staking_requirement * contract_staking_requirement)))
+                                                             int((rpc_amount(entry["amount"]) / oxen_staking_requirement * contract_staking_requirement)))
                 # Use the oxen amount proportionally as the SENT amount
                 total_staked += contributor.stakedAmount
                 node.contributors.append(contributor)

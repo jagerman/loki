@@ -41,10 +41,19 @@ class RPCFailed(RuntimeError):
         self.json = json
         super().__init__(self.message)
 
+def rpc_amount(value):
+    """An amount from oxend's RPC: a number, or (for the 128-bit amounts) a "0x" hex string."""
+    return int(value, 16) if isinstance(value, str) else value
+
+
 class AccruedRewards:
     def __init__(self):
         self.address = ""
+        # An OXEN address's accrued batch amount, or an ETH address's claimable amount in the token
+        # asked for
         self.balance = 0
+        # An ETH address's claimable amount by token address (lower case)
+        self.amounts = {}
 
 class RPCDaemon:
     def __init__(self, name):
@@ -304,14 +313,26 @@ class Daemon(RPCDaemon):
     def get_exit_liquidation_request(self, ed25519_pubkey, liquidate=False):
         return self.json_rpc("bls_exit_liquidation_request", {"pubkey": ed25519_pubkey, "liquidate": liquidate}, timeout=1000).json()
 
-    def get_accrued_rewards(self, addresses: list[eth_typing.evm.ChecksumAddress]) -> list[AccruedRewards]:
+    def get_accrued_rewards(self, addresses: list[eth_typing.evm.ChecksumAddress], token=None) -> list[AccruedRewards]:
+        """The accrued rewards of `addresses`.  An ETH address's entry has its values by token; its
+        `balance` is the claimable amount in `token`, which may be omitted while the entry has at
+        most one token (as before HF23, when SESH is the only one)."""
         json                         = self.json_rpc("get_accrued_rewards", {"addresses": addresses}).json()
         balance_array                = json['result']['balances']
         result: list[AccruedRewards] = []
         for entry in balance_array:
             item         = AccruedRewards()
             item.address = entry['address']
-            item.balance = entry['amount']
+            if 'amounts' in entry:
+                item.amounts = {t.lower(): rpc_amount(v['claimable']) for t, v in entry['amounts'].items()}
+                if token is not None:
+                    item.balance = item.amounts.get(token.lower(), 0)
+                elif len(item.amounts) <= 1:
+                    item.balance = next(iter(item.amounts.values()), 0)
+                else:
+                    raise RuntimeError(f"{item.address} has rewards in {len(item.amounts)} tokens; say which")
+            else:
+                item.balance = entry['amount']
             result.append(item)
         return result
 
