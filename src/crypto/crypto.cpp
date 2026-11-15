@@ -181,6 +181,14 @@ bool check_key(const public_key& key) {
     return ge_frombytes_vartime(&point, key.data()) == 0;
 }
 
+std::array<ed25519_public_key, 2> x25519_to_ed25519_candidates(const x25519_public_key& xpk) {
+    std::array<ed25519_public_key, 2> candidates;
+    x25519_pk_to_ed25519_y(candidates[0].data(), xpk.data());
+    candidates[1] = candidates[0];
+    candidates[1][31] |= 0x80;
+    return candidates;
+}
+
 bool secret_key_to_public_key(const secret_key& sec, public_key& pub) {
     ge_p3 point;
     if (sc_check(sec.data()) != 0) {

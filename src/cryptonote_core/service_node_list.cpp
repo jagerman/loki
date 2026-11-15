@@ -273,8 +273,6 @@ missing_quorum::missing_quorum(const crypto::hash& tx, uint64_t block, uint64_t 
         block_height{block},
         quorum_height{quorum} {}
 
-constexpr auto X25519_MAP_PRUNING_INTERVAL = 5min;
-
 // A state change in a block can come from a quorum up to this many blocks back, and so replaying
 // blocks from a stored state needs the quorums of that many heights before it.  (See the longer
 // explanation in process_block.)
@@ -2606,7 +2604,6 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
                     exit_label);
     }
 
-    x25519_map.erase(snpk_to_xpk(node->service_node_pubkey));
     bls_map.erase(exit.bls_pubkey);
 
     // NOTE: Remove the node from the staging area (successfully liquidated/exited)
@@ -3923,21 +3920,23 @@ static void generate_other_quorums(
 static std::unordered_map<crypto::public_key, crypto::x25519_public_key> snpk_xpk_cache;
 static std::mutex snpk_mut;
 
-// Converts an Ed25519 public key to an x25519 pubkey.  Only intended for use with hf >=
-// feature::SN_PK_IS_ED25519 (because before that we don't have a guarantee that a
-// crypto::public_key is actually the correct Ed25519 pubkeys that we want to convert to get the
-// X25519 pubkey).
-crypto::x25519_public_key snpk_to_xpk(const crypto::public_key& snpk, bool already_locked) {
-    std::unique_lock lock{snpk_mut, std::defer_lock};
-    if (!already_locked)
-        lock.lock();
-    auto& xpk = snpk_xpk_cache[snpk];
-    if (!xpk) {
-        if (0 != crypto_sign_ed25519_pk_to_curve25519(xpk.data(), snpk.data()))
-            throw std::runtime_error{
-                    "Unable to convert SN Ed25519 pubkey {} to X25519 pubkey"_format(snpk)};
-    }
+std::optional<crypto::x25519_public_key> try_snpk_to_xpk(const crypto::public_key& snpk) {
+    std::lock_guard lock{snpk_mut};
+    auto [it, inserted] = snpk_xpk_cache.try_emplace(snpk);
+    auto& xpk = it->second;
+    // A key that doesn't convert is cached as a null key (which no valid key converts to)
+    if (inserted && 0 != crypto_sign_ed25519_pk_to_curve25519(xpk.data(), snpk.data()))
+        xpk = crypto::null<crypto::x25519_public_key>;
+    if (!xpk)
+        return std::nullopt;
     return xpk;
+}
+
+crypto::x25519_public_key snpk_to_xpk(const crypto::public_key& snpk) {
+    if (auto xpk = try_snpk_to_xpk(snpk))
+        return *xpk;
+    throw std::runtime_error{
+            "Unable to convert SN Ed25519 pubkey {} to X25519 pubkey"_format(snpk)};
 }
 
 static std::vector<crypto::public_key> get_expired_nodes_for_hf9(
@@ -4645,18 +4644,18 @@ void service_node_list::state_t::block_updater::tally_rate_votes() {
 
 void service_node_list::state_t::block_updater::process_transactions() {
     //
-    // If our x25519/bls maps are empty then try populating it (which only does something if we're
-    // into the unified-pubkey-and-ed-pubkey hardfork).  In normal operation, this only happens once
-    // (for the first post-unified-keys hard fork state block).
+    // If our bls map is empty then try populating it (which only does something if we're into the
+    // BLS hardfork).  In normal operation, this only happens once (for the first post-BLS hard fork
+    // state block).
     //
-    // NOTE: We initialise the XPK map _first_ before processing transactions because if there's a
-    // registration in the block, then that'll seed the XPK map and make the `empty` check fail
-    // hence failing to migrate over all the keys.
+    // NOTE: We initialise the map _first_ before processing transactions because if there's a
+    // registration in the block, then that'll seed the map and make the `empty` check fail hence
+    // failing to migrate over all the keys.
     //
-    TracyCZoneN(init_alt_pk_maps, "Init alt. public key maps", true);
-    if (state.x25519_map.empty() && state.bls_map.empty())
-        state.initialize_alt_pk_maps();
-    TracyCZoneEnd(init_alt_pk_maps);
+    TracyCZoneN(init_bls_map, "Init BLS public key map", true);
+    if (state.bls_map.empty())
+        state.initialize_bls_map();
+    TracyCZoneEnd(init_bls_map);
 
     TracyCZoneN(process_txs_in_block, "Process block TXs", true);
     cryptonote::txtype max_tx_type = cryptonote::transaction::get_max_type_for_hf(hf_version);
@@ -4917,12 +4916,10 @@ block_add_result service_node_list::process_block(
     // NOTE: Store the state into the recent history
     TracyCZoneN(store_state_into_recent, "Store recent state history", true);
     {
-        // NOTE: The copy kept in history leaves out the x25519/BLS lookup maps, which only the
-        // current state needs (and which get rebuilt if a historical state ever becomes current).
-        auto x25519_map = std::exchange(m_state.x25519_map, {});
+        // NOTE: The copy kept in history leaves out the BLS lookup map, which only the current
+        // state needs (and which gets rebuilt if a historical state ever becomes current).
         auto bls_map = std::exchange(m_state.bls_map, {});
         m_transient->state_history.insert(m_transient->state_history.end(), m_state);
-        m_state.x25519_map = std::move(x25519_map);
         m_state.bls_map = std::move(bls_map);
     }
     TracyCZoneEnd(store_state_into_recent);
@@ -5144,7 +5141,7 @@ void service_node_list::blockchain_detached(uint64_t height) {
             auto fwd = std::prev(it.base());
             m_state = std::move(*fwd);
             set.erase(std::next(fwd), set.end());
-            m_state.initialize_alt_pk_maps();
+            m_state.initialize_bls_map();
             cleanup_zombies_from_state();
             restored = true;
             detach_label = " (from recent history)";
@@ -5235,7 +5232,7 @@ bool service_node_list::load_restorable_state(uint64_t height) {
             m_transient->state_history.lower_bound(stored->height),
             m_transient->state_history.end());
     m_state = std::move(*stored);
-    m_state.initialize_alt_pk_maps();
+    m_state.initialize_bls_map();
     cleanup_zombies_from_state();
     return true;
 }
@@ -5978,8 +5975,8 @@ static std::string serialize_snl_directly(Archive& ar, service_node_list::state_
     if (version >= state_version_v2_rate_votes)
         field(ar, "rate_votes", state.rate_votes);
 
-    // NOTE: A deserialized state doesn't get its x25519/BLS lookup maps: only the current state
-    // needs them, so they are only built for a state that becomes the current one.
+    // NOTE: A deserialized state doesn't get its BLS lookup map: only the current state needs it,
+    // so it is only built for a state that becomes the current one.
     if constexpr (Archive::is_deserializer)
         state.version = version;
 
@@ -6457,9 +6454,7 @@ bool service_node_list::state_t::should_keep_info(
 }
 
 bool service_node_list::handle_uptime_proof(
-        std::unique_ptr<uptime_proof::Proof> proof,
-        bool& my_uptime_proof_confirmation,
-        crypto::x25519_public_key& x25519_pkey) {
+        std::unique_ptr<uptime_proof::Proof> proof, bool& my_uptime_proof_confirmation) {
     auto vers = get_network_version_revision(
             blockchain.nettype(), blockchain.get_current_blockchain_height() - 1);
     auto& netconf = get_config(blockchain.nettype());
@@ -6620,7 +6615,7 @@ bool service_node_list::handle_uptime_proof(
     // such that they partake in aggregating a signature to remove themselves from the list. This
     // isn't a problem with just 1 node that exits, but if there were a mass exit of 30% of the
     // network this may cause problems if they don't participate in the BLS aggregation step.
-    auto locks = tools::unique_locks(blockchain, m_sn_mutex, m_x25519_map_mutex);
+    auto locks = tools::unique_locks(blockchain, m_sn_mutex);
     auto pubkey = proof->pubkey();
     auto it = m_state.service_nodes_infos.find(pubkey);
     if (it == m_state.service_nodes_infos.end()) {
@@ -6723,23 +6718,24 @@ void service_node_list::cleanup_proofs() {
     }
 }
 
-crypto::public_key service_node_list::find_public_key(
+crypto::public_key service_node_list::state_t::find_public_key(
         const crypto::x25519_public_key& x25519) const {
-    if (cryptonote::is_hard_fork_at_least(
-                blockchain.nettype(),
-                feature::SN_PK_IS_ED25519,
-                blockchain.get_current_blockchain_height())) {
-        std::lock_guard lock{m_sn_mutex};
-        if (auto it = m_state.x25519_map.find(x25519); it != m_state.x25519_map.end())
-            return it->second;
-
-    } else {
-        // TODO: this can be dropped post-HF21
-        std::shared_lock lock{m_x25519_map_mutex};
-        if (auto it = x25519_to_pub.find(x25519); it != x25519_to_pub.end())
-            return it->second.first;
+    for (const auto& candidate : crypto::x25519_to_ed25519_candidates(x25519)) {
+        crypto::public_key pk;
+        std::memcpy(pk.data(), candidate.data(), sizeof(pk));
+        if (service_nodes_infos.count(pk))
+            return pk;
+        for (const auto& node : recently_removed_nodes)
+            if (node.service_node_pubkey == pk)
+                return pk;
     }
     return crypto::null<crypto::public_key>;
+}
+
+crypto::public_key service_node_list::find_public_key(
+        const crypto::x25519_public_key& x25519) const {
+    std::lock_guard lock{m_sn_mutex};
+    return m_state.find_public_key(x25519);
 }
 
 crypto::public_key service_node_list::state_t::find_public_key(
@@ -6771,20 +6767,6 @@ crypto::public_key service_node_list::get_random_pubkey() {
         return it->first;
     }
     return crypto::null<crypto::public_key>;
-}
-
-// Deprecated: can be remove after HF21
-void service_node_list::initialize_x25519_map() {
-    auto locks = tools::unique_locks(m_sn_mutex, m_x25519_map_mutex);
-
-    auto now = std::time(nullptr);
-    for (const auto& pk_info : m_state.service_nodes_infos) {
-        auto it = proofs.find(pk_info.first);
-        if (it == proofs.end())
-            continue;
-        if (const auto& x2_pk = it->second.pubkey_x25519)
-            x25519_to_pub.emplace(x2_pk, std::make_pair(pk_info.first, now));
-    }
 }
 
 std::string service_node_list::remote_lookup(std::string_view xpk) {
@@ -7052,26 +7034,17 @@ service_node_list::state_t::state_t(service_node_list& snl, state_serialized&& s
     quorums = quorum_for_serialization_to_quorum_manager(state.quorums);
 }
 
-void service_node_list::state_t::initialize_alt_pk_maps() {
-    // Compute the x25519 -> pubkey mappings for this state for post-merged-pubkey hardforks.
-    // (Before that the primary and Ed keys might differ, and we need the Ed key to get the correct
-    // X key, which only happens once we get a proof).
+void service_node_list::state_t::initialize_bls_map() {
     ZoneScoped;
-    assert(x25519_map.empty());
     if (!sn_list ||
         !cryptonote::is_hard_fork_at_least(sn_list->blockchain.nettype(), feature::ETH_BLS, height))
         return;
 
-    std::lock_guard lock{snpk_mut};
-    for (const auto& [snpk, info] : service_nodes_infos) {
-        x25519_map.emplace(snpk_to_xpk(snpk, true), snpk);
+    for (const auto& [snpk, info] : service_nodes_infos)
         bls_map.emplace(info->bls_public_key, snpk);
-    }
 
-    for (const auto& it : recently_removed_nodes) {
-        x25519_map.emplace(snpk_to_xpk(it.service_node_pubkey, true), it.service_node_pubkey);
+    for (const auto& it : recently_removed_nodes)
         bls_map.emplace(it.info.bls_public_key, it.service_node_pubkey);
-    }
 }
 
 void service_node_list::state_t::insert_info(
@@ -7079,11 +7052,9 @@ void service_node_list::state_t::insert_info(
     auto& info = service_nodes_infos[pubkey];
     info = std::move(info_ptr);
 
-    if (sn_list && cryptonote::is_hard_fork_at_least(
-                           sn_list->blockchain.nettype(), feature::SN_PK_IS_ED25519, height)) {
-        x25519_map[snpk_to_xpk(pubkey)] = pubkey;
+    if (sn_list &&
+        cryptonote::is_hard_fork_at_least(sn_list->blockchain.nettype(), feature::ETH_BLS, height))
         bls_map[info->bls_public_key] = pubkey;
-    }
 }
 
 service_nodes_infos_t::iterator service_node_list::state_t::erase_info(
@@ -7102,7 +7073,6 @@ service_nodes_infos_t::iterator service_node_list::state_t::erase_info(
             //
             // If the node has a null bls public key, it is to be purged regardless of 'removed
             // node type' as we have no reason to keep it and no proper way to remove it later.
-            x25519_map.erase(snpk_to_xpk(snpk));
             bls_map.erase(it->second->bls_public_key);
         } else {
             // This is step 1 of removal: we move the SN details from the registered SN list to
@@ -7482,7 +7452,7 @@ bool service_node_list::load(const uint64_t current_height) {
     if (!load_result.success)
         return false;
 
-    m_state.initialize_alt_pk_maps();
+    m_state.initialize_bls_map();
 
     // NOTE: Older versions kept the entire archive in memory and stored it as a single DB blob
     // that was rewritten whenever anything was added to it.  Move it into per-height entries,
@@ -7518,11 +7488,6 @@ bool service_node_list::load(const uint64_t current_height) {
         auto& mine = proofs[m_service_node_keys->pub];
         mine.timestamp = mine.effective_timestamp = 0;
     }
-
-    if (!cryptonote::is_hard_fork_at_least(
-                blockchain.nettype(), feature::SN_PK_IS_ED25519, current_height))
-        initialize_x25519_map();
-    // else the x25519 map is part of state_t
 
     cleanup_zombies_from_state();
 
@@ -7565,8 +7530,7 @@ void service_node_list::cleanup_zombies_from_state() {
                 // it's registered now
                 if (m_state.service_nodes_infos.find(node->service_node_pubkey) ==
                     m_state.service_nodes_infos.end()) {
-                    // NOTE: Remove the x25519/bls lookup entries:
-                    m_state.x25519_map.erase(snpk_to_xpk(node->service_node_pubkey));
+                    // NOTE: Remove the bls lookup entry:
                     m_state.bls_map.erase(node->info.bls_public_key);
                 }
 

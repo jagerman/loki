@@ -40,6 +40,7 @@
 #include "networks.h"
 
 #include <sodium/crypto_generichash.h>
+#include <sodium/crypto_sign.h>
 
 #include <algorithm>
 
@@ -843,4 +844,36 @@ TEST(service_nodes, reward_token_addresses)
   const auto& fakechain = cryptonote::get_config(cryptonote::network_type::FAKECHAIN);
   EXPECT_EQ(fakechain.ETHEREUM_SESH_TOKEN, mainnet.ETHEREUM_SESH_TOKEN);
   EXPECT_EQ(fakechain.ETHEREUM_FOLD_TOKEN, mainnet.ETHEREUM_FOLD_TOKEN);
+}
+
+TEST(service_nodes, find_public_key_by_x25519)
+{
+  using service_nodes::service_node_list;
+
+  // Generates SN pubkeys until there is one with each value of the sign bit
+  auto new_pubkey = [](bool sign_bit) {
+    crypto::public_key pk;
+    crypto::ed25519_secret_key sk;
+    do
+      crypto_sign_ed25519_keypair(pk.data(), sk.data());
+    while (bool(pk[31] & 0x80) != sign_bit);
+    return pk;
+  };
+
+  service_node_list::state_t state{nullptr};
+  const crypto::public_key registered[] = {new_pubkey(false), new_pubkey(true)};
+  const crypto::public_key removed[] = {new_pubkey(false), new_pubkey(true)};
+  for (const auto& pk : registered)
+    state.service_nodes_infos[pk] = std::make_shared<service_nodes::service_node_info>();
+  for (const auto& pk : removed)
+    state.recently_removed_nodes.push_back(
+        service_nodes::service_node_list::recently_removed_node{.service_node_pubkey = pk});
+
+  for (const auto& pk : registered)
+    EXPECT_EQ(state.find_public_key(service_nodes::snpk_to_xpk(pk)), pk);
+  for (const auto& pk : removed)
+    EXPECT_EQ(state.find_public_key(service_nodes::snpk_to_xpk(pk)), pk);
+
+  const auto unknown = new_pubkey(true);
+  EXPECT_EQ(state.find_public_key(service_nodes::snpk_to_xpk(unknown)), crypto::null<crypto::public_key>);
 }

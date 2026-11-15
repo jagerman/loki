@@ -182,6 +182,12 @@ bool check_key(const public_key& key);
  */
 bool secret_key_to_public_key(const secret_key& sec, public_key& pub);
 
+/* The two Ed25519 public keys that convert to the given X25519 public key.  The conversion loses
+ * the sign of the Ed25519 point's x coordinate, so either could be the original: the first has the
+ * sign bit clear, the second has it set.
+ */
+std::array<ed25519_public_key, 2> x25519_to_ed25519_candidates(const x25519_public_key& xpk);
+
 /* To generate an ephemeral key used to send money to:
  * * The sender generates a new key pair, which becomes the transaction key. The public transaction
  * key is included in "extra" field.

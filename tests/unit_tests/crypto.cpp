@@ -28,6 +28,7 @@
 
 #include <cstdint>
 #include <gtest/gtest.h>
+#include <sodium/crypto_sign.h>
 #include <memory>
 #include <sstream>
 #include <string>
@@ -123,4 +124,67 @@ TEST(Crypto, verify_32)
       ASSERT_EQ(!crypto_verify_32(k0, k1), i0 == i1);
     }
   }
+}
+
+TEST(Crypto, x25519_to_ed25519_round_trip) {
+    for (int i = 0; i < 1000; i++) {
+        crypto::ed25519_public_key pk;
+        crypto::ed25519_secret_key sk;
+        crypto_sign_ed25519_keypair(pk.data(), sk.data());
+        crypto::x25519_public_key xpk;
+        ASSERT_EQ(crypto_sign_ed25519_pk_to_curve25519(xpk.data(), pk.data()), 0);
+
+        auto candidates = crypto::x25519_to_ed25519_candidates(xpk);
+        EXPECT_TRUE(candidates[0] == pk || candidates[1] == pk);
+        EXPECT_EQ(candidates[0][31] & 0x80, 0);
+        auto flipped = candidates[0];
+        flipped[31] |= 0x80;
+        EXPECT_EQ(candidates[1], flipped);
+    }
+}
+
+TEST(Crypto, x25519_to_ed25519_vectors) {
+    // Computed independently with plain big-integer arithmetic in Python: y = (u - 1) / (u + 1)
+    // mod 2^255 - 19, with u read little-endian with its top bit ignored, and 1/0 taken as 0.  (u = 9,
+    // the X25519 base point, gives the Ed25519 base point.)  libsession-util's
+    // session::xed25519::pubkey gives the same for each.
+    struct vector {
+        const char* what;
+        std::string_view u;
+        std::string_view y;
+    };
+    const vector vectors[] = {
+            {"u = 0",
+             "0000000000000000000000000000000000000000000000000000000000000000",
+             "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"},
+            {"u = 1",
+             "0100000000000000000000000000000000000000000000000000000000000000",
+             "0000000000000000000000000000000000000000000000000000000000000000"},
+            {"u = 9 (the X25519 base point)",
+             "0900000000000000000000000000000000000000000000000000000000000000",
+             "5866666666666666666666666666666666666666666666666666666666666666"},
+            {"u = 9 with the top bit set",
+             "0900000000000000000000000000000000000000000000000000000000000080",
+             "5866666666666666666666666666666666666666666666666666666666666666"},
+            {"u = p - 1",
+             "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+             "0000000000000000000000000000000000000000000000000000000000000000"},
+            {"u = p + 2 (non-canonical)",
+             "efffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+             "4955555555555555555555555555555555555555555555555555555555555555"},
+            {"arbitrary u",
+             "e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c",
+             "62966d062ebdc2010683a00f23f9d8833d8ae87586dff5dc8baac4b7ffaade22"},
+            {"arbitrary u with the top bit set",
+             "e5210f12786811d3f4b7959d0538ae2c31dbe7106fc03c3efc4cd549c715a4ff",
+             "387c83475eccc07a290dc13bcae8cafc4e296a5c42b5e305f2be2637a9827212"},
+    };
+    for (const auto& v : vectors) {
+        auto candidates =
+                crypto::x25519_to_ed25519_candidates(tools::make_from_hex_guts<crypto::x25519_public_key>(v.u));
+        auto y = tools::make_from_hex_guts<crypto::ed25519_public_key>(v.y);
+        EXPECT_EQ(candidates[0], y) << v.what;
+        y[31] |= 0x80;
+        EXPECT_EQ(candidates[1], y) << v.what;
+    }
 }

@@ -2445,16 +2445,7 @@ bool core::handle_uptime_proof(
     }
 
     proof->sig_ed25519 = tools::make_from_guts<crypto::ed25519_signature>(req.ed_sig);
-    crypto::x25519_public_key x_pkey{};
-    auto pubkey = proof->pubkey();
-    bool result = service_node_list.handle_uptime_proof(
-            std::move(proof), my_uptime_proof_confirmation, x_pkey);
-    if (result && service_node_list.is_active_service_node(pubkey) && x_pkey) {
-        oxenmq::pubkey_set added;
-        added.insert(tools::copy_guts(x_pkey));
-        m_omq->update_active_sns(added, {} /*removed*/);
-    }
-    return result;
+    return service_node_list.handle_uptime_proof(std::move(proof), my_uptime_proof_confirmation);
 }
 //-----------------------------------------------------------------------------------------------
 void core::on_transaction_relayed(const std::string& tx_blob) {
@@ -2674,7 +2665,7 @@ bool core::handle_incoming_block(
 void core::update_omq_sns() {
     // TODO: let callers (e.g. lokinet, ss) subscribe to callbacks when this fires
     oxenmq::pubkey_set active_sns;
-    service_node_list.copy_x25519_pubkeys(std::inserter(active_sns, active_sns.end()), m_nettype);
+    service_node_list.copy_x25519_pubkeys(std::inserter(active_sns, active_sns.end()));
     m_omq->set_active_sns(std::move(active_sns));
 }
 

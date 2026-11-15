@@ -182,4 +182,10 @@ void fe_add(fe h, const fe f, const fe g);
 void fe_tobytes(unsigned char*, const fe);
 void fe_invert(fe out, const fe z);
 
+/* The Ed25519 public key matching the X25519 public key `u_in` (a Montgomery u coordinate): its y
+ * coordinate y = (u - 1) / (u + 1), encoded with the sign bit clear.  The sign of the Ed25519
+ * point's x coordinate is lost in the conversion to X25519, so the key with the sign bit set is
+ * the other candidate.  (The top bit of `u_in` is ignored, as X25519 does.) */
+void x25519_pk_to_ed25519_y(unsigned char* y_out, const unsigned char* u_in);
+
 int ge_p3_is_point_at_infinity(const ge_p3* p);

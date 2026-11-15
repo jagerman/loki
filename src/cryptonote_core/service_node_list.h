@@ -221,8 +221,6 @@ struct proof_info {
     // called).
     // - the second value is true if this proof has updated the contact info for this node (i.e. if
     //   any of edpk/ip/ports have changed).
-    // Note that this does not update the m_x25519_to_pub map if the x25519 key changes (that's the
-    // caller's responsibility).
     std::pair<bool, bool> update(
             uint64_t ts,
             std::unique_ptr<uptime_proof::Proof> new_proof,
@@ -613,7 +611,16 @@ struct payout {
     std::vector<payout_entry> payouts;
 };
 
-crypto::x25519_public_key snpk_to_xpk(const crypto::public_key& snpk, bool _already_locked = false);
+/// Converts a service node's pubkey (its Ed25519 key) to its X25519 pubkey, as used for quorumnet.
+/// The conversions are cached.  try_snpk_to_xpk returns nullopt for a pubkey that isn't a valid
+/// Ed25519 key (as some primary keys from before feature::SN_PK_IS_ED25519, when the primary key
+/// was separate from the Ed25519 key, are not); snpk_to_xpk throws for one.
+///
+/// For a node registered before feature::SN_PK_IS_ED25519 this is the X25519 key of its primary
+/// key, which is not the key that node used then; nothing uses those keys for that part of the
+/// chain.
+std::optional<crypto::x25519_public_key> try_snpk_to_xpk(const crypto::public_key& snpk);
+crypto::x25519_public_key snpk_to_xpk(const crypto::public_key& snpk);
 
 /// Collection of keys used by a service node
 struct service_node_keys {
@@ -769,15 +776,9 @@ class service_node_list {
     void unlock() { m_sn_mutex.unlock(); }
     bool try_lock() { return m_sn_mutex.try_lock(); }
 
-    /// Returns the primary SN pubkey associated with a x25519 pubkey.  Returns a null public key if
-    /// not found.  (Note: this is just looking up the association, not derivation).
-    ///
-    /// As of feature::SN_PK_IS_ED25519 this is looked up in the state and will always be present
-    /// (if the given pubkey actually belongs to an active service node).  Before that HF, the
-    /// pubkey will only be available if a recent proof has been received from the SN.
-    ///
-    /// Note that, as of feature::ETH_BLS, this will return a match for recently removed nodes and
-    /// so a non-null return does not necessarily mean the node is currently registered.
+    /// Returns the primary SN pubkey whose X25519 key (see snpk_to_xpk) is the given x25519 pubkey,
+    /// if that is a registered or recently removed node; otherwise a null public key.  A non-null
+    /// return therefore does not necessarily mean the node is currently registered.
     crypto::public_key find_public_key(const crypto::x25519_public_key& x25519) const;
 
     /// Returns the primary SN pubkey associated with the given BLS pubkey (HF21+).  Returns a null
@@ -796,11 +797,6 @@ class service_node_list {
 
     // Returns a pubkey of a random service node in the service node list
     crypto::public_key get_random_pubkey();
-
-    /// Initializes the x25519 map from current pubkey state; called during initialization.
-    ///
-    /// TODO Deprecated: Can be removed after HF21 (replaced with a map in the state_t object).
-    void initialize_x25519_map();
 
     /// Remote SN lookup address function for OxenMQ: given a string_view of a x25519 pubkey, this
     /// returns that service node's quorumnet contact information, if we have it, else empty string.
@@ -894,25 +890,19 @@ class service_node_list {
         }
     }
 
-    /// Copies x25519 pubkeys (as strings) of all currently registered SNs into the given output
-    /// iterator.  (Before the feature::SN_PK_IS_ED25519 hardfork this only includes SNs with known
-    /// proofs.)
+    /// Copies the x25519 pubkeys (as strings) of all registered and recently removed SNs into the
+    /// given output iterator, skipping any pubkey that has none (see try_snpk_to_xpk).
     template <std::output_iterator<std::string> OutputIt>
-    void copy_x25519_pubkeys(OutputIt out, cryptonote::network_type nettype) const {
+    void copy_x25519_pubkeys(OutputIt out) const {
         std::lock_guard lock{m_sn_mutex};
-        if (cryptonote::is_hard_fork_at_least(
-                    nettype, cryptonote::feature::SN_PK_IS_ED25519, m_state.height)) {
-            for (const auto& [xpk, _ignore] : m_state.x25519_map)
-                *out++ = std::string{reinterpret_cast<const char*>(&xpk), sizeof(xpk)};
-        } else {
-            for (const auto& pk_info : m_state.service_nodes_infos) {
-                auto it = proofs.find(pk_info.first);
-                if (it == proofs.end())
-                    continue;
-                if (const auto& x2_pk = it->second.pubkey_x25519)
-                    *out++ = std::string{reinterpret_cast<const char*>(&x2_pk), sizeof(x2_pk)};
-            }
-        }
+        auto copy = [&out](const crypto::public_key& pk) {
+            if (auto xpk = try_snpk_to_xpk(pk))
+                *out++ = std::string{reinterpret_cast<const char*>(xpk->data()), xpk->size()};
+        };
+        for (const auto& [pk, _ignore] : m_state.service_nodes_infos)
+            copy(pk);
+        for (const auto& node : m_state.recently_removed_nodes)
+            copy(node.service_node_pubkey);
     }
 
     /// Iterates through `service_node_address`es (pubkeys, ip, port) of all current and expired
@@ -1013,9 +1003,7 @@ class service_node_list {
             std::array<uint16_t, 3> lokinet_version) const;
 
     bool handle_uptime_proof(
-            std::unique_ptr<uptime_proof::Proof> proof,
-            bool& my_uptime_proof_confirmation,
-            crypto::x25519_public_key& x25519_pkey);
+            std::unique_ptr<uptime_proof::Proof> proof, bool& my_uptime_proof_confirmation);
 
     std::function<void(const uptime_proof::Proof&, const crypto::x25519_public_key&)>
             snode_addr_change_notifier;
@@ -1212,7 +1200,6 @@ class service_node_list {
         bool only_loaded_quorums{false};
         service_nodes_infos_t service_nodes_infos;
         std::vector<key_image_blacklist_entry> key_image_blacklist;
-        std::unordered_map<crypto::x25519_public_key, crypto::public_key> x25519_map;
         std::unordered_map<eth::bls_public_key, crypto::public_key> bls_map;
         block_height height{0};
         // Mutable because we are allowed to (and need to) change it via std::set iterator:
@@ -1252,7 +1239,7 @@ class service_node_list {
         friend bool operator<(block_height h, const state_t& s) { return h < s.height; }
 
         // Inserts/erase a service node_node_info from service_nodes_infos, with proper updating of
-        // dependent fields (such as x25519_map).
+        // dependent fields (such as bls_map).
         void insert_info(
                 const crypto::public_key& pubkey, std::shared_ptr<service_node_info>&& info_ptr);
 
@@ -1290,6 +1277,11 @@ class service_node_list {
         // here includes both registered SNs and SNs in the recently expired list (i.e. left oxend,
         // but not yet confirmed gone from the contract).
         crypto::public_key find_public_key(const eth::bls_public_key& bls_pubkey) const;
+
+        // Takes an X25519 pubkey, returns the pubkey of the registered or recently removed SN that
+        // it is the X25519 key of (see snpk_to_xpk), otherwise null.  Of the two Ed25519 keys that
+        // convert to it, the one with the sign bit clear is checked first.
+        crypto::public_key find_public_key(const crypto::x25519_public_key& x25519) const;
 
         std::vector<crypto::public_key> get_expired_nodes(
                 cryptonote::BlockchainDB const& db,
@@ -1451,9 +1443,9 @@ class service_node_list {
         // contract staking requirement update).
         uint64_t get_staking_requirement(cryptonote::network_type nettype) const;
 
-        // Rebuilds the x25519_map and bls_map from the list of service nodes and recently removed
-        // nodes.  Does nothing if the feature::ETH_BLS fork hasn't happened for this state height.
-        void initialize_alt_pk_maps();
+        // Rebuilds the bls_map from the list of service nodes and recently removed nodes.  Does
+        // nothing if the feature::ETH_BLS fork hasn't happened for this state height.
+        void initialize_bls_map();
 
       private:
         mutable std::optional<service_nodes::payout> next_block_leader_cache;
@@ -1618,13 +1610,6 @@ class service_node_list {
     mutable std::recursive_mutex m_sn_mutex;
     const service_node_keys* m_service_node_keys;
     bool m_full_history = false;
-    mutable std::shared_mutex m_x25519_map_mutex;
-
-    /// Maps x25519 pubkeys to registration pubkeys + last block seen value (used for expiry)
-    std::unordered_map<crypto::x25519_public_key, std::pair<crypto::public_key, time_t>>
-            x25519_to_pub;
-    std::chrono::system_clock::time_point x25519_map_last_pruned =
-            std::chrono::system_clock::from_time_t(0);
     std::unordered_map<crypto::public_key, proof_info> proofs;
 
     // Internal temporary storage for accelerating the book-keeping of the list that can be
