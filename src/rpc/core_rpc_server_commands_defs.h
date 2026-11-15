@@ -2659,9 +2659,11 @@ struct BLS_EXIT_LIQUIDATION_LIST : PUBLIC {
 ///   can submit to the smart contract (the claimed amount allowed will be this minus any
 ///   previously claimed amounts).
 /// - `height` -- The oxen blockchain height that the rewards have been calculated for
-/// - `signed_message` -- The message that has been signed by the network
-/// - `signature` -- BLS signature of the message
-/// - `signers_bls_pubkeys` -- array of bls pubkeys of the nodes that signed
+/// - `msg_to_sign` -- The message that has been signed by the network
+/// - `signature` -- BLS signature of the message, aggregated from the nodes that signed it
+/// - `aggregate_pubkey` -- the aggregate of the BLS pubkeys of the nodes that signed
+/// - `non_signer_indices` -- the rewards contract's service node IDs of the contract's nodes that
+///   did not sign, as the contract takes them along with the signature
 struct BLS_REWARDS_REQUEST : PUBLIC {
     static constexpr auto names() { return NAMES("bls_rewards_request"); }
 
@@ -2705,9 +2707,13 @@ struct BLS_REWARDS_REQUEST : PUBLIC {
 ///
 /// - `status` -- generic RPC error code; "OK" means the request was successful.
 /// - `bls_pubkey` -- The bls pubkey of the node to exit/liquidate
-/// - `signed_message` -- The message that has been signed by the network
-/// - `signature` -- BLS signature of the message
-/// - `signers_bls_pubkeys` -- array of bls pubkeys of the nodes that signed
+/// - `timestamp` -- the unix timestamp included in the signed message, which the contract requires
+///   to be recent
+/// - `msg_to_sign` -- The message that has been signed by the network
+/// - `signature` -- BLS signature of the message, aggregated from the nodes that signed it
+/// - `aggregate_pubkey` -- the aggregate of the BLS pubkeys of the nodes that signed
+/// - `non_signer_indices` -- the rewards contract's service node IDs of the contract's nodes that
+///   did not sign, as the contract takes them along with the signature
 struct BLS_EXIT_LIQUIDATION_REQUEST : PUBLIC {
     static constexpr auto names() { return NAMES("bls_exit_liquidation_request"); }
 
