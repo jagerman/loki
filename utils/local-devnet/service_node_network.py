@@ -18,6 +18,7 @@ from ethereum import (
 
 import enum
 import json
+import sys
 import sqlite3
 
 import eth_typing.evm
@@ -484,8 +485,9 @@ class SNNetwork:
     all_nodes: list[Daemon] = []
     wallets                 = []
 
-    def __init__(self, datadir, *, oxen_bin_dir, anvil_path, eth_sn_contracts_dir, sns=12, nodes=3, keep_data_dir=False, start_at_hf20=False, stop_at_hf20=False):
+    def __init__(self, datadir, *, oxen_bin_dir, anvil_path, eth_sn_contracts_dir, sns=12, nodes=3, keep_data_dir=False, start_at_hf20=False, stop_at_hf20=False, exit_tests=False, hf22_height=220):
         begin_time = time.perf_counter()
+        self.checks = []
 
         # Setup Ethereum ###########################################################################
         # Setup Anvil, a private Ethereum blockchain (if specified)
@@ -956,13 +958,116 @@ class SNNetwork:
         vprint(f"Waking up after sleeping for {total_sleep_time}s, blockchain height is {self.eth_sns[0].height()}");
 
         # NOTE: Do tests
-        test_bls_claim_rewards(eth_sns=self.eth_sns, sn_contract=self.sn_contract, sent_contract=self.sent_contract, staker=staker, beneficiary=beneficiary);
-        test_sn_exits_by_request_signature_and_liquidation(eth_sns=self.eth_sns, sn_contract=self.sn_contract, staker=staker);
+        transition_addr = "0x" + transition_eth_addr_no_0x
+        rewarded = (transition_addr, beneficiary.address)
+        accrued_before = {r.address.lower(): r.balance for r in self.eth_sns[0].get_accrued_rewards(list(rewarded))}
+        accrued_before_height = self.eth_sns[0].height()
+        try:
+            test_bls_claim_rewards(eth_sns=self.eth_sns, sn_contract=self.sn_contract, sent_contract=self.sent_contract, staker=staker, beneficiary=beneficiary);
+            self.check("claim through the contract with the single-amount signature", True)
+        except AssertionError as e:
+            self.check("claim through the contract with the single-amount signature", False, str(e))
+        if exit_tests:
+            test_sn_exits_by_request_signature_and_liquidation(eth_sns=self.eth_sns, sn_contract=self.sn_contract, staker=staker);
+
+        # The exit tests remove the eth_sns from the network on purpose
+        expected_sns = self.sns + ([] if exit_tests else self.eth_sns)
+        self.check_through_hf22(hf22_height=hf22_height, rewarded=rewarded, accrued_before=accrued_before,
+                                accrued_before_height=accrued_before_height, expected_sns=expected_sns)
 
         # NOTE: Tests complete
         elapsed_time = time.perf_counter() - begin_time
         vprint("Local Devnet SN network setup complete in {}s!".format(elapsed_time))
         vprint("Communicate with daemon on ip: {} port: {}".format(self.sns[0].listen_ip,self.sns[0].rpc_port))
+
+    def check(self, what, ok, detail=""):
+        self.checks.append((what, ok, detail))
+        vprint("CHECK {}: {}{}".format("PASS" if ok else "FAIL", what, " ({})".format(detail) if detail else ""))
+
+    def check_through_hf22(self, *, hf22_height, rewarded, accrued_before, accrued_before_height, expected_sns,
+                           blocks_into_hf22=30, timeout=1800):
+        """Waits for the chain to get `blocks_into_hf22` blocks past HF22, then checks it."""
+        # The first block with 12 active service nodes, and so the first pulse block
+        hf20_height = 170
+        target = hf22_height + blocks_into_hf22
+        node = self.sns[0]
+        vprint("Waiting for height {} ({} blocks into HF22 at {})".format(target, blocks_into_hf22, hf22_height))
+        expiry = time.time() + timeout
+        hf21_block = hf22_block = None
+        while True:
+            h = node.height()
+            # Each era's block, looked at while it is recent (so that its record is still held)
+            if hf21_block is None and h > hf22_height - 10:
+                hf21_block = (hf22_height - 10, node.json_rpc("get_block_rewards", {"height": hf22_height - 10}).json()['result'])
+            if hf22_block is None and h > hf22_height + 10:
+                hf22_block = (hf22_height + 10, node.json_rpc("get_block_rewards", {"height": hf22_height + 10}).json()['result'])
+            if h > target:
+                break
+            if time.time() > expiry:
+                self.check("chain reaches height {}".format(target), False, "stuck at {}".format(h))
+                return
+            time.sleep(2)
+        self.check("chain reaches height {}".format(target), True, "top {}".format(node.height() - 1))
+        self.sync_nodes(target + 1, timeout=120)
+
+        # Pulse blocks all the way: from HF20's block on, every block is made by a pulse quorum (no PoW)
+        headers = node.json_rpc("get_block_header_by_height", {"heights": list(range(hf20_height, target + 1))}).json()['result']['block_headers']
+        pow_blocks = [b['height'] for b in headers if not b.get('pulse', {}).get('validator_bitset')]
+        self.check("every block from {} to {} is a pulse block".format(hf20_height, target), not pow_blocks,
+                   "PoW blocks at {}".format(pow_blocks[:10]) if pow_blocks else "")
+        info = node.json_rpc("get_info").json()['result']
+        self.check("the network is at HF22", info.get('hard_fork') == 22, "hard_fork {}".format(info.get('hard_fork')))
+        sns = node.json_rpc("get_service_nodes", {"fields": {"service_node_pubkey": True, "active": True, "funded": True}}).json()['result']['service_node_states']
+        active = sum(1 for s in sns if s['active'] and s['funded'])
+        self.check("at least 12 active service nodes", active >= 12, "{} active of {}".format(active, len(sns)))
+        active_pks = {s['service_node_pubkey'] for s in sns if s['active'] and s['funded']}
+        missing = [d.name for d in expected_sns if d.get_service_keys().pubkey not in active_pks]
+        self.check("every service node the devnet started is active", not missing,
+                   "not active: {}".format(missing) if missing else "{} nodes".format(len(expected_sns)))
+
+        # Every node on the same chain
+        hashes = {}
+        for d in self.all_nodes:
+            hashes.setdefault(d.json_rpc("get_block_header_by_height", {"height": target}).json()['result']['block_header']['hash'], []).append(d.name)
+        self.check("every node has the same block at height {}".format(target), len(hashes) == 1,
+                   "{} different hashes".format(len(hashes)) if len(hashes) != 1 else "")
+
+        # Rewards accrue for the SESH nodes' addresses
+        after = {r.address.lower(): r.balance for r in node.get_accrued_rewards(list(rewarded))}
+        for addr in rewarded:
+            b, a = accrued_before.get(addr.lower(), 0), after.get(addr.lower(), 0)
+            self.check("rewards accrue to {} from height {} to {}".format(addr, accrued_before_height, target),
+                       a > b, "{} -> {}".format(b, a))
+
+        # get_block_rewards: one SESH entry in each era, with the record while it is held
+        sesh = self.sent_contract.contract.address.lower()
+        for era, got in (("HF21", hf21_block), ("HF22", hf22_block)):
+            if got is None:
+                self.check("get_block_rewards of an {} block".format(era), False, "not queried")
+                continue
+            height, r = got
+            entries = r.get('rewards', [])
+            ok = (len(entries) == 1 and entries[0]['token'].lower() == sesh and 'pool_reward' in entries[0]
+                  and 'fixed_reward' not in entries[0]
+                  and 'block_payout' in entries[0] and entries[0].get('carried') == '0x0')
+            self.check("get_block_rewards of {} block {} is one SESH entry".format(era, height), ok, json.dumps(r))
+
+    def shutdown(self):
+        """Stops every daemon and wallet this network started, and anvil."""
+        for d in self.all_nodes + self.wallets + self.extrawallets:
+            d.stop()
+        if self.anvil is not None:
+            self.anvil.terminate()
+            self.anvil.wait(timeout=10)
+            self.anvil = None
+
+    def finish(self):
+        """Prints the checks' summary; returns True if all passed."""
+        failed = [c for c in self.checks if not c[1]]
+        vprint("RESULT: {} ({} checks, {} failed)".format("PASS" if self.checks and not failed else "FAIL", len(self.checks), len(failed)))
+        for what, ok, detail in self.checks:
+            vprint("  {} {}{}".format("PASS" if ok else "FAIL", what, " ({})".format(detail) if detail else ""), timestamp=False)
+        return bool(self.checks) and not failed
 
     def refresh_wallets(self, *, extra=[]):
         vprint("Refreshing wallets")
@@ -1100,6 +1205,19 @@ def run():
                                   'This is to set the chain up for --start-at-hf20 later.'),
                             default=False,
                             action='store_true')
+    arg_parser.add_argument('--exit-tests',
+                            help='Also run the service node exit and liquidation tests.',
+                            default=False,
+                            action='store_true')
+    arg_parser.add_argument('--hf22-height',
+                            help='The height of HF22 in localdev\'s hard fork table.',
+                            default=220,
+                            type=int)
+    arg_parser.add_argument('--keep-running',
+                            help='Keep the network running after the checks (until Ctrl-C), rather '
+                                 'than stopping it and exiting with their result.',
+                            default=False,
+                            action='store_true')
     args = arg_parser.parse_args()
 
     if args.start_at_hf20 and args.stop_at_hf20:
@@ -1131,7 +1249,9 @@ def run():
                         datadir=datadirectory+'/',
                         keep_data_dir=True,
                         start_at_hf20=args.start_at_hf20,
-                        stop_at_hf20=args.stop_at_hf20)
+                        stop_at_hf20=args.stop_at_hf20,
+                        exit_tests=args.exit_tests,
+                        hf22_height=args.hf22_height)
     else:
         vprint("reusing SNN")
         snn.alice.new_wallet()
@@ -1146,6 +1266,11 @@ def run():
 
         vprint("Alice has new wallet: {}".format(snn.alice.address()))
         vprint("Bob   has new wallet: {}".format(snn.bob.address()))
+
+    passed = snn.finish()
+    if not args.keep_running:
+        snn.shutdown()
+        sys.exit(0 if passed else 1)
 
     input("Use Ctrl-C to exit...")
     loop = asyncio.get_event_loop()
