@@ -181,6 +181,7 @@ class Daemon(RPCDaemon):
             datadir=None,
             service_node=False,
             log_level=os.environ.get('OXEND_LOG_LEVEL', 3),
+            extra_args=(),
             peers=()):
         self.rpc_port = rpc_port or next_port()
         if name is None:
@@ -206,6 +207,7 @@ class Daemon(RPCDaemon):
                 '--quorumnet-port={}'.format(self.qnet_port),
                 '--l2-provider={}'.format("http://127.0.0.1:8545"),
                 '--l2-refresh=1',
+                *extra_args,
                 )
 
         for d in peers:

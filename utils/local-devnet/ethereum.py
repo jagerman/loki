@@ -283,6 +283,24 @@ class SENTContract:
     def balanceOf(self, address: EthChecksumAddress):
         return self.contract.functions.balanceOf(web3_client.to_checksum_address(address)).call()
 
+class ERC20Contract:
+    def __init__(self, address: EthHexAddress, contract_json: dict):
+        self.contract = web3_client.eth.contract(address=web3_client.to_checksum_address(address), abi=contract_json["abi"])
+
+    def balanceOf(self, address: EthChecksumAddress):
+        return self.contract.functions.balanceOf(web3_client.to_checksum_address(address)).call()
+
+    def transfer(self, sender: EthLocalAccount, to: EthChecksumAddress, value: int):
+        unsent_tx = self.contract.functions.transfer(web3_client.to_checksum_address(to), value).build_transaction(basic_build_tx_params(sender))
+        return submit_unsigned_tx("Token transfer", sender, unsent_tx)
+
+    def approve(self, sender: EthLocalAccount, spender: EthChecksumAddress, value: int):
+        unsent_tx = self.contract.functions.approve(web3_client.to_checksum_address(spender), value).build_transaction(basic_build_tx_params(sender))
+        return submit_unsigned_tx("Token approval", sender, unsent_tx)
+
+def tx_succeeded(tx_hash) -> bool:
+    return web3_client.eth.get_transaction_receipt(tx_hash)["status"] == 1
+
 class SNRewardsContract:
     def __init__(self,
                  sn_rewards_json:       dict,
@@ -325,6 +343,22 @@ class SNRewardsContract:
         # arbitrarily high to ensure we never hit that scenario.
         self.setSignatureExpiry(60*60*10)
 
+    def use_abi(self, sn_rewards_json: dict, reward_rate_pool_json: dict):
+        """Talks to the same contracts through the given ABIs (after the proxies are upgraded)."""
+        self.contract = web3_client.eth.contract(address=self.contract.address, abi=sn_rewards_json["abi"])
+        self.foundation_pool_contract = web3_client.eth.contract(address=self.foundation_pool_address, abi=reward_rate_pool_json["abi"])
+
+    def pause(self):
+        unsent_tx = self.contract.functions.pause().build_transaction(basic_build_tx_params(self.hardhat_account0))
+        return submit_unsigned_tx("Pause SN rewards", self.hardhat_account0, unsent_tx)
+
+    def unpause(self):
+        unsent_tx = self.contract.functions.unpause().build_transaction(basic_build_tx_params(self.hardhat_account0))
+        return submit_unsigned_tx("Unpause SN rewards", self.hardhat_account0, unsent_tx)
+
+    def paused(self):
+        return self.contract.functions.paused().call()
+
     def start(self):
         unsent_tx = self.contract.functions.start().build_transaction(basic_build_tx_params(self.hardhat_account0))
         submit_unsigned_tx("Start SN rewards", self.hardhat_account0, unsent_tx);
@@ -359,6 +393,21 @@ class SNRewardsContract:
         ).build_transaction(basic_build_tx_params(sender))
         tx_hash = submit_unsigned_tx("Add BLS public key", sender, unsent_tx)
         return tx_hash
+
+    def addBLSPublicKeyNewToken(self,
+                                sender:       EthLocalAccount,
+                                key:          BLSPubkey,
+                                sig:          BLSSignatureParams,
+                                params:       ServiceNodeParams,
+                                contributors: list[ContractServiceNodeContributor]):
+        """A registration staked in the new token (the upgraded contract's)."""
+        unsent_tx = self.contract.functions.addBLSPublicKeyNewToken(
+            (key.X, key.Y),
+            (sig.sigs0, sig.sigs1, sig.sigs2, sig.sigs3),
+            (params.serviceNodePubkey, params.serviceNodeSignature1, params.serviceNodeSignature2, params.fee),
+            [((c.staker.addr, c.staker.beneficiary), c.stakedAmount) for c in contributors]
+        ).build_transaction(basic_build_tx_params(sender))
+        return submit_unsigned_tx("Add BLS public key (new token)", sender, unsent_tx)
 
     def initiateExitBLSPublicKey(self, serviceNodeID: int):
         unsent_tx = self.contract.functions.initiateExitBLSPublicKey(serviceNodeID).build_transaction(basic_build_tx_params(self.hardhat_account0))
@@ -458,10 +507,50 @@ class SNRewardsContract:
         return tx_hash
 
 
+    def updateRewardsBalances(self,
+                              recipientAddress: EthChecksumAddress,
+                              balances:         bytes,
+                              blsSignature:     BLSSignatureParams,
+                              ids:              list[int]):
+        """The upgraded contract's per-currency update: `balances` is each currency's token address
+        and lifetime balance (20 and 32 bytes), ascending by token address."""
+        unsent_tx = self.contract.functions.updateRewardsBalances(
+            recipientAddress,
+            balances,
+            (blsSignature.sigs0, blsSignature.sigs1, blsSignature.sigs2, blsSignature.sigs3),
+            ids
+        ).build_transaction(basic_build_tx_params(self.hardhat_account0))
+        return submit_unsigned_tx("Update rewards balances", self.hardhat_account0, unsent_tx)
+
     def claimRewards(self, account: EthLocalAccount):
-        unsent_tx = self.contract.functions.claimRewards().build_transaction(basic_build_tx_params(account=account, gas=2000000))
+        # (The upgraded contract also has claimRewards(uint256))
+        unsent_tx = self.contract.get_function_by_signature('claimRewards()')().build_transaction(basic_build_tx_params(account=account, gas=2000000))
         tx_hash   = submit_unsigned_tx("Claim rewards", account, unsent_tx)
         return tx_hash
+
+    def claimTokenRewards(self, account: EthLocalAccount, token: EthChecksumAddress):
+        unsent_tx = self.contract.functions.claimTokenRewards(web3_client.to_checksum_address(token)).build_transaction(basic_build_tx_params(account=account, gas=2000000))
+        return submit_unsigned_tx("Claim token rewards", account, unsent_tx)
+
+    def recipientBalances(self, address: EthChecksumAddress, token: EthChecksumAddress):
+        """The upgraded contract's (rewards, claimed) of `address` in `token`."""
+        return self.contract.functions.recipientBalances(web3_client.to_checksum_address(address), web3_client.to_checksum_address(token)).call()
+
+    def newToken(self):
+        return self.contract.functions.newToken().call()
+
+    def version(self):
+        return self.contract.functions.VERSION().call()
+
+    def bls_keys(self):
+        """The BLS pubkeys (hex) of every node in the contract."""
+        keys = set()
+        service_node_id = self.contract.functions.serviceNodes(0).call()[0]
+        while service_node_id != 0:
+            service_node = self.contract.functions.serviceNodes(service_node_id).call()
+            keys.add(hex(service_node[3][0])[2:].zfill(64) + hex(service_node[3][1])[2:].zfill(64))
+            service_node_id = service_node[0]
+        return keys
 
     def setSignatureExpiry(self, duration_s: int):
         unsent_tx = self.contract.functions.setSignatureExpiry(duration_s).build_transaction(basic_build_tx_params(account=self.hardhat_account0))
