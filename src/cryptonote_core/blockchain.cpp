@@ -4099,8 +4099,8 @@ std::unordered_map<eth::bls_public_key, bool> Blockchain::get_removable_nodes() 
             "registrations",
             n_post_unconf,
             n_contract,
-            n_post_reg - n_contract,
-            n_post_unconf - n_post_reg);
+            n_contract - n_post_reg,
+            n_post_reg - n_post_unconf);
     log::debug(
             logcat, "Total removable node count: {} ({} liquidatable)", result.size(), liq_count);
 
