@@ -147,6 +147,7 @@ static constexpr std::array local_devnet_hard_forks = {
         hard_fork{hf::hf19_reward_batching, 0, 47, 1716310019},
         hard_fork{hf::hf20_eth_transition, 0, 170, 1716310020},
         hard_fork{hf::hf21_eth, 0, 171, 1716310020},
+        hard_fork{hf::hf22_eth_fixup, 0, 220, 1716310022},
 };
 
 static constexpr std::array stagenet_hard_forks = {
