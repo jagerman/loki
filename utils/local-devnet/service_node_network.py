@@ -157,6 +157,22 @@ def test_bls_claim_rewards(eth_sns:       list[Daemon],
     vprint(vars(rewards_response))
     assert rewards_response.balance == 0, "Staker's rewards amount ({}) should be 0 because funds are being paid out to the beneficiary".format(rewards_response.balance)
 
+def open_rewards_db(datadir):
+    """Opens (read-only) the database holding a node's rewards tables: the blockchain database
+    (oxen.db) when the chain is stored in SQLite, otherwise sqlite.db."""
+    for name in ('oxen.db', 'sqlite.db'):
+        path = os.path.join(datadir, name)
+        if not os.path.isfile(path):
+            continue
+        db = sqlite3.connect('file:{}?mode=ro'.format(path), uri=True)
+        try:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'delayed_payments'").fetchone():
+                return db, path
+        except sqlite3.DatabaseError:
+            pass
+        db.close()
+    raise RuntimeError("no rewards database in {}".format(datadir))
+
 def test_sn_exits_by_request_signature_and_liquidation(eth_sns: list[Daemon], sn_contract: SNRewardsContract, staker: eth_account.signers.local.LocalAccount):
     # Make a list of all the nodes, shuffle them and select 3 to exit (exit w/ wait time,
     # exit with signature and liquidate).
@@ -331,9 +347,8 @@ def test_sn_exits_by_request_signature_and_liquidation(eth_sns: list[Daemon], sn
         ethereum.evm_mine();
 
     #  Open SQL DB to monitor delayed payments table ###########################################
-    sql_path   = eth_sns[0].datadir + '/sqlite.db'
+    sql, sql_path = open_rewards_db(eth_sns[0].datadir)
     vprint("Reading SQL DB at {}".format(os.path.abspath(sql_path)))
-    sql        = sqlite3.connect(sql_path)
     sql_cursor = sql.cursor();
 
     vprint(f"Sleeping until dereg stake is confirmed into SQL DB")
