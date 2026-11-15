@@ -12,18 +12,24 @@
 #include <utility>
 
 #include "common/format.h"
+#include "common/meta.h"
 #include "crypto/cleared.h"
 
 namespace tools {
 
+// (Not is_instantiation_of: std::span's extent is a non-type template parameter.)
 template <typename T>
 constexpr bool is_span = false;
 template <typename T, size_t E>
 constexpr bool is_span<std::span<T, E>> = true;
 
+// Views, spans and pointers are trivially copyable, but their own bytes are a handle to some data:
+// passing one where its data was meant would take the handle's bytes (its pointer and length), so
+// they are refused.
 template <typename T>
 concept safe_to_memcpy =
-        (std::is_trivially_copyable_v<T> || crypto::is_byte_spannable<T>) && !is_span<T>;
+        (std::is_trivially_copyable_v<T> || crypto::is_byte_spannable<T>) && !is_span<T> &&
+        !is_instantiation_of<std::basic_string_view, T> && !std::is_pointer_v<T>;
 
 template <typename T>
 concept byte_spannable = std::convertible_to<T, std::span<const typename T::value_type>> &&

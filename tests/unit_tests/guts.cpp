@@ -3,6 +3,7 @@
 #define _GLIBCXX_ASSERTIONS 1
 
 #include "common/guts.h"
+#include "crypto/hash.h"
 
 #include <gtest/gtest.h>
 
@@ -30,3 +31,14 @@ TEST(guts, span_guts_wider_elements) {
             ::testing::ExitedWithCode(0),
             "");
 }
+
+// A view, span or pointer is a handle to some data, whose own bytes the guts functions would take in
+// place of the data's, so they don't accept one.
+static_assert(!tools::safe_to_memcpy<std::string_view>);
+static_assert(!tools::safe_to_memcpy<std::basic_string_view<unsigned char>>);
+static_assert(!tools::safe_to_memcpy<std::span<const std::byte>>);
+static_assert(!tools::safe_to_memcpy<std::span<const char, 16>>);
+static_assert(!tools::safe_to_memcpy<const char*>);
+static_assert(!tools::safe_to_memcpy<uint64_t*>);
+static_assert(tools::safe_to_memcpy<uint64_t>);
+static_assert(tools::safe_to_memcpy<crypto::hash>);
