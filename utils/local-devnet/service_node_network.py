@@ -35,6 +35,7 @@ import subprocess
 import atexit
 import concurrent.futures
 import random
+import threading
 from typing import List
 
 datadirectory="testdata"
@@ -173,7 +174,14 @@ def open_rewards_db(datadir):
         db.close()
     raise RuntimeError("no rewards database in {}".format(datadir))
 
-def test_sn_exits_by_request_signature_and_liquidation(eth_sns: list[Daemon], sn_contract: SNRewardsContract, staker: eth_account.signers.local.LocalAccount):
+def test_sn_exits_by_request_signature_and_liquidation(eth_sns: list[Daemon], sn_contract: SNRewardsContract, staker: eth_account.signers.local.LocalAccount, check, timeout=900):
+    """Exits three of `eth_sns` (by signature, by liquidation and after the wait time), calling
+    `check` as each stage passes; an AssertionError says which stage failed.  Returns the exited
+    nodes."""
+    expiry = time.time() + timeout
+    def not_expired(what):
+        assert time.time() < expiry, "timed out waiting for {}".format(what)
+
     # Make a list of all the nodes, shuffle them and select 3 to exit (exit w/ wait time,
     # exit with signature and liquidate).
     sn_to_exit_indexes = []
@@ -235,16 +243,19 @@ def test_sn_exits_by_request_signature_and_liquidation(eth_sns: list[Daemon], sn
             if unlocks_confirmed_count >= len(SNExitMode):
                 break
 
+        not_expired("the exit requests to be confirmed on Oxen")
         total_sleep_time += sleep_time
         time.sleep(sleep_time)
 
     vprint(f"Waking up after sleeping for {total_sleep_time}s, blockchain height is {eth_sns[0].height()}, the latest requested unlock height is {max_requested_unlock_height}")
+    check("voluntary exit requests confirmed on Oxen", True, "unlock by height {}".format(max_requested_unlock_height))
 
     # Sleep until we reach the desired unlock height ###########################################
     vprint(f"Sleeping again until height {max_requested_unlock_height + 1} where all nodes are unlocked")
     total_sleep_time = 0
     while current_height <= max_requested_unlock_height + 1:
         current_height = eth_sns[0].height()
+        not_expired("the unlock height")
         total_sleep_time += sleep_time
         time.sleep(sleep_time)
     vprint(f"Waking up after sleeping for {total_sleep_time}s, blockchain height is {eth_sns[0].height()}, unlocks are complete")
@@ -286,8 +297,9 @@ def test_sn_exits_by_request_signature_and_liquidation(eth_sns: list[Daemon], sn
             vprint("Node count in contract after exit with signature, {} SNs (was {})".format(contract_sn_count_after, contract_sn_count_before))
 
             zero_account = "0x0000000000000000000000000000000000000000";
-            assert sn_contract.serviceNodes(sn_to_exit_contract_id).operator == zero_account
-            assert contract_sn_count_after  == contract_sn_count_before - 1
+            assert sn_contract.serviceNodes(sn_to_exit_contract_id).operator == zero_account, "exit by signature did not remove the node from the contract"
+            assert contract_sn_count_after  == contract_sn_count_before - 1, "exit by signature: {} nodes in the contract (was {})".format(contract_sn_count_after, contract_sn_count_before)
+            check("exit by signature", True, "{} nodes in the contract (was {})".format(contract_sn_count_after, contract_sn_count_before))
 
         elif mode == SNExitMode.Liquidation:
             # This node has initiated a voluntary leave, however if the node does not leave
@@ -302,6 +314,7 @@ def test_sn_exits_by_request_signature_and_liquidation(eth_sns: list[Daemon], sn
             total_sleep_time = 0
             sleep_time       = 8
             while eth_sns[0].height() < target_height:
+                not_expired("the liquidation height")
                 total_sleep_time += sleep_time
                 time.sleep(sleep_time)
             vprint(f"Waking up after sleeping for {total_sleep_time}s, blockchain height is {eth_sns[0].height()}")
@@ -339,8 +352,9 @@ def test_sn_exits_by_request_signature_and_liquidation(eth_sns: list[Daemon], sn
             vprint("Node count in contract after liquidation, {} SNs (was {})".format(contract_sn_count_after, contract_sn_count_before))
 
             zero_account = "0x0000000000000000000000000000000000000000";
-            assert sn_contract.serviceNodes(sn_to_exit_contract_id).operator == zero_account
-            assert contract_sn_count_after  == contract_sn_count_before - 1
+            assert sn_contract.serviceNodes(sn_to_exit_contract_id).operator == zero_account, "liquidation did not remove the node from the contract"
+            assert contract_sn_count_after  == contract_sn_count_before - 1, "liquidation: {} nodes in the contract (was {})".format(contract_sn_count_after, contract_sn_count_before)
+            check("liquidation", True, "{} nodes in the contract (was {})".format(contract_sn_count_after, contract_sn_count_before))
 
         # Advance the Arbitrum blockchain so that Oxen witnesses it (remember that Oxen lags
         # behind the tip for safety! In localdev this is configured to 1 block of lag).
@@ -360,6 +374,7 @@ def test_sn_exits_by_request_signature_and_liquidation(eth_sns: list[Daemon], sn
     delayed_payment_last_payout_height     = 0 # The latest payout  height in the DB detected
     delayed_payment_last_height            = 0 # The latest [entry] height in the DB detected
     while True:
+        not_expired("the deregistration's delayed payment")
         total_sleep_time += sleep_time
         time.sleep(sleep_time)
 
@@ -389,6 +404,7 @@ def test_sn_exits_by_request_signature_and_liquidation(eth_sns: list[Daemon], sn
             # than mainnet.
             delayed_payment_block_delay = delayed_payment_last_payout_height - delayed_payment_last_height
             assert delayed_payment_block_delay > 0, "Delayed payment for deregistration must be greater than 0 blocks, payout height: {}, height: {}".format(delayed_payment_last_payout_height, delayed_payment_last_height)
+            check("the liquidated node's stake is a delayed payment", True, "from height {} to {}".format(delayed_payment_last_height, delayed_payment_last_payout_height))
             break
 
     # Pop blocks to a height such that (delayed_payments_last_height <= x <= delayed_payment_last_payout_height)
@@ -414,6 +430,7 @@ def test_sn_exits_by_request_signature_and_liquidation(eth_sns: list[Daemon], sn
     row_result           = sql_cursor.execute("SELECT MAX(height) FROM rewards_snapshot_heights").fetchone()
     sql_db_height        = row_result[0] if row_result and row_result[0] is not None else 0
     assert sql_db_height <= eth_sns[0].height() - 1, "Expected rewards snapshots above the popped height to be undone; newest is {}, Oxen block index is {}".format(sql_db_height, eth_sns[0].height() - 1)
+    check("pop_blocks undoes the delayed payment and the rewards snapshots", True)
 
     # Verify that deregistration stake is claimable ############################################
     vprint(f"Sleeping until dereg stake is unlocked, blockchain height is {eth_sns[0].height()} (after popping, we will resync the chain)")
@@ -435,6 +452,7 @@ def test_sn_exits_by_request_signature_and_liquidation(eth_sns: list[Daemon], sn
     vprint("Expecting between {} and {} $SENT to be returned to {}".format(staker_lowerbound_returned_stake, staker_upperbound_returned_stake, staker.address))
     sns0_height = 0
     while True:
+        not_expired("the exited stake to be returned")
         total_sleep_time += sleep_time
         time.sleep(sleep_time)
 
@@ -458,6 +476,7 @@ def test_sn_exits_by_request_signature_and_liquidation(eth_sns: list[Daemon], sn
 
         if change_in_balance >= staker_lowerbound_returned_stake and change_in_balance <= staker_upperbound_returned_stake:
             vprint("Staking address had a stake-like in balance")
+            check("the exited stake is returned to the staker", True, "{} at height {}".format(change_in_balance, curr_height))
             break
 
     vprint(f"Waking up after sleeping for {total_sleep_time}s, blockchain height is {eth_sns[0].height()}")
@@ -489,18 +508,21 @@ def test_sn_exits_by_request_signature_and_liquidation(eth_sns: list[Daemon], sn
             vprint("Node count in contract after wait time exit, {} SNs (was {})".format(contract_sn_count_after, contract_sn_count_before))
 
             zero_account = "0x0000000000000000000000000000000000000000";
-            assert sn_contract.serviceNodes(sn_to_exit_contract_id).operator == zero_account
-            assert contract_sn_count_after  == contract_sn_count_before - 1
+            assert sn_contract.serviceNodes(sn_to_exit_contract_id).operator == zero_account, "exit after the wait time did not remove the node from the contract"
+            assert contract_sn_count_after  == contract_sn_count_before - 1, "exit after the wait time: {} nodes in the contract (was {})".format(contract_sn_count_after, contract_sn_count_before)
+            check("exit after the wait time", True, "{} nodes in the contract (was {})".format(contract_sn_count_after, contract_sn_count_before))
 
             # Advance the Arbitrum blockchain so that Oxen witnesses it (remember that Oxen lags
             # behind the tip for safety! In localdev this is configured to 1 block of lag).
             ethereum.evm_mine();
 
+    return [eth_sns[i] for i in sn_to_exit_indexes]
+
 class SNNetwork:
     all_nodes: list[Daemon] = []
     wallets                 = []
 
-    def __init__(self, datadir, *, oxen_bin_dir, anvil_path, eth_sn_contracts_dir, sns=12, nodes=3, keep_data_dir=False, start_at_hf20=False, stop_at_hf20=False, exit_tests=False, hf22_height=220):
+    def __init__(self, datadir, *, oxen_bin_dir, anvil_path, eth_sn_contracts_dir, sns=12, nodes=3, keep_data_dir=False, start_at_hf20=False, stop_at_hf20=False, exit_tests=True, hf22_height=220):
         begin_time = time.perf_counter()
         self.checks = []
 
@@ -977,18 +999,28 @@ class SNNetwork:
         rewarded = (transition_addr, beneficiary.address)
         accrued_before = {r.address.lower(): r.balance for r in self.eth_sns[0].get_accrued_rewards(list(rewarded))}
         accrued_before_height = self.eth_sns[0].height()
+        # Taken in the background because the exit tests can still be running when these blocks
+        # go by, and a block's record of its payout is only held while the block is recent
+        block_rewards = self.capture_block_rewards({"HF21": hf22_height - 10, "HF22": hf22_height + 10})
         try:
             test_bls_claim_rewards(eth_sns=self.eth_sns, sn_contract=self.sn_contract, sent_contract=self.sent_contract, staker=staker, beneficiary=beneficiary);
             self.check("claim through the contract with the single-amount signature", True)
         except AssertionError as e:
             self.check("claim through the contract with the single-amount signature", False, str(e))
+        expected_sns = self.sns + self.eth_sns
         if exit_tests:
-            test_sn_exits_by_request_signature_and_liquidation(eth_sns=self.eth_sns, sn_contract=self.sn_contract, staker=staker);
+            try:
+                exited = test_sn_exits_by_request_signature_and_liquidation(eth_sns=self.eth_sns, sn_contract=self.sn_contract, staker=staker, check=self.check)
+                expected_sns = [d for d in expected_sns if d not in exited]
+                self.check("service node exits finished before HF22 ends", self.sns[0].height() <= hf22_height + 30,
+                           "at height {}".format(self.sns[0].height()))
+            except AssertionError as e:
+                self.check("service node exits", False, str(e))
+                expected_sns = self.sns
 
-        # The exit tests remove the eth_sns from the network on purpose
-        expected_sns = self.sns + ([] if exit_tests else self.eth_sns)
         self.check_through_hf22(hf22_height=hf22_height, rewarded=rewarded, accrued_before=accrued_before,
-                                accrued_before_height=accrued_before_height, expected_sns=expected_sns)
+                                accrued_before_height=accrued_before_height, expected_sns=expected_sns,
+                                block_rewards=block_rewards)
 
         # NOTE: Tests complete
         elapsed_time = time.perf_counter() - begin_time
@@ -999,8 +1031,27 @@ class SNNetwork:
         self.checks.append((what, ok, detail))
         vprint("CHECK {}: {}{}".format("PASS" if ok else "FAIL", what, " ({})".format(detail) if detail else ""))
 
+    def capture_block_rewards(self, heights):
+        """Starts recording, in the background, get_block_rewards of each of `heights` (a dict of
+        name: height) as soon as the chain is past it.  Returns the dict (name: result) it fills."""
+        got = {}
+        node = self.sns[0]
+        def run():
+            expiry = time.time() + 3600
+            while len(got) < len(heights) and time.time() < expiry:
+                try:
+                    h = node.height()
+                    for name, height in heights.items():
+                        if name not in got and h > height:
+                            got[name] = node.json_rpc("get_block_rewards", {"height": height}).json()['result']
+                except Exception as e:
+                    vprint("get_block_rewards capture: {}".format(e))
+                time.sleep(2)
+        threading.Thread(target=run, daemon=True).start()
+        return got
+
     def check_through_hf22(self, *, hf22_height, rewarded, accrued_before, accrued_before_height, expected_sns,
-                           blocks_into_hf22=30, timeout=1800):
+                           block_rewards, blocks_into_hf22=30, timeout=1800):
         """Waits for the chain to get `blocks_into_hf22` blocks past HF22, then checks it."""
         # The first block with 12 active service nodes, and so the first pulse block
         hf20_height = 170
@@ -1008,14 +1059,8 @@ class SNNetwork:
         node = self.sns[0]
         vprint("Waiting for height {} ({} blocks into HF22 at {})".format(target, blocks_into_hf22, hf22_height))
         expiry = time.time() + timeout
-        hf21_block = hf22_block = None
         while True:
             h = node.height()
-            # Each era's block, looked at while it is recent (so that its record is still held)
-            if hf21_block is None and h > hf22_height - 10:
-                hf21_block = (hf22_height - 10, node.json_rpc("get_block_rewards", {"height": hf22_height - 10}).json()['result'])
-            if hf22_block is None and h > hf22_height + 10:
-                hf22_block = (hf22_height + 10, node.json_rpc("get_block_rewards", {"height": hf22_height + 10}).json()['result'])
             if h > target:
                 break
             if time.time() > expiry:
@@ -1054,13 +1099,14 @@ class SNNetwork:
             self.check("rewards accrue to {} from height {} to {}".format(addr, accrued_before_height, target),
                        a > b, "{} -> {}".format(b, a))
 
-        # get_block_rewards: one SESH entry in each era, with the record while it is held
+        # get_block_rewards: one SESH entry in each era
         sesh = self.sent_contract.contract.address.lower()
-        for era, got in (("HF21", hf21_block), ("HF22", hf22_block)):
-            if got is None:
+        for era in ("HF21", "HF22"):
+            r = block_rewards.get(era)
+            if r is None:
                 self.check("get_block_rewards of an {} block".format(era), False, "not queried")
                 continue
-            height, r = got
+            height = r.get('height')
             entries = r.get('rewards', [])
             ok = (len(entries) == 1 and entries[0]['token'].lower() == sesh and 'pool_reward' in entries[0]
                   and 'fixed_reward' not in entries[0]
@@ -1220,8 +1266,8 @@ def run():
                                   'This is to set the chain up for --start-at-hf20 later.'),
                             default=False,
                             action='store_true')
-    arg_parser.add_argument('--exit-tests',
-                            help='Also run the service node exit and liquidation tests.',
+    arg_parser.add_argument('--no-exit-tests',
+                            help='Skip the service node exit and liquidation tests.',
                             default=False,
                             action='store_true')
     arg_parser.add_argument('--hf22-height',
@@ -1265,7 +1311,7 @@ def run():
                         keep_data_dir=True,
                         start_at_hf20=args.start_at_hf20,
                         stop_at_hf20=args.stop_at_hf20,
-                        exit_tests=args.exit_tests,
+                        exit_tests=not args.no_exit_tests,
                         hf22_height=args.hf22_height)
     else:
         vprint("reusing SNN")
