@@ -1122,7 +1122,8 @@ class SNNetwork:
         """Records, as of every block from HF23 on, what oxend has of SESH's pool rate: the SESH pool
         rate votes (pending or passed), the nodes with a SESH pool rate vote transaction in their
         pools, the header's rate for SESH (index 0), and SESH's pool reward and block payout in the
-        block; and the pool contract's own SESH reading.  close_sesh_watch checks them."""
+        block; and the pool contract's own SESH reading.  close_sesh_watch checks them.  Also the
+        number of pool rate votes pending, which close_sesh_watch reports."""
         node = self.sns[0]
         sesh = self.sent_contract.contract.address.lower()
         seen = {}
@@ -1150,7 +1151,8 @@ class SNNetwork:
                             continue  # (a node stopped by a stage)
                         pooled += ["{} {}".format(d.name, t) for t in sesh_votes(txs)]
                     seen[top] = dict(votes=[v['txid'][:16] for v in votes['votes'] if v['token'].lower() == sesh], pooled=pooled,
-                                     reading=self.sn_contract.poolRewardRate(sesh))
+                                     reading=self.sn_contract.poolRewardRate(sesh),
+                                     pending=sum(1 for v in votes['votes'] if not v.get('passed')))
                 except Exception as e:
                     vprint("SESH pool watch: {}".format(e))
         threading.Thread(target=run, daemon=True).start()
@@ -1190,6 +1192,15 @@ class SNNetwork:
                        "nonzero (height, (rate, pool reward, payout)) {}".format(
                            min(readings, default=None), max(readings, default=None), len(caught), len(heights),
                            dict(list(voted.items())[:3]), dict(list(pooled.items())[:3]), nonzero[:3]))
+        most = max((v['pending'] for v in seen.values()), default=0)
+        spans = []
+        for h in sorted(h for h, v in seen.items() if v['pending'] == most):
+            if spans and h == spans[-1][1] + 1:
+                spans[-1][1] = h
+            else:
+                spans.append([h, h])
+        self.report("At most {} pool rate votes pending at once from height {} (in {} blocks seen): at heights {}".format(
+                most, watch['start'], len(seen), ", ".join(str(a) if a == b else "{}-{}".format(a, b) for a, b in spans)))
         if disabled_at is None:
             part(watch['start'], end, "SESH's pool rate never set to 0 on the contract")
         else:
@@ -1879,7 +1890,7 @@ class SNNetwork:
         with open(save / 'context.json', 'w') as f:
             json.dump(dict(stage=stage, listen_ip=daemons.LISTEN_IP, height=top, hf23_height=hf23_height, transition_addr=transition_addr,
                            upgraded_contracts_dir=str(upgraded_contracts_dir),
-                           tokens={k: ctx[k] for k in ('new18', 't6', 't4')}), f, indent=2)
+                           tokens={k: ctx[k] for k in ('new18', 't6', 't4', 'pair')}), f, indent=2)
         self.shutdown()
         shutil.copytree(self.datadir, save / 'testdata', ignore=shutil.ignore_patterns('oxen*.log', 'anvil.log', '*.sock'))
         self.report("Saved the network after stage {} at height {} to {}".format(stage, top, save))
@@ -1891,7 +1902,8 @@ class SNNetwork:
         with open(resume / 'context.json') as f:
             saved = json.load(f)
         upgraded_contracts_dir = pathlib.Path(saved['upgraded_contracts_dir'])
-        ctx = self.token_context(upgraded_contracts_dir, *(saved['tokens'][k] for k in ('new18', 't6', 't4')))
+        ctx = self.token_context(upgraded_contracts_dir, *(saved['tokens'][k] for k in ('new18', 't6', 't4')),
+                                 pair=saved['tokens'].get('pair', ()))
         self.sn_contract.use_abi(ctx['artifact']('TestnetServiceNodeRewards'), ctx['artifact']('TestnetRewardRatePool'))
         # Anvil gets a new instance id on every start, by which the OpenZeppelin plugin finds its
         # record of the deployed implementations (which upgrading the factory needs)
@@ -1950,22 +1962,26 @@ class SNNetwork:
         watched = [transition_addr.lower(), beneficiary.address.lower()]
 
         # The tokens: NEW18 (18 decimals, becomes currency 2), T6 (6 decimals, for the payment
-        # threshold: becomes currency 3), T4 (18 decimals, its vote is made to fail)
+        # threshold: becomes currency 3), T4 (18 decimals, its vote is made to fail), and PAIRA and
+        # PAIRB (18 decimals, created by votes passing in one block: currencies 4 and 5)
         dest = upgraded_contracts_dir / 'contracts/test/devnet'
         dest.mkdir(parents=True, exist_ok=True)
         shutil.copy(pathlib.Path(__file__).resolve().parent / 'contracts/FakeToken.sol', dest / 'FakeToken.sol')
         env = dict(os.environ, TOKENS=json.dumps([["Fake NEW18", "NEW18", str(100_000_000 * 10**18), 18],
                                                    ["Fake T6", "T6", str(10**15), 6],
-                                                   ["Fake T4", "T4", str(100_000_000 * 10**18), 18]]))
+                                                   ["Fake T4", "T4", str(100_000_000 * 10**18), 18],
+                                                   ["Fake PAIRA", "PAIRA", str(100_000_000 * 10**18), 18],
+                                                   ["Fake PAIRB", "PAIRB", str(100_000_000 * 10**18), 18]]))
         proc = subprocess.run(['npx', 'hardhat', 'run', str(pathlib.Path(__file__).resolve().parent / 'deploy-tokens.js'),
                                '--network', 'localhost'], cwd=upgraded_contracts_dir, env=env, capture_output=True, text=True, timeout=600)
         vprint("Token deploy exited with {}:\n{}{}".format(proc.returncode, proc.stdout, proc.stderr))
         addresses = json.loads(proc.stdout.strip().splitlines()[-1])
-        ctx = self.token_context(upgraded_contracts_dir, *(addresses[s] for s in ('NEW18', 'T6', 'T4')))
-        new18, t6, t4, erc20, holder, name = (ctx[k] for k in ('new18', 't6', 't4', 'erc20', 'holder', 'name'))
-        for token in (fold, new18, t6, t4):
+        ctx = self.token_context(upgraded_contracts_dir, *(addresses[s] for s in ('NEW18', 'T6', 'T4')),
+                                 pair=(addresses['PAIRA'], addresses['PAIRB']))
+        new18, t6, t4, pair, erc20, holder, name = (ctx[k] for k in ('new18', 't6', 't4', 'pair', 'erc20', 'holder', 'name'))
+        for token in (fold, new18, t6, t4, *pair):
             erc20[token].approve(holder[token], pool_addr, 2**200)
-        self.report("Tokens: NEW18 {}, T6 {}, T4 {}".format(new18, t6, t4))
+        self.report("Tokens: NEW18 {}, T6 {}, T4 {}, PAIRA {}, PAIRB {}".format(new18, t6, t4, *pair))
 
         snaps, stop_capture = self.capture_blocks(watched)
         def votes_for(token, since=0):
@@ -2056,6 +2072,20 @@ class SNNetwork:
         # 4. The payment threshold: wait for T6's payouts to have run for a while
         _, t6_s = wait_vote(t6, 'passed', p1)
         n_t6 = t6_s['passed']
+
+        # PAIRA and PAIRB into the pool in one L2 block, so that their creating votes are proposed in
+        # one block and, tallied alike, pass in one block
+        pair_from = node.height() - 1
+        with self.l2_lock:
+            ethereum.evm_setAutomine(False)
+            txs = [*(self.sn_contract.addCurrency(t, 1000, wait=False) for t in pair),
+                   *(erc20[t].transfer(token_account, pool_addr, 1_000_000 * 10**18, wait=False) for t in pair)]
+            ethereum.evm_mine()
+            ethereum.evm_setAutomine(True)
+        receipts = [ethereum.web3_client.eth.wait_for_transaction_receipt(t) for t in txs]
+        self.check("PAIRA and PAIRB enter the pool (with their deposits) in the same L2 block",
+                   all(r['status'] == 1 for r in receipts) and len({r['blockNumber'] for r in receipts}) == 1,
+                   "L2 block {}, at height {}".format(receipts[0]['blockNumber'], pair_from))
         self.wait_for_top(n_t6 + 16 + 14)
 
         # 5. T6 to 0 (the N, N+1, N+2 timing, then its stranded carry), then back
@@ -2072,8 +2102,10 @@ class SNNetwork:
         n_restore = restore_s['passed']
         _, jump_s = wait_vote(new18, 'passed', drain)
         n_jump = jump_s['passed']
-        # Past the restored payouts' start and T6's next payment
-        self.wait_for_top(max(n_restore + 16 + 6, n_jump + 17))
+        pair_votes = {t: wait_vote(t, 'passed', pair_from) for t in pair}
+        n_pair = {t: s['passed'] for t, (_, s) in pair_votes.items()}
+        # Past the restored payouts' start and T6's next payment, and the pair's first payouts
+        self.wait_for_top(max(n_restore + 16 + 6, n_jump + 17, max(n_pair.values()) + 17))
 
         stop_capture.set()
         lifetime_end, end = self.lifetime_rewards(node)
@@ -2098,19 +2130,41 @@ class SNNetwork:
             rewards[h] = {e['token'].lower(): e for e in r.get('rewards', [])}
         def reward(h, token, field):
             return rpc_amount(rewards[h].get(token, {}).get(field, 0))
-        index = {sesh: 0, fold: 1, new18: 2, t6: 3}
+        # Currencies created by votes passing in one block take the next indices in the order of
+        # the votes' transaction ids (the SN list's rate_votes order)
+        pair_order = sorted(pair, key=lambda t: pair_votes[t][0])
+        index = {sesh: 0, fold: 1, new18: 2, t6: 3, **{t: 4 + i for i, t in enumerate(pair_order)}}
 
-        # Currencies: NEW18 is index 2 from the block after its vote, T6 index 3 after its own
+        # Currencies: NEW18 is index 2 from the block after its vote, T6 index 3 after its own, and
+        # the pair 4 and 5 after theirs
         lengths = {h: len(rates(h)) for h in range(hf23_height, end + 1)}
-        expected_len = {h: 2 + (h > n_new18) + (h > n_t6) for h in lengths}
-        self.check("the header has one rate per currency: NEW18 index 2 from {}, T6 index 3 from {}".format(n_new18 + 1, n_t6 + 1),
-                   lengths == expected_len and n_new18 < n_t6,
+        expected_len = {h: 2 + (h > n_new18) + (h > n_t6) + sum(h > n for n in n_pair.values()) for h in lengths}
+        self.check("the header has one rate per currency: NEW18 index 2 from {}, T6 index 3 from {}, the pair 4 and 5 from {}".format(
+                       n_new18 + 1, n_t6 + 1, max(n_pair.values()) + 1),
+                   lengths == expected_len and n_new18 < n_t6 < min(n_pair.values()),
                    "lengths {}".format(sorted(set((l, min(h for h in lengths if lengths[h] == l)) for l in lengths.values()))))
+
+        # The pair: both creating votes pass in one block N; N+1's header is longer by two; every node
+        # lists the new currencies (as its block rewards do, in index order) by their votes' txids
+        n_both = n_pair[pair[0]] if len(set(n_pair.values())) == 1 else None
+        orders = {}
+        for d in self.all_nodes:
+            listed = [e['token'].lower() for e in d.json_rpc("get_block_rewards", {"height": end}).json()['result'].get('rewards', [])]
+            orders[d.name] = [name[t] for t in listed if t in pair]
+        self.check("PAIRA's and PAIRB's creating votes pass in the same block, the next header has two more rates, and every "
+                   "node gives the new currencies indices in the order of their votes' txids",
+                   n_both is not None and lengths[n_both + 1] == lengths[n_both] + 2
+                   and all(o == [name[t] for t in pair_order] for o in orders.values()),
+                   "proposed at {}, passed at {}; header lengths {} at N, {} at N+1; txids {}; index {}; nodes' orders {}".format(
+                       {name[t]: pair_votes[t][1]['first'] for t in pair}, {name[t]: n for t, n in n_pair.items()},
+                       lengths.get(max(n_pair.values())), lengths.get(max(n_pair.values()) + 1),
+                       {name[t]: pair_votes[t][0][:16] for t in pair}, {name[t]: index[t] for t in pair},
+                       sorted({tuple(o) for o in orders.values()})))
 
         # Step rule, every block: within a step of the previous rate (the voted rate after a vote
         # passed); payout = the lowest of the previous 15 headers' rates
         passed_at = {}
-        for token in (fold, new18, t6, t4):
+        for token in (fold, new18, t6, t4, *pair):
             for txid, s in votes_for(token).items():
                 if 'passed' in s:
                     passed_at[(s['passed'], token)] = rpc_amount(s['records'][s['passed']]['rate'])
@@ -2193,7 +2247,7 @@ class SNNetwork:
         t4_last = t4_rec.get('records', {}).get(t4_rec.get('last'), {})
         self.check("T4's vote, undone in the pool after it was proposed, gets no votes, fails and is gone",
                    len(t4_votes) == 1 and 'passed' not in t4_rec and t4_rec.get('last', end) < end
-                   and t4_rec['last'] <= int(t4_last.get('last_height', 0)) and all(l <= 4 for l in lengths.values()),
+                   and t4_rec['last'] <= int(t4_last.get('last_height', 0)) and lengths == expected_len,
                    "proposed at {}, undone at {}, last seen at {} (yes {}, no {}, last height {})".format(
                        t4_rec.get('first'), t4_undone, t4_rec.get('last'), t4_last.get('yes'), t4_last.get('no'), t4_last.get('last_height')))
 
@@ -2278,8 +2332,9 @@ class SNNetwork:
         for token, _ in listed:
             got, claimed = self.sn_contract.recipientBalances(beneficiary.address, token)
             unclaimed[token] = got - claimed
-        for token in (new18, t6):
-            self.sn_contract.setClaimThreshold(token, 10**30)
+        for token in unclaimed:
+            if token not in (sesh, fold):
+                self.sn_contract.setClaimThreshold(token, 10**30)
         sesh_erc20 = ethereum.ERC20Contract(self.sent_contract.contract.address, artifact('MockWOXEN'))
         for token, amount in unclaimed.items():
             if token == sesh:
@@ -2303,20 +2358,23 @@ class SNNetwork:
 
         return ctx
 
-    def token_context(self, upgraded_contracts_dir, new18, t6, t4):
-        """The tokens after HF23 by lower-case address (SESH, FOLD and stage 3's NEW18, T6 and T4):
-        their contracts, the accounts holding them, their names, and the upgraded artifacts."""
+    def token_context(self, upgraded_contracts_dir, new18, t6, t4, pair=()):
+        """The tokens after HF23 by lower-case address (SESH, FOLD and stage 3's NEW18, T6, T4 and
+        the pair created together): their contracts, the accounts holding them, their names, and the
+        upgraded artifacts."""
         artifact = upgraded_artifacts(upgraded_contracts_dir)
         with open(pathlib.Path(upgraded_contracts_dir) / 'artifacts/contracts/test/devnet/FakeToken.sol/FakeToken.json') as f:
             fake_json = json.load(f)
         sesh, fold, new18, t6, t4 = (a.lower() for a in (self.sent_contract.contract.address, FOLD_TOKEN, new18, t6, t4))
+        pair = [a.lower() for a in pair]
         fold_account = ethereum.web3_client.eth.account.from_key(FOLD_ACCOUNT_KEY)
         token_account = ethereum.web3_client.eth.account.from_key(TOKEN_ACCOUNT_KEY)
-        return dict(sesh=sesh, fold=fold, new18=new18, t6=t6, t4=t4, artifact=artifact,
+        return dict(sesh=sesh, fold=fold, new18=new18, t6=t6, t4=t4, pair=pair, artifact=artifact,
                     erc20={fold: ethereum.ERC20Contract(fold, artifact('MockWOXEN')),
-                           **{t: ethereum.ERC20Contract(t, fake_json) for t in (new18, t6, t4)}},
-                    holder={fold: fold_account, new18: token_account, t6: token_account, t4: token_account},
-                    name={sesh: "SESH", fold: "FOLD", new18: "NEW18", t6: "T6", t4: "T4"},
+                           **{t: ethereum.ERC20Contract(t, fake_json) for t in (new18, t6, t4, *pair)}},
+                    holder={fold: fold_account, **{t: token_account for t in (new18, t6, t4, *pair)}},
+                    name={sesh: "SESH", fold: "FOLD", new18: "NEW18", t6: "T6", t4: "T4",
+                          **{t: "PAIR" + "AB"[i] for i, t in enumerate(pair)}},
                     fold_account=fold_account, token_account=token_account)
 
     def check_wallet_transfer(self, sender, receiver, amount, when):
