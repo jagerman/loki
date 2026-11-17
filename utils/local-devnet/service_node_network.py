@@ -96,6 +96,10 @@ ANVIL_KEYS = {
 # Every node the devnet registers through Oxen (i.e. before the ETH transition) uses the fixed
 # localdev requirement of 100 OXEN.
 OXEN_STAKING_REQUIREMENT = coins(100)
+SESH_UNIT                = 10**9
+# oxend's SESH staking requirement (mainnet's, which localdev uses), which the contracts' local
+# deploy (at 120 SESH) is set to before anything stakes
+SESH_REQUIREMENT         = 25_000 * SESH_UNIT
 
 
 def wait_for(callback, timeout=10):
@@ -225,7 +229,7 @@ def open_rewards_db(datadir):
         db.close()
     raise RuntimeError("no rewards database in {}".format(datadir))
 
-def test_sn_exits_by_request_signature_and_liquidation(eth_sns: list[Daemon], sn_contract: SNRewardsContract, staker: eth_account.signers.local.LocalAccount, check, timeout=900, candidates=None):
+def test_sn_exits_by_request_signature_and_liquidation(eth_sns: list[Daemon], sn_contract: SNRewardsContract, sesh, staker: eth_account.signers.local.LocalAccount, check, timeout=900, candidates=None):
     """Exits three of `eth_sns` (by signature, by liquidation and after the wait time), chosen at
     random from the indices `candidates` (all of them if None), calling `check` as each stage
     passes; an AssertionError says which stage failed.  Returns the exited nodes."""
@@ -279,6 +283,15 @@ def test_sn_exits_by_request_signature_and_liquidation(eth_sns: list[Daemon], sn
     while eth_sns[0].height() <= max_requested_unlock_height + 1:
         not_expired("the unlock height")
         time.sleep(1)
+
+    def staker_stakes():
+        """The staker's lifetime unlocked and liquidated SESH stakes, as eth_sns[0] has them."""
+        entry = eth_sns[0].json_rpc("get_accrued_rewards", {"addresses": [staker.address]}).json()['result']['balances'][0]
+        amounts = {t.lower(): v for t, v in entry.get('amounts', {}).items()}.get(sesh.contract.address.lower(), {})
+        return {f: rpc_amount(amounts.get(f, 0)) for f in ('lifetime_unlocked_stakes', 'lifetime_liquidated_stakes')}
+    stakes_before = staker_stakes()
+    ratios = {k: sn_contract.contract.functions[k]().call() for k in ('liquidatorRewardRatio', 'poolShareOfLiquidationRatio', 'recipientRatio')}
+    penalty = None
 
     # Do exit via signature and liquidation, aggregate signature from network and apply it on
     # the smart contract
@@ -363,11 +376,26 @@ def test_sn_exits_by_request_signature_and_liquidation(eth_sns: list[Daemon], sn
             ethereum.evm_mine();
 
             assert sn_contract.serviceNodes(sn_to_exit_contract_id).operator == staker.address
+            # The deployed contract's penalty, of the node's deposit: the liquidator's part rounded
+            # down and the pool's up
+            deposit = sn_contract.serviceNodes(sn_to_exit_contract_id).deposit
+            liquidator_part = deposit * ratios['liquidatorRewardRatio'] // sum(ratios.values())
+            pool_share = deposit * ratios['poolShareOfLiquidationRatio']
+            pool_part = 0 if pool_share == 0 else (pool_share - 1) // sum(ratios.values()) + 1
+            penalty = liquidator_part + pool_part
+            holders = {'liquidator': staker.address, 'pool': sn_contract.foundation_pool_address, 'contract': sn_contract.contract.address}
+            sesh_before = {k: sesh.balanceOf(a) for k, a in holders.items()}
             contract_sn_count_before = sn_contract.totalNodes()
             sn_contract.liquidateBLSPublicKeyWithSignature(key=key,
                                                                 timestamp=exit_request["result"]["timestamp"],
                                                                 sig=sig,
                                                                 ids=exit_request["result"]["non_signer_indices"])
+            moved = {k: sesh.balanceOf(a) - sesh_before[k] for k, a in holders.items()}
+            check("a liquidation before the new token is set slashes the contract's penalty of the node's {} SESH deposit, "
+                  "in SESH, to the liquidator and the pool".format(deposit / SESH_UNIT),
+                  moved == {'liquidator': liquidator_part, 'pool': pool_part, 'contract': -penalty},
+                  "penalty {} ({} SESH): liquidator {}, pool {}; SESH moved {}".format(
+                      penalty, penalty / SESH_UNIT, liquidator_part, pool_part, moved))
             contract_sn_count_after = sn_contract.totalNodes()
             vprint("Node count in contract after liquidation, {} SNs (was {})".format(contract_sn_count_after, contract_sn_count_before))
 
@@ -404,25 +432,27 @@ def test_sn_exits_by_request_signature_and_liquidation(eth_sns: list[Daemon], sn
             vprint("... newest rewards snapshot height changed from {}->{}".format(sql_db_height, sql_db_height_row[0]))
             sql_db_height = sql_db_height_row[0]
 
-        row_result        = sql_cursor.execute("SELECT COUNT(*) FROM delayed_payments").fetchone()
-        row_count         = row_result[0] if row_result else 0
-        if row_count > 0:
+        liquidations = [(h, payout, int.from_bytes(amount, 'big')) for h, payout, amount in sql_cursor.execute(
+                "SELECT height, payout_height, liquidation_amount FROM delayed_payments").fetchall() if int.from_bytes(amount, 'big')]
+        if liquidations:
+            # The node unlocked before it was liquidated: no deregistration lock, so it is paid a
+            # block after its exit
+            check("the liquidated node's operator is slashed the contract's penalty in its delayed payment, paid a block after "
+                  "its exit", [(payout - h, amount) for h, payout, amount in liquidations] == [(1, penalty)],
+                  "(height, payout height, liquidation) {}".format(liquidations))
+            row_result        = sql_cursor.execute("SELECT COUNT(*) FROM delayed_payments").fetchone()
+            row_count         = row_result[0] if row_result else 0
             delayed_payment_row                   = sql_cursor.execute("SELECT height FROM delayed_payments").fetchone()
             height_delayed_payments_row_was_added = delayed_payment_row[0]
             vprint("Found {} delayed payments @ height {} in SQL DB".format(row_count, height_delayed_payments_row_was_added));
             for row in sql_cursor.execute("SELECT * FROM delayed_payments").fetchall():
                 vprint("  {}".format(row))
 
-            # The highest payout height should be a delayed payment for a deregistration to
-            # which a penalty has been applied.
+            # The pop below goes to a height between the latest payout's addition and its payout
             last_delayed_payment_row           = sql_cursor.execute("SELECT height, payout_height FROM delayed_payments ORDER BY payout_height DESC LIMIT 1").fetchone()
             delayed_payment_last_height        = last_delayed_payment_row[0]
             delayed_payment_last_payout_height = last_delayed_payment_row[1]
 
-            # Verify that the delay is more than 1 block. It should be more
-            # than one due to it being a deregistration. The actual amount
-            # depends on what is configured for devnet which will be shorter
-            # than mainnet.
             delayed_payment_block_delay = delayed_payment_last_payout_height - delayed_payment_last_height
             assert delayed_payment_block_delay > 0, "Delayed payment for deregistration must be greater than 0 blocks, payout height: {}, height: {}".format(delayed_payment_last_payout_height, delayed_payment_last_height)
             check("the liquidated node's stake is a delayed payment", True, "from height {} to {}".format(delayed_payment_last_height, delayed_payment_last_payout_height))
@@ -453,54 +483,22 @@ def test_sn_exits_by_request_signature_and_liquidation(eth_sns: list[Daemon], sn
     assert sql_db_height <= eth_sns[0].height() - 1, "Expected rewards snapshots above the popped height to be undone; newest is {}, Oxen block index is {}".format(sql_db_height, eth_sns[0].height() - 1)
     check("pop_blocks undoes the delayed payment and the rewards snapshots", True)
 
-    # Verify that deregistration stake is claimable ############################################
-    vprint(f"Sleeping until dereg stake is unlocked, blockchain height is {eth_sns[0].height()} (after popping, we will resync the chain)")
-    total_sleep_time = 0
-    stakers_reward_balance_before = eth_sns[0].get_accrued_rewards([staker.address])[0].balance
-
-    # Calculate the upper bound on how much stake should be expected to be
-    # returned to the staker. It's an upper bound because a liquidated
-    # node has a penalty applied to it that we don't care to _exactly_
-    # calculate precisely.
-    #
-    # NOTE: At this point we only exit 2 nodes (exit after 30 days is done after this step).
-    staking_requirement              = sn_contract.stakingRequirement()
-    staker_upperbound_returned_stake = 0
-    staker_upperbound_returned_stake += staking_requirement if node_index_is_solo_node(sn_to_exit_indexes[SNExitMode.WithSignature.value], len(eth_sns)) else staking_requirement / 2
-    staker_upperbound_returned_stake += staking_requirement if node_index_is_solo_node(sn_to_exit_indexes[SNExitMode.Liquidation.value],   len(eth_sns)) else staking_requirement / 2
-    staker_lowerbound_returned_stake = staker_upperbound_returned_stake - coins(10)
-
-    vprint("Expecting between {} and {} $SENT to be returned to {}".format(staker_lowerbound_returned_stake, staker_upperbound_returned_stake, staker.address))
-    sns0_height = 0
-    while True:
-        not_expired("the exited stake to be returned")
-        total_sleep_time += sleep_time
-        time.sleep(sleep_time)
-
-        # In this test we exit 3 nodes,
-        #
-        # - by signature
-        # - by 30 day timeout
-        # - by liquidation
-        #
-        # At this point we will have exited by signature and liquidation,
-        # (30 day timeout happens after this block of code). The 3 nodes we exit are randomly
-        # selected, so, we may exit a multi-contrib or solo node.
-
-        balance_after     = eth_sns[0].get_accrued_rewards([staker.address])[0].balance
-        change_in_balance = balance_after - stakers_reward_balance_before
-
-        curr_height = eth_sns[0].height()
-        if sns0_height != eth_sns[0].height():
-            vprint("Staking address {} before {}, after {} (change {}, height {})".format(staker.address, stakers_reward_balance_before, balance_after, change_in_balance, curr_height))
-            sns0_height = curr_height
-
-        if change_in_balance >= staker_lowerbound_returned_stake and change_in_balance <= staker_upperbound_returned_stake:
-            vprint("Staking address had a stake-like in balance")
-            check("the exited stake is returned to the staker", True, "{} at height {}".format(change_in_balance, curr_height))
-            break
-
-    vprint(f"Waking up after sleeping for {total_sleep_time}s, blockchain height is {eth_sns[0].height()}")
+    # The exited stakes come back to the staker: the liquidated node's less the penalty, which is
+    # recorded as liquidated
+    staking_requirement = sn_contract.stakingRequirement()
+    def staker_share(mode):
+        return staking_requirement if node_index_is_solo_node(sn_to_exit_indexes[mode.value], len(eth_sns)) else staking_requirement // 2
+    want = {'lifetime_unlocked_stakes': stakes_before['lifetime_unlocked_stakes'] + staker_share(SNExitMode.WithSignature)
+                                        + staker_share(SNExitMode.Liquidation) - penalty,
+            'lifetime_liquidated_stakes': stakes_before['lifetime_liquidated_stakes'] + penalty}
+    while (got := staker_stakes()) != want:
+        not_expired("the exited stakes to be returned")
+        time.sleep(1)
+    check("the exited stakes come back to the staker in SESH, the liquidated node's less the penalty, which is recorded "
+          "as liquidated", True, "unlocked {}, liquidated {} (a {} SESH penalty) at height {}".format(
+              got['lifetime_unlocked_stakes'] - stakes_before['lifetime_unlocked_stakes'],
+              got['lifetime_liquidated_stakes'] - stakes_before['lifetime_liquidated_stakes'], penalty / SESH_UNIT,
+              eth_sns[0].height() - 1))
 
     # Do exit 'after wait time' ################################################################
     # IMPORTANT: This test must be run last because it advances the L2 blockchain by 31 days.
@@ -589,7 +587,8 @@ class SNNetwork:
             raise RuntimeError('eth-sn-contracts directory required')
 
         eth_sn_contracts_makefile_path = eth_sn_contracts_dir / 'Makefile'
-        if os.path.exists(eth_sn_contracts_makefile_path) and not resume_state:
+        deployed = os.path.exists(eth_sn_contracts_makefile_path) and not resume_state
+        if deployed:
             subprocess.run(['make', 'deploy-local'],
                            cwd=eth_sn_contracts_dir,
                            check=True)
@@ -622,6 +621,9 @@ class SNNetwork:
         # SN Rewards
         self.sn_contract = SNRewardsContract(sn_rewards_json=sn_rewards_json,
                                              reward_rate_pool_json=reward_rate_pool_json)
+        if deployed:
+            ethereum.send_tx("Set the staking requirement", self.sn_contract.hardhat_account0,
+                             self.sn_contract.contract.functions.setStakingRequirement(SESH_REQUIREMENT))
         contract_staking_requirement = self.sn_contract.stakingRequirement()
 
         self.sent_contract.approve(sender=self.sn_contract.hardhat_account0,
@@ -1080,7 +1082,7 @@ class SNNetwork:
             try:
                 # The last solo node stays: the stake and exit checks after HF23 exit and re-stake a solo SESH node
                 exited = test_sn_exits_by_request_signature_and_liquidation(
-                        eth_sns=self.eth_sns, sn_contract=self.sn_contract, staker=staker, check=self.check,
+                        eth_sns=self.eth_sns, sn_contract=self.sn_contract, sesh=self.sent_contract, staker=staker, check=self.check,
                         candidates=range(len(self.eth_sns) - 1))
                 expected_sns = [d for d in expected_sns if d not in exited]
                 self.check("service node exits finished before HF22 ends", self.sns[0].height() <= hf22_height + 30,
