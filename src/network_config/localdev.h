@@ -17,7 +17,7 @@
 // `utils/local-devnet/service_node_network.py`
 namespace cryptonote::config::localdev {
 
-inline constexpr auto TARGET_BLOCK_TIME = 5s;
+inline constexpr auto TARGET_BLOCK_TIME = 2s;
 
 inline constexpr network_config config{
         .NETWORK_TYPE = network_type::LOCALDEV,
@@ -48,9 +48,14 @@ inline constexpr network_config config{
         .HAVE_SESSION_ROUTER = false,
         .HAVE_LOKINET = false,
         .TARGET_BLOCK_TIME = TARGET_BLOCK_TIME,
-        .PULSE_STAGE_TIMEOUT = 3s,
+        // With a quorum member silent, the handshake and bitset stages each wait a full stage
+        // timeout, so a round must leave time after two of them for the template and the rest.  The
+        // round may run longer than the block time: the next block's round 0 is scheduled from this
+        // block's timestamp.  The start adjustment must stay below the block time, so that the
+        // soonest a block can start is after the last one.
+        .PULSE_STAGE_TIMEOUT = 1s,
         .PULSE_ROUND_TIMEOUT = 4s,
-        .PULSE_MAX_START_ADJUSTMENT = 4s,
+        .PULSE_MAX_START_ADJUSTMENT = 1s,
         .PULSE_NETWORK_MINIMUM = testnet::config.PULSE_NETWORK_MINIMUM,
         .BATCHING_INTERVAL = testnet::config.BATCHING_INTERVAL,
         .MIN_BATCH_PAYMENT_AMOUNT = mainnet::config.MIN_BATCH_PAYMENT_AMOUNT,

@@ -241,58 +241,29 @@ def test_sn_exits_by_request_signature_and_liquidation(eth_sns: list[Daemon], sn
         # behind the tip for safety! In localdev this is configured to 1 block of lag).
         ethereum.evm_mine();
 
-    # Wait for confirmation of event(s)
-    unlocks_confirmed = []
-    for i in range(len(SNExitMode)):
-        unlocks_confirmed.append(False)
-
-    vprint(f"Sleeping now, waiting for confirmation of voluntary exit on Oxen, blockchain height is {eth_sns[0].height()}")
-    total_sleep_time            = 0
-    sleep_time                  = 8
-    current_height              = 0
+    # Wait for the exit requests to be confirmed: a confirmed one shows as the node's requested
+    # unlock height, but with localdev's unlock duration of 0 the node can leave the list a block
+    # later, before we see that, so a node gone from the list counts too
+    exiting = {mode: eth_sns[sn_to_exit_indexes[mode.value]].get_service_keys().pubkey for mode in SNExitMode}
+    vprint(f"Waiting for confirmation of voluntary exit on Oxen, blockchain height is {eth_sns[0].height()}")
     max_requested_unlock_height = 0
-    vprint("printing all service nodes\n\n")
-    vprint(eth_sns[0].get_service_nodes())
-    vprint("\n\n")
-    while True:
-        height = eth_sns[0].height()
-        if current_height != height:
-            current_height = height
-
-            unlocks_confirmed_count = 0
-            for index in SNExitMode:
-                if unlocks_confirmed[index.value] == False:
-                    status_json = eth_sns[sn_to_exit_indexes[index.value]].sn_status()
-                    req_unlock_height = status_json['service_node_state'].get('requested_unlock_height', 0)
-                    if req_unlock_height != 0:
-                        max_requested_unlock_height = max(max_requested_unlock_height, req_unlock_height)
-                        unlocks_confirmed[index.value] = True
-                    else:
-                        vprint(f"Still waiting on requested unlock height for {eth_sns[sn_to_exit_indexes[index.value]].name}")
-
-
-                if unlocks_confirmed[index.value] == True:
-                    unlocks_confirmed_count += 1
-
-            if unlocks_confirmed_count >= len(SNExitMode):
-                break
-
-        not_expired("the exit requests to be confirmed on Oxen")
-        total_sleep_time += sleep_time
-        time.sleep(sleep_time)
-
-    vprint(f"Waking up after sleeping for {total_sleep_time}s, blockchain height is {eth_sns[0].height()}, the latest requested unlock height is {max_requested_unlock_height}")
+    while exiting:
+        r = eth_sns[0].json_rpc("get_service_nodes", {"fields": {
+                "height": True, "service_node_pubkey": True, "requested_unlock_height": True}}).json()['result']
+        unlocks = {st['service_node_pubkey']: st.get('requested_unlock_height', 0) for st in r['service_node_states']}
+        for mode, pk in list(exiting.items()):
+            if pk not in unlocks or unlocks[pk]:
+                max_requested_unlock_height = max(max_requested_unlock_height, unlocks.get(pk) or r['height'])
+                del exiting[mode]
+        if exiting:
+            not_expired("the exit requests to be confirmed on Oxen")
+            time.sleep(1)
     check("voluntary exit requests confirmed on Oxen", True, "unlock by height {}".format(max_requested_unlock_height))
 
-    # Sleep until we reach the desired unlock height ###########################################
-    vprint(f"Sleeping again until height {max_requested_unlock_height + 1} where all nodes are unlocked")
-    total_sleep_time = 0
-    while current_height <= max_requested_unlock_height + 1:
-        current_height = eth_sns[0].height()
+    vprint(f"Waiting until height {max_requested_unlock_height + 1} where all nodes are unlocked")
+    while eth_sns[0].height() <= max_requested_unlock_height + 1:
         not_expired("the unlock height")
-        total_sleep_time += sleep_time
-        time.sleep(sleep_time)
-    vprint(f"Waking up after sleeping for {total_sleep_time}s, blockchain height is {eth_sns[0].height()}, unlocks are complete")
+        time.sleep(1)
 
     # Do exit via signature and liquidation, aggregate signature from network and apply it on
     # the smart contract
@@ -402,6 +373,7 @@ def test_sn_exits_by_request_signature_and_liquidation(eth_sns: list[Daemon], sn
     vprint(f"Sleeping until dereg stake is confirmed into SQL DB")
 
     total_sleep_time = 0
+    sleep_time = 1
     height_delayed_payments_row_was_added = 0
     sql_db_height = 0
 
