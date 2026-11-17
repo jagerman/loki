@@ -1096,6 +1096,7 @@ class SNNetwork:
                                 block_rewards=block_rewards)
 
         if upgraded_contracts_dir is not None:
+            sesh_watch = self.watch_sesh_pool(hf23_height) if not no_pool_rates else None
             try:
                 hf23 = self.upgrade_and_cross_hf23(upgraded_contracts_dir=pathlib.Path(upgraded_contracts_dir),
                                                    hf23_height=hf23_height, staker=staker, beneficiary=beneficiary,
@@ -1109,11 +1110,91 @@ class SNNetwork:
                                     hf23_height=hf23_height, beneficiary=beneficiary, transition_addr=transition_addr)
                 except Exception:
                     self.check("the pool rate checks ran to the end", False, traceback.format_exc())
+            if sesh_watch is not None:
+                self.close_sesh_watch(sesh_watch)
 
         # NOTE: Tests complete
         elapsed_time = time.perf_counter() - begin_time
         vprint("Local Devnet SN network setup complete in {}s!".format(elapsed_time))
         vprint("Communicate with daemon on ip: {} port: {}".format(self.sns[0].listen_ip,self.sns[0].rpc_port))
+
+    def watch_sesh_pool(self, hf23_height):
+        """Records, as of every block from HF23 on, what oxend has of SESH's pool rate: the SESH pool
+        rate votes (pending or passed), the nodes with a SESH pool rate vote transaction in their
+        pools, the header's rate for SESH (index 0), and SESH's pool reward and block payout in the
+        block; and the pool contract's own SESH reading.  close_sesh_watch checks them."""
+        node = self.sns[0]
+        sesh = self.sent_contract.contract.address.lower()
+        seen = {}
+        stop = threading.Event()
+        def sesh_votes(txs):
+            for tx in txs:
+                extra = tx.get('extra', {})
+                types = extra.get('type')
+                if 'ethereum_pool_rate_vote' in (types if isinstance(types, list) else [types]) and str(extra.get('token', '')).lower() == sesh:
+                    yield tx['tx_hash'][:16]
+        def run():
+            while not stop.wait(0.25):
+                try:
+                    top = node.height() - 1
+                    if top < hf23_height or top in seen:
+                        continue
+                    votes = node.json_rpc("get_pool_rate_votes").json()['result']
+                    if votes.get('height') != top:
+                        continue
+                    pooled = []
+                    for d in self.all_nodes:
+                        try:
+                            txs = d.json_rpc("get_transactions", {"memory_pool": True, "tx_extra": True}).json()['result'].get('txs', [])
+                        except Exception:
+                            continue  # (a node stopped by a stage)
+                        pooled += ["{} {}".format(d.name, t) for t in sesh_votes(txs)]
+                    seen[top] = dict(votes=[v['txid'][:16] for v in votes['votes'] if v['token'].lower() == sesh], pooled=pooled,
+                                     reading=self.sn_contract.poolRewardRate(sesh))
+                except Exception as e:
+                    vprint("SESH pool watch: {}".format(e))
+        threading.Thread(target=run, daemon=True).start()
+        return dict(seen=seen, stop=stop, sesh=sesh, start=hf23_height)
+
+    def close_sesh_watch(self, watch):
+        """Checks, for the blocks from HF23 to now, before and after SESH's pool rate was set to 0 on
+        the contract (self.sesh_disabled_at): no SESH pool rate vote and no transaction for one in any
+        node's pool (in the blocks watch_sesh_pool caught), and SESH at 0 in every header and at 0
+        pool reward and payout in every block."""
+        watch['stop'].set()
+        node, sesh, seen = self.sns[0], watch['sesh'], watch['seen']
+        end = node.height() - 1
+        disabled_at = getattr(self, 'sesh_disabled_at', None)
+        def part(lo, hi, what):
+            heights = range(lo, hi + 1)
+            if not heights:
+                self.report("No blocks {}: SESH's pool rate isn't checked there".format(what))
+                return
+            nonzero = []
+            for h in heights:
+                header = node.json_rpc("get_block_header_by_height", {"height": h}).json()['result']['block_header']
+                # (Only the --full-history node has every block's payout)
+                rewards = {e['token'].lower(): e for e in self.nodes[0].json_rpc("get_block_rewards", {"height": h}).json()['result'].get('rewards', [])}
+                r = rewards.get(sesh, {})
+                got = (rpc_amount((header.get('l2_rates') or [0])[0]), rpc_amount(r.get('pool_reward', 0)), rpc_amount(r.get('block_payout', 0)))
+                if any(got):
+                    nonzero.append((h, got))
+            caught = [h for h in heights if h in seen]
+            voted = {h: seen[h]['votes'] for h in caught if seen[h]['votes']}
+            pooled = {h: seen[h]['pooled'] for h in caught if seen[h]['pooled']}
+            readings = [seen[h]['reading'] for h in caught]
+            self.check("blocks {} to {} ({}): oxend has no SESH pool rate vote, pending or passed, nor a transaction for one in "
+                       "any node's pool, and SESH's header rate, pool reward and payout are 0".format(lo, hi, what),
+                       not nonzero and not voted and not pooled and len(caught) > 0,
+                       "the contract's SESH reading from {} to {}; votes and pools seen in {} of {} blocks; votes {}, pooled {}, "
+                       "nonzero (height, (rate, pool reward, payout)) {}".format(
+                           min(readings, default=None), max(readings, default=None), len(caught), len(heights),
+                           dict(list(voted.items())[:3]), dict(list(pooled.items())[:3]), nonzero[:3]))
+        if disabled_at is None:
+            part(watch['start'], end, "SESH's pool rate never set to 0 on the contract")
+        else:
+            part(watch['start'], disabled_at, "with SESH's positive rate on the pool contract")
+            part(disabled_at + 1, end, "after SESH's pool rate was set to 0 on the contract")
 
     def report(self, what):
         """Records an observation that isn't a pass/fail check, for the summary."""
@@ -1844,9 +1925,13 @@ class SNNetwork:
                 stage = saved.get('stage', 3)
                 self.report("Resumed the network saved after stage {} at height {}; stage {} starts at height {}".format(
                         stage, saved['height'], stage + 1, node.height() - 1))
+                sesh_watch = self.watch_sesh_pool(saved['height'] + 1)
+                if self.sn_contract.poolRewardRate(ctx['sesh']) == 0:
+                    self.sesh_disabled_at = saved['height']
                 self.later_stages(stage + 1, stop_ticker=stop_ticker, ctx=ctx, hf23=None, upgraded_contracts_dir=upgraded_contracts_dir,
                                   hf23_height=saved['hf23_height'], beneficiary=self.sn_contract.hardhat_account1,
                                   transition_addr=saved['transition_addr'])
+                self.close_sesh_watch(sesh_watch)
             finally:
                 stop_ticker.set()
         finally:
@@ -2448,6 +2533,18 @@ class SNNetwork:
             pool_share = requirement * ratios['poolShareOfLiquidationRatio']
             return (requirement * ratios['liquidatorRewardRatio'] // sum(ratios.values()),
                     0 if pool_share == 0 else (pool_share - 1) // sum(ratios.values()) + 1)
+
+        # SESH's pool rate, which oxend has kept at 0 since HF23 whatever the pool contract reads, goes
+        # to 0 on the contract too, once oxend has had a hundred blocks to (wrongly) vote it into
+        # existence; close_sesh_watch checks both stretches
+        self.wait_for_top(hf23_height + 100)
+        reading_before = self.sn_contract.poolRewardRate(sesh)
+        tx = self.sn_contract.setPayoutRate(sesh, 0)
+        self.sesh_disabled_at = node.height() - 1
+        self.check("SESH's pool payout rate is set to 0 on the pool contract after HF23 + 100",
+                   ethereum.tx_succeeded(tx) and self.sn_contract.poolRewardRate(sesh) == 0,
+                   "at height {}; the contract's SESH reading {} before, {} after".format(
+                       self.sesh_disabled_at, reading_before, self.sn_contract.poolRewardRate(sesh)))
 
         ledger = self.start_ledger()
 
