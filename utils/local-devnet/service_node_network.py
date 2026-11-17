@@ -3,6 +3,7 @@
 import daemons
 from daemons import Daemon, Wallet, rpc_amount
 import ethereum
+import web3.logs
 from ethereum import (
     SENTContract,
     SNRewardsContract,
@@ -2538,8 +2539,9 @@ class SNNetwork:
     def stakes_and_exits(self, *, ctx, hf23, upgraded_contracts_dir, hf23_height, beneficiary, transition_addr):
         """After the pool rate checks: nodes staked in the new token (solo, several contributors, a
         requirement over 64 bits that isn't a multiple of the rounding shift), a SESH re-stake by
-        grandfathering, a voluntary exit in each token, a liquidation in FOLD with a pop of its delayed
-        payment, claims, and conservation of rewards and stakes."""
+        grandfathering, a voluntary exit in each token, liquidations in FOLD (one with a pop of its
+        delayed payment) and of a legacy SESH node (refused without a SESH swap, then through one),
+        claims, and conservation of rewards and stakes."""
         node, full = self.sns[0], self.nodes[0]
         w3 = ethereum.web3_client
         sesh, fold, new18, name, erc20 = ctx['sesh'], ctx['fold'], ctx['new18'], ctx['name'], ctx['erc20']
@@ -2603,6 +2605,49 @@ class SNNetwork:
                    ethereum.tx_succeeded(tx) and self.sn_contract.poolRewardRate(sesh) == 0,
                    "at height {}; the contract's SESH reading {} before, {} after".format(
                        self.sesh_disabled_at, reading_before, self.sn_contract.poolRewardRate(sesh)))
+
+        pool_addr = self.sn_contract.foundation_pool_address
+        def balances(holders):
+            """SESH's and FOLD's balances of `holders` (by role), for a liquidation's movements."""
+            return {(name[t], k): (sesh_erc20 if t == sesh else erc20[t]).balanceOf(a) for t in (sesh, fold) for k, a in holders.items()}
+        def moved(before, holders):
+            return {k: v - before[k] for k, v in balances(holders).items() if v != before[k]}
+        liquidation_holders = {'liquidator': operator.address, 'pool': pool_addr, 'contract': rewards.address}
+        def transfers(tx_hash, roles):
+            """The SESH and FOLD transfers of the transaction `tx_hash`, as {(token, from, to): amount}
+            by `roles`' names; and, apart, what the pool released to the rewards contract in it (the
+            pool's deposit, which a liquidation pays it by, releases its due rewards)."""
+            receipt = w3.eth.get_transaction_receipt(tx_hash)
+            role = {w3.to_checksum_address(a): r for r, a in roles.items()}
+            out = {}
+            for t, c in ((sesh, sesh_erc20), (fold, erc20[fold])):
+                for ev in c.contract.events.Transfer().process_receipt(receipt, errors=web3.logs.DISCARD):
+                    if ev['address'].lower() == t:
+                        k = (name[t], role.get(ev['args']['from'], ev['args']['from'][:8]), role.get(ev['args']['to'], ev['args']['to'][:8]))
+                        out[k] = out.get(k, 0) + ev['args']['value']
+            released = {k[0]: v for k, v in out.items() if k[1:] == ('pool', 'contract')}
+            return {k: v for k, v in out.items() if k[1:] != ('pool', 'contract')}, released
+        def watch_payment(addr, token):
+            """Watches, from now, `addr`'s stake in `token` on the first service node: the height at
+            which some of it became timelocked (its exit event's block) and the height of the block that
+            paid it."""
+            unlocked_from = wallet(addr, token, 'lifetime_unlocked_stakes')
+            got = {}
+            def run():
+                expiry = time.time() + 900
+                while 'paid' not in got and time.time() < expiry:
+                    try:
+                        r = node.json_rpc("get_accrued_rewards", {"addresses": [addr]}).json()['result']
+                        a = {t.lower(): v for t, v in r['balances'][0].get('amounts', {}).items()}.get(token, {})
+                        if 'exit' not in got and rpc_amount(a.get('timelocked_stakes', 0)):
+                            got['exit'] = r['height']
+                        if rpc_amount(a.get('lifetime_unlocked_stakes', 0)) > unlocked_from:
+                            got['paid'] = r['height']
+                    except Exception:
+                        pass
+                    time.sleep(0.2)
+            threading.Thread(target=run, daemon=True).start()
+            return got
 
         ledger = self.start_ledger()
 
@@ -2817,11 +2862,27 @@ class SNNetwork:
         def decommissioned(pk):
             st = sn_state(pk)
             return st is not None and st.get('funded') and not st.get('active')
-        for d in (self.fold_roundup, self.fold_dereg):
+        # A SESH node with several contributors registered before the upgrade stops with them, to be
+        # deregistered too and liquidated (below) after the new token is set.  (Stage 1 exits three
+        # of its nodes at random and the re-stake takes a solo one: only one of these is sure to be
+        # left.)
+        def multi_sesh(d):
+            st = sn_state(d.get_service_keys().pubkey)
+            return (st and st.get('active') and st['staking_token'].lower() == sesh and len(st['contributors']) > 1
+                    and st['contributors'][0]['address'].lower() == operator.address.lower())
+        sesh_liq = next((d for d in self.eth_sns if multi_sesh(d)), None)
+        if sesh_liq is None:
+            raise AssertionError("no active SESH node with several contributors (operated by account 0) is left to liquidate")
+        sesh_liq_pk = sesh_liq.get_service_keys().pubkey
+        sesh_liq_stakes = {}
+        for c in sn_state(sesh_liq_pk)['contributors']:
+            sesh_liq_stakes[c['address'].lower()] = sesh_liq_stakes.get(c['address'].lower(), 0) + rpc_amount(c['amount'])
+        sesh_liq_stake = sesh_liq_stakes[operator.address.lower()]
+        for d in (self.fold_roundup, self.fold_dereg, sesh_liq):
             d.stop()
         stopped_at = node.height() - 1
-        wait_until("the two stopped FOLD nodes to be decommissioned",
-                   lambda: decommissioned(round_pk) and decommissioned(dereg_pk), timeout=900)
+        wait_until("the two stopped FOLD nodes and the SESH node to be decommissioned",
+                   lambda: decommissioned(round_pk) and decommissioned(dereg_pk) and decommissioned(sesh_liq_pk), timeout=900)
         dereg_state = node.json_rpc("get_service_nodes", {"service_node_pubkeys": [dereg_pk]}).json()['result']
         decomm_height = dereg_state['service_node_states'][0]['state_height']
         decomm_credit = dereg_state['service_node_states'][0]['earned_downtime_blocks'] + (dereg_state['height'] - decomm_height)
@@ -2879,11 +2940,12 @@ class SNNetwork:
         ethereum.evm_increaseTime(2 * 3600 + 60)
         self.sn_contract.exitBLSPublicKeyWithSignature(**signed(node.get_exit_liquidation_request(solo_pk, liquidate=False)['result']))
         self.wait_for_top(node.height() - 1 + 5)
-        liquidator_before = erc20[fold].balanceOf(operator.address)
-        self.sn_contract.liquidateBLSPublicKeyWithSignature(**signed(node.get_exit_liquidation_request(multi_pk, liquidate=True)['result']))
-        liquidator_paid = erc20[fold].balanceOf(operator.address) - liquidator_before
+        multi_payment = watch_payment(multi_op.address, fold)
+        tx = self.sn_contract.liquidateBLSPublicKeyWithSignature(**signed(node.get_exit_liquidation_request(multi_pk, liquidate=True)['result']))
+        multi_moved, multi_released = transfers(tx, liquidation_holders)
         liquidator_part, pool_part = penalty_parts(req)
         penalty = liquidator_part + pool_part
+        want_moved = {('FOLD', 'contract', 'liquidator'): liquidator_part, ('FOLD', 'contract', 'pool'): pool_part}
 
         # On a plain node, as soon as the liquidation's delayed payment has paid a contributor,
         # pop every block that could have paid it, which must put the payment back
@@ -2919,25 +2981,33 @@ class SNNetwork:
                          c1.address: multi_stakes[c1.address], c2.address: multi_stakes[c2.address]}
         wait_until("the FOLD stakes to come back", lambda: returned()[0] == want_unlocked, timeout=300)
         got, slashed = returned()
-        self.check("the FOLD exit returns the stake in FOLD; the liquidation's slash ({} FOLD units) is the operator's, "
-                   "recorded as liquidated under FOLD".format(penalty),
+        wait_until("the liquidated FOLD node's payment", lambda: 'paid' in multi_payment, timeout=300)
+        # (It had unlocked before it was liquidated: no deregistration lock, so it is paid a block
+        # after its exit)
+        self.check("the FOLD exit returns the stake in FOLD; the liquidation slashes the contract's penalty of the {} FOLD "
+                   "requirement ({} FOLD), paid in FOLD to the liquidator and the pool; oxend has it as the operator's, "
+                   "liquidated under FOLD, and pays the rest a block after the exit".format(req / FOLD_UNIT, penalty / FOLD_UNIT),
                    got == want_unlocked and slashed == {multi_op.address: penalty, c1.address: 0, c2.address: 0}
-                   and liquidator_paid == liquidator_part,
-                   "unlocked {}; liquidated {}; liquidator paid {}".format({a[:8]: v for a, v in got.items()},
-                                                                            {a[:8]: v for a, v in slashed.items()}, liquidator_paid))
+                   and multi_moved == want_moved and multi_payment.get('exit') is not None
+                   and multi_payment['paid'] == multi_payment['exit'] + 1,
+                   "unlocked {}; liquidated {}; transfers {} (liquidator {} FOLD, pool {} FOLD; the pool released {} to the contract); "
+                   "exit at {}, paid at {}".format(
+                       {a[:8]: v for a, v in got.items()}, {a[:8]: v for a, v in slashed.items()}, multi_moved,
+                       liquidator_part / FOLD_UNIT, pool_part / FOLD_UNIT, multi_released, multi_payment.get('exit'), multi_payment.get('paid')))
 
         # The stopped FOLD node's credit runs out and the quorum deregisters it (not before: from HF23
         # the chain refuses a deregistration while the node has credit left).  The network then signs
         # its liquidation; the contract slashes the operator, and the stake comes back, less the
         # slash, a DEREGISTRATION_LOCK_DURATION (10 blocks) after the deregistration, or a block after
         # the exit event if that is later.
-        def dereg_height():
+        def left_list_at(pubkey):
+            """The first height after the nodes stopped at which `pubkey` is no longer in the list."""
             sn_lists = ledger['sn_lists']
             for h in sorted(sn_lists):
-                if h > decomm_height and not any(pk == dereg_pk for pk, _ in sn_lists[h]):
+                if h > stopped_at and not any(pk == pubkey for pk, _ in sn_lists[h]):
                     return h
             return None
-        dereg_at = wait_until("the stopped FOLD node to be deregistered", dereg_height, timeout=1800)
+        dereg_at = wait_until("the stopped FOLD node to be deregistered", lambda: left_list_at(dereg_pk), timeout=1800)
         # (The later checks, sync_nodes and check_agreement, query every daemon the devnet started)
         self.fold_dereg.start()
         self.fold_dereg.wait_for_json_rpc("get_info")
@@ -2947,9 +3017,8 @@ class SNNetwork:
             amounts = {t.lower(): v for t, v in r['balances'][0].get('amounts', {}).items()}.get(fold, {})
             return r['height'], {f: rpc_amount(amounts.get(f, 0)) for f in ('lifetime_unlocked_stakes', 'lifetime_liquidated_stakes', 'timelocked_stakes')}
         _, before = dereg_wallet()
-        liquidator_before = erc20[fold].balanceOf(operator.address)
-        self.sn_contract.liquidateBLSPublicKeyWithSignature(**signed(node.get_exit_liquidation_request(dereg_pk, liquidate=True)['result']))
-        dereg_liquidator_paid = erc20[fold].balanceOf(operator.address) - liquidator_before
+        tx = self.sn_contract.liquidateBLSPublicKeyWithSignature(**signed(node.get_exit_liquidation_request(dereg_pk, liquidate=True)['result']))
+        dereg_moved, dereg_released = transfers(tx, liquidation_holders)
         exit_at = paid_at = None
         expiry = time.time() + 600
         while paid_at is None:
@@ -2969,12 +3038,106 @@ class SNNetwork:
                    and paid_at == exit_at + max(dereg_at + lock - exit_at, 1)
                    and after['lifetime_unlocked_stakes'] - before['lifetime_unlocked_stakes'] == req - penalty
                    and after['lifetime_liquidated_stakes'] - before['lifetime_liquidated_stakes'] == penalty
-                   and dereg_liquidator_paid == liquidator_part,
+                   and dereg_moved == want_moved,
                    "decommissioned at {} with {} blocks of credit, deregistered at {}; exit at {}, paid at {}; unlocked {}, liquidated {}, "
-                   "liquidator paid {}".format(decomm_height, decomm_credit, dereg_at, exit_at, paid_at,
-                                               after['lifetime_unlocked_stakes'] - before['lifetime_unlocked_stakes'],
-                                               after['lifetime_liquidated_stakes'] - before['lifetime_liquidated_stakes'],
-                                               dereg_liquidator_paid))
+                   "transfers {} (the pool released {} to the contract)".format(
+                       decomm_height, decomm_credit, dereg_at, exit_at, paid_at,
+                       after['lifetime_unlocked_stakes'] - before['lifetime_unlocked_stakes'],
+                       after['lifetime_liquidated_stakes'] - before['lifetime_liquidated_stakes'], dereg_moved, dereg_released))
+
+        # A legacy SESH node's liquidation once the new token is set.  Its penalty is the new token's
+        # (of the new token's requirement); the contract slashes the SESH that its SESH swap turns
+        # into that penalty (at the swap's preview of 1e36, rounded up), capped at the operator's
+        # stake, swaps it, and pays out what comes back.  Without a swap it reverts.
+        sesh_dereg_at = wait_until("the stopped SESH node to be deregistered", lambda: left_list_at(sesh_liq_pk), timeout=1800)
+        sesh_liq.start()
+        sesh_liq.wait_for_json_rpc("get_info")
+        self.wait_for_top(sesh_dereg_at + 1)
+        sesh_bls = sesh_liq.get_service_keys().bls_pubkey
+        sesh_id = self.sn_contract.getServiceNodeID(sesh_bls)
+        def liquidate_sesh_node(label):
+            """Sends the network-signed liquidation of the SESH node (with an explicit gas limit, so that
+            a reverting one is mined); returns its receipt, or None if it reverted."""
+            r = signed(node.get_exit_liquidation_request(sesh_liq_pk, liquidate=True)['result'])
+            try:
+                tx = ethereum.send_tx(label, operator, rewards.functions.liquidateBLSPublicKeyWithSignature(
+                        (r['key'].X, r['key'].Y), r['timestamp'], (r['sig'].sigs0, r['sig'].sigs1, r['sig'].sigs2, r['sig'].sigs3), r['ids']),
+                        gas=3_000_000)
+            except AssertionError as e:
+                vprint("{}: {}".format(label, e))
+                return None
+            return w3.eth.get_transaction_receipt(tx)
+        stake_fields = ('lifetime_unlocked_stakes', 'lifetime_liquidated_stakes', 'timelocked_stakes', 'locked_stakes')
+        def contributor_stakes():
+            return {(a[:8], name[t], f): wallet(a, t, f) for a in sesh_liq_stakes for t in (sesh, fold) for f in stake_fields}
+
+        swap_before = rewards.functions.seshSwap().call()
+        held, stakes_held = balances(liquidation_holders), contributor_stakes()
+        receipt = liquidate_sesh_node("Liquidate a SESH node with no SESH swap set")
+        self.wait_for_top(node.height() - 1 + 5)
+        still = self.sn_contract.serviceNodes(sesh_id).operator == operator.address
+        unchanged_moved, unchanged_stakes = moved(held, liquidation_holders), contributor_stakes() == stakes_held
+        self.check("liquidating a legacy SESH node while no SESH swap is set reverts, and nothing changes in the contract or in oxend",
+                   int(swap_before, 16) == 0 and receipt is None and still and not unchanged_moved and unchanged_stakes
+                   and sesh_bls.lower() not in pending_exits,
+                   "swap {}; reverted {}; still in the contract {}; moved {}; the contributors' stakes unchanged {}; exit event pending {}".format(
+                       swap_before, receipt is None, still, unchanged_moved, unchanged_stakes, sorted(pending_exits.get(sesh_bls.lower(), ()))))
+
+        # The swap: the contracts' MockTokenSwap at 4 SESH : 1 FOLD (1 SESH unit : 250,000,000 FOLD
+        # units, 9 against 18 decimals), paying FOLD from its own balance
+        swap_json = ctx['artifact']('MockTokenSwap')
+        tx = ethereum.send_tx("Deploy the SESH swap", operator, w3.eth.contract(abi=swap_json['abi'], bytecode=swap_json['bytecode']).constructor(
+                w3.to_checksum_address(sesh), w3.to_checksum_address(fold), 250_000_000, 1), gas=3_000_000)
+        swap_addr = w3.eth.get_transaction_receipt(tx)['contractAddress']
+        swap = w3.eth.contract(address=swap_addr, abi=swap_json['abi'])
+        erc20[fold].transfer(fold_account, swap_addr, 1_000 * FOLD_UNIT)
+        set_tx = ethereum.send_tx("Set the SESH swap", operator, rewards.functions.setSeshSwap(swap_addr))
+
+        # What the contract's liquidation computes
+        new_req = rewards.functions.newTokenStakingRequirement().call()
+        sesh_liquidator, sesh_pool = penalty_parts(new_req)
+        sesh_slash = -(-(sesh_liquidator + sesh_pool) * 10**36 // swap.functions.previewRedeem(10**36).call())
+        capped = sesh_slash > sesh_liq_stake
+        if capped:
+            sesh_slash = sesh_liq_stake
+        proceeds = swap.functions.previewRedeem(sesh_slash).call()
+        if capped:
+            sesh_liquidator = proceeds * ratios['liquidatorRewardRatio'] // (ratios['liquidatorRewardRatio'] + ratios['poolShareOfLiquidationRatio'])
+        sesh_pool = proceeds - sesh_liquidator
+        deposit = self.sn_contract.serviceNodes(sesh_id).deposit
+
+        swap_holders = {**liquidation_holders, 'swap': swap_addr}
+        sesh_payment = watch_payment(operator.address, sesh)
+        stakes_held = contributor_stakes()
+        receipt = liquidate_sesh_node("Liquidate a SESH node through the SESH swap")
+        sesh_moved, sesh_released = transfers(receipt['transactionHash'], swap_holders) if receipt else ({}, {})
+        returned = rewards.events.ServiceNodeExit().process_receipt(receipt)[0]['args']['returnedAmount'] if receipt else None
+        want_sesh_moved = {('SESH', 'contract', 'swap'): sesh_slash, ('FOLD', 'swap', 'contract'): proceeds,
+                           ('FOLD', 'contract', 'liquidator'): sesh_liquidator, ('FOLD', 'contract', 'pool'): sesh_pool}
+        self.check("a legacy SESH node's liquidation after the new token is set slashes the SESH the swap turns into the new "
+                   "token's penalty ({} of {} FOLD), and pays the liquidator and the pool the FOLD it returns".format(
+                       "capped at the operator's stake" if capped else "uncapped", new_req / FOLD_UNIT),
+                   ethereum.tx_succeeded(set_tx) and receipt is not None and sesh_moved == want_sesh_moved and returned == deposit - sesh_slash,
+                   "slashed {} SESH of a {} SESH stake, {} SESH returned; the swap's {} FOLD: liquidator {}, pool {} FOLD; transfers {} "
+                   "(the pool released {} to the contract)".format(
+                       sesh_slash / SESH_UNIT, deposit / SESH_UNIT, None if returned is None else returned / SESH_UNIT,
+                       proceeds / FOLD_UNIT, sesh_liquidator / FOLD_UNIT, sesh_pool / FOLD_UNIT, sesh_moved, sesh_released))
+
+        wait_until("the liquidated SESH node's payment", lambda: 'paid' in sesh_payment, timeout=300)
+        sesh_stakes = {k: v - stakes_held[k] for k, v in contributor_stakes().items() if v != stakes_held[k]}
+        want_stakes = {}
+        for a, stake in sesh_liq_stakes.items():
+            slash = sesh_slash if a == operator.address.lower() else 0
+            want_stakes.update({(a[:8], 'SESH', 'lifetime_unlocked_stakes'): stake - slash, (a[:8], 'SESH', 'locked_stakes'): -stake})
+            if slash:
+                want_stakes[(a[:8], 'SESH', 'lifetime_liquidated_stakes')] = slash
+        self.check("oxend has the SESH node's slash as the operator's, liquidated under SESH (nothing under FOLD), and pays the "
+                   "stakes back in SESH, the operator's less the slash, at the deregistration lock's end",
+                   sesh_stakes == want_stakes
+                   and sesh_payment.get('exit') is not None
+                   and sesh_payment['paid'] == sesh_payment['exit'] + max(sesh_dereg_at + lock - sesh_payment['exit'], 1),
+                   "deregistered at {}; exit at {}, paid at {}; the contributors' changes {}".format(
+                       sesh_dereg_at, sesh_payment.get('exit'), sesh_payment.get('paid'), sesh_stakes))
 
         # The transactions only the restarted node has: on its restart its L2 tracker went over its
         # L2 history again, and makes a transaction for an event there that isn't in the chain, which
@@ -3027,12 +3190,13 @@ class SNNetwork:
                        "paid {}".format({name.get(t, t): v for t, v in paid.items()}))
 
         def liquidated(delta):
-            return [] if delta(fold, 'lifetime_liquidated_stakes') == 2 * penalty else [
-                    ("FOLD", "liquidated", delta(fold, 'lifetime_liquidated_stakes'), 2 * penalty)]
+            want = {fold: 2 * penalty, sesh: sesh_slash}
+            return [(name[t], "liquidated", delta(t, 'lifetime_liquidated_stakes'), v)
+                    for t, v in want.items() if delta(t, 'lifetime_liquidated_stakes') != v]
         self.close_ledger(ledger, name, extra=liquidated)
 
         stop_exits.set()
-        want_lists = {d: kind for kinds, kind in (((sesh_node, self.fold_solo), 'exits'), ((self.fold_multi, self.fold_dereg), 'liquidations'))
+        want_lists = {d: kind for kinds, kind in (((sesh_node, self.fold_solo), 'exits'), ((self.fold_multi, self.fold_dereg, sesh_liq), 'liquidations'))
                       for d in kinds}
         seen_lists = {d.name: sorted(pending_exits.get(d.get_service_keys().bls_pubkey.lower(), ())) for d in want_lists}
         self.check("get_pending_events lists the voluntary exits' events under exits and the liquidations' under liquidations",
