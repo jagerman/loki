@@ -195,6 +195,7 @@ class Daemon(RPCDaemon):
         self.peers     = []
         self.keys      = None
         self.datadir   = '{}/oxen-{}'.format(datadir or '.', self.rpc_port)
+        self.service_node = service_node
 
         self.args = [oxend] + list(self.__class__.base_args)
         self.args += (

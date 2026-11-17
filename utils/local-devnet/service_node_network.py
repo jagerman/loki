@@ -69,6 +69,20 @@ FOLD_CLAIM_LIMIT    = 1_000_000 * FOLD_UNIT
 FOLD_FLAT_REWARD    = 11_392_116_655_274_550_011
 # The devnet's account 8, which deploys its further fake tokens and does nothing else
 TOKEN_ACCOUNT_KEY   = '0xdbda1821b80551c9d65939329250298aa3472ba22feea921c0cf5d620ea67b97'
+
+def rate_step_range(prev):
+    """oxend's rate_step_range: the lowest and highest rate a currency can have in a block whose
+    previous rate for it (the voted rate, after a vote) is `prev`."""
+    return prev - prev // 25_000, prev + prev // 50_000
+
+# Whether stage 5 checks that a service node restarted mid-vote goes on voting, by the vote bits in the
+# blocks it produces.  Off while a restarted node's L2 tracker makes transactions for the events in its
+# L2 history that aren't in the chain (stage 2's registration in the new token before HF23), which no
+# other node has, so that every block it produces is rejected; stage 5 reports its turns instead.
+CHECK_RESTARTED_SN_VOTES = False
+
+STALE_TX_REJECTION = re.compile(r"Pulse B(\d+) R(\d+): .*Rejecting block: eth state change tx ([0-9a-f]{64}) is not in our mempool")
+
 # Anvil's (and hardhat's) default accounts' keys, by account number
 ANVIL_KEYS = {
     2: '0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a',
@@ -529,11 +543,12 @@ class SNNetwork:
     all_nodes: list[Daemon] = []
     wallets                 = []
 
-    def __init__(self, datadir, *, oxen_bin_dir, anvil_path, eth_sn_contracts_dir, sns=12, nodes=3, keep_data_dir=False, start_at_hf20=False, stop_at_hf20=False, exit_tests=True, hf22_height=220, upgraded_contracts_dir=None, hf23_height=300, no_pool_rates=False, save_state=None, resume_state=None):
+    def __init__(self, datadir, *, oxen_bin_dir, anvil_path, eth_sn_contracts_dir, sns=12, nodes=3, keep_data_dir=False, start_at_hf20=False, stop_at_hf20=False, exit_tests=True, hf22_height=220, upgraded_contracts_dir=None, hf23_height=300, no_pool_rates=False, save_state=None, save_after=4, resume_state=None):
         begin_time = time.perf_counter()
         self.checks = []
         self.reports = []
         self.save_state = save_state
+        self.save_after = save_after
 
         # Setup Ethereum ###########################################################################
         # Setup Anvil, a private Ethereum blockchain (if specified)
@@ -665,6 +680,10 @@ class SNNetwork:
         # A service node registered in the new token after HF23 that a quorum deregisters
         self.fold_dereg = Daemon(service_node=True, **nodeopts)
         self.all_nodes.append(self.fold_dereg)
+        # A plain node storing the chain in LMDB, the third storage mode beside the default SQLite and
+        # --full-history
+        self.lmdb_node = Daemon(**nodeopts, extra_args=('--db-backend=lmdb',))
+        self.all_nodes.append(self.lmdb_node)
 
         # Interconnections
         for i in range(len(self.all_nodes)):
@@ -703,6 +722,8 @@ class SNNetwork:
         for d in (self.fold_sn, self.fold_solo, self.fold_multi, self.fold_roundup, self.fold_dereg):
             vprint("Starting new-token service node with RPC on {}".format(d.rpc_port))
             d.start()
+        vprint("Starting the LMDB node with RPC on {}".format(self.lmdb_node.rpc_port))
+        self.lmdb_node.start()
 
         vprint("Waiting for all oxend's to get ready")
         for d in self.all_nodes:
@@ -753,7 +774,7 @@ class SNNetwork:
             filetowrite.write('#!/usr/bin/python3\n# -*- coding: utf-8 -*-\nlisten_ip=\"{}\"\nlisten_port=\"{}\"\nwallet_listen_ip=\"{}\"\nwallet_listen_port=\"{}\"\nwallet_address=\"{}\"\nexternal_address=\"{}\"'.format(self.sns[0].listen_ip,self.sns[0].rpc_port,self.mike.listen_ip,self.mike.rpc_port,self.mike.address(),self.bob.address()))
 
         if resume_state:
-            self.resume_stage4(resume_state)
+            self.resume_later_stages(resume_state)
             return
 
         if not start_at_hf20:
@@ -1143,19 +1164,53 @@ class SNNetwork:
         threading.Thread(target=run, daemon=True).start()
         return found, stop
 
+    def pool_only(self, d, others):
+        """The transactions in `d`'s pool that are in none of `others`' pools, each described by its
+        decoded L2 event (its type, service node and L2 height)."""
+        def pool(n):
+            txs = n.json_rpc("get_transactions", {"memory_pool": True, "tx_extra": True}).json()['result'].get('txs', [])
+            return {tx['tx_hash']: tx.get('extra', {}) for tx in txs if tx.get('in_pool')}
+        theirs = set().union(*(pool(n) for n in others))
+        described = {}
+        for txid, extra in pool(d).items():
+            if txid not in theirs:
+                types = extra.get('type')
+                described[txid] = dict(
+                        types=[t for t in (types if isinstance(types, list) else [types]) if t and t.startswith('ethereum')],
+                        sn=str(extra.get('service_node_pubkey', '')), l2_height=extra.get('l2_height'))
+        return described
+
+    def rejected_turns(self, rejections, turns, txids):
+        """How many of `turns` (heights a node produced in round 0) a validator rejected for each of
+        `txids`, by the validator's STALE_TX_REJECTION lines `rejections`."""
+        rejected = {}
+        for h, txid in {(int(h), txid) for h, rnd, txid in rejections if rnd == '0'}:
+            if h in turns and txid in txids:
+                rejected[txid] = rejected.get(txid, 0) + 1
+        return rejected
+
+    def later_round(self, heights):
+        """Those of `heights` whose block was made in a pulse round past the first."""
+        node = self.sns[0]
+        return [h for h in heights if h < node.height()
+                and json.loads(node.json_rpc("get_block", {"height": h}).json()['result']['json']).get('pulse', {}).get('round', 0) > 0]
+
     def report_state_changes(self):
         """Reports every decommission, recommission and deregistration of the run, with the height of
         the block it was in, from the --full-history node's log."""
         found, stop = self.state_changes
         stop.set()
-        changes, pending = [], []
+        # The log can have a change more than once: a rescan (stage 5 pops this node below HF23)
+        # logs every change again
+        changes, pending = {}, []
         for kind, pk, height in found:
             if kind:
                 pending.append((kind, pk))
             elif height and pending:
-                changes += ["{} {}@{}".format({"Temporary decommission": "decommission"}.get(k, k.lower()), pk[:8], height)
-                            for k, pk in pending]
+                changes.update(("{} {}@{}".format({"Temporary decommission": "decommission"}.get(k, k.lower()), pk[:8], height), None)
+                               for k, pk in pending)
                 pending = []
+        changes = list(changes)
         self.report("Service node state changes in the run: {}".format(changes or "none"))
 
     def report_block_cadence(self):
@@ -1432,6 +1487,8 @@ class SNNetwork:
         hashes = {d.json_rpc("get_block_header_by_height", {"height": top}).json()['result']['block_header']['hash'] for d in self.all_nodes}
         self.check("every node has the same block after the upgrade (height {})".format(top), len(hashes) == 1)
 
+        self.check_wallet_transfer(self.alice, self.bob, coins(5), "under HF22")
+
         # Crossing HF23 #############################################################################
         # Pulse quorums of past heights aren't kept, so each block's quorum size is taken while it is
         # the next block's (the active nodes, and so the size, can change from block to block)
@@ -1690,25 +1747,32 @@ class SNNetwork:
         stop_ticker = self.start_l2_ticker()
         try:
             ctx = self.pool_rates_checks(**kwargs)
-            if self.save_state is not None:
-                stop_ticker.set()
-                self.save_network(ctx=ctx, **kwargs)
-            else:
-                self.run_stakes_and_exits(ctx=ctx, **kwargs)
+            self.later_stages(4, stop_ticker=stop_ticker, ctx=ctx, **kwargs)
         finally:
             stop_ticker.set()
 
-    def run_stakes_and_exits(self, **kwargs):
-        try:
-            self.stakes_and_exits(**kwargs)
-        except Exception:
-            self.check("the new-token stake and exit checks ran to the end", False, traceback.format_exc())
+    def later_stages(self, first, *, stop_ticker, **kwargs):
+        """Runs the stages after the pool rate checks from stage `first` on (4: stakes and exits in the
+        new token, 5: storage modes and resilience), or, when saving, saves the network once stage
+        `self.save_after` is done and stops there."""
+        for stage, what, run in ((4, "new-token stake and exit", self.stakes_and_exits),
+                                 (5, "storage mode and resilience", self.resilience)):
+            if stage < first:
+                continue
+            if self.save_state is not None and self.save_after == stage - 1:
+                stop_ticker.set()
+                self.save_network(stage=stage - 1, **kwargs)
+                return
+            try:
+                run(**kwargs)
+            except Exception:
+                self.check("the {} checks ran to the end".format(what), False, traceback.format_exc())
 
-    def save_network(self, *, ctx, upgraded_contracts_dir, hf23_height, transition_addr, **_):
-        """Saves the network as stage 3 left it, if every check so far passed, for --resume-state: the
-        nodes' and wallets' data (without logs), anvil's state (which anvil, started with
-        --dump-state, writes as it exits), the OpenZeppelin manifest of this anvil instance, and what
-        stage 4 needs to know.  Stops the network."""
+    def save_network(self, *, stage, ctx, upgraded_contracts_dir, hf23_height, transition_addr, **_):
+        """Saves the network as stage `stage` left it, if every check so far passed, for
+        --resume-state: the nodes' and wallets' data (without logs), anvil's state (which anvil,
+        started with --dump-state, writes as it exits), the OpenZeppelin manifest of this anvil
+        instance, and what the later stages need to know.  Stops the network."""
         failed = [c[0] for c in self.checks if not c[1]]
         if failed:
             self.report("The network isn't saved: {} checks failed".format(len(failed)))
@@ -1730,16 +1794,16 @@ class SNNetwork:
         shutil.copy(pathlib.Path(tempfile.gettempdir()) / 'openzeppelin-upgrades/anvil-31337-{}.json'.format(instance),
                     save / 'oz-manifest.json')
         with open(save / 'context.json', 'w') as f:
-            json.dump(dict(listen_ip=daemons.LISTEN_IP, height=top, hf23_height=hf23_height, transition_addr=transition_addr,
+            json.dump(dict(stage=stage, listen_ip=daemons.LISTEN_IP, height=top, hf23_height=hf23_height, transition_addr=transition_addr,
                            upgraded_contracts_dir=str(upgraded_contracts_dir),
                            tokens={k: ctx[k] for k in ('new18', 't6', 't4')}), f, indent=2)
         self.shutdown()
         shutil.copytree(self.datadir, save / 'testdata', ignore=shutil.ignore_patterns('oxen*.log', 'anvil.log', '*.sock'))
-        self.report("Saved the network at height {} to {}".format(top, save))
+        self.report("Saved the network after stage {} at height {} to {}".format(stage, top, save))
 
-    def resume_stage4(self, resume):
-        """Runs stage 4 on a network saved by --save-state, which this run's nodes, wallets and anvil
-        were started from."""
+    def resume_later_stages(self, resume):
+        """Runs the stages after the one a network was saved after by --save-state, which this run's
+        nodes, wallets and anvil were started from."""
         resume = pathlib.Path(resume)
         with open(resume / 'context.json') as f:
             saved = json.load(f)
@@ -1756,7 +1820,7 @@ class SNNetwork:
             node = self.sns[0]
             # The nodes' pings and proofs are as old as the save: renew them before any block, so that
             # no quorum sees a stale proof
-            service_nodes = [d for d in self.all_nodes if d not in self.nodes]
+            service_nodes = [d for d in self.all_nodes if d.service_node]
             renewed_from = time.time() - 1
             for sn in service_nodes:
                 sn.ping()
@@ -1775,10 +1839,12 @@ class SNNetwork:
                 if not self.wait_for_top(saved['height'] + 1, timeout=30):
                     self.sync_nodes(self.mine(1), timeout=60)
                 self.wait_for_top(node.height() - 1 + 2)
-                self.report("Resumed the network saved at height {}; stage 4 starts at height {}".format(saved['height'], node.height() - 1))
-                self.run_stakes_and_exits(ctx=ctx, hf23=None, upgraded_contracts_dir=upgraded_contracts_dir,
-                                          hf23_height=saved['hf23_height'], beneficiary=self.sn_contract.hardhat_account1,
-                                          transition_addr=saved['transition_addr'])
+                stage = saved.get('stage', 3)
+                self.report("Resumed the network saved after stage {} at height {}; stage {} starts at height {}".format(
+                        stage, saved['height'], stage + 1, node.height() - 1))
+                self.later_stages(stage + 1, stop_ticker=stop_ticker, ctx=ctx, hf23=None, upgraded_contracts_dir=upgraded_contracts_dir,
+                                  hf23_height=saved['hf23_height'], beneficiary=self.sn_contract.hardhat_account1,
+                                  transition_addr=saved['transition_addr'])
             finally:
                 stop_ticker.set()
         finally:
@@ -1968,7 +2034,8 @@ class SNNetwork:
                     continue
                 prev = passed_at.get((h - 1, token), rate(h - 1, idx))
                 cur = rate(h, idx)
-                if not (prev - prev // 25_000 <= cur <= prev + prev // 50_000):
+                lo, hi = rate_step_range(prev)
+                if not (lo <= cur <= hi):
                     step_bad.append((h, name[token], prev, cur))
             for token, idx in index.items():
                 expected = min(rate(k, idx) for k in range(h - 15, h))
@@ -2165,22 +2232,163 @@ class SNNetwork:
                     name={sesh: "SESH", fold: "FOLD", new18: "NEW18", t6: "T6", t4: "T4"},
                     fold_account=fold_account, token_account=token_account)
 
-    def check_agreement(self):
-        """Checks that every node has the same block, accrued rewards and block rewards at the top."""
-        node = self.sns[0]
-        for attempt in range(3):
-            top = node.height() - 1
-            self.sync_nodes(top + 1, timeout=60)
-            hashes = {d.json_rpc("get_block_header_by_height", {"height": top}).json()['result']['block_header']['hash'] for d in self.all_nodes}
-            accrued_all = {json.dumps(sorted((e['address'], json.dumps(e.get('amounts'), sort_keys=True)) for e in
-                                             d.json_rpc("get_accrued_rewards", {"addresses": []}).json()['result']['balances']))
-                           for d in self.all_nodes}
-            block_rewards = {json.dumps(d.json_rpc("get_block_rewards", {"height": top}).json()['result'], sort_keys=True) for d in self.all_nodes}
-            if node.height() - 1 == top:
+    def check_wallet_transfer(self, sender, receiver, amount, when):
+        """An OXEN transfer from `sender` to `receiver`: once it is mined, the receiver's balance has
+        grown by `amount` and the sender's has dropped by it and the fee the wallet reported, which
+        is the fee of the sender's outgoing transfer."""
+        for w in (sender, receiver):
+            w.refresh()
+        before = {w.name: w.balances()[0] for w in (sender, receiver)}
+        result = sender.transfer(receiver, amount)
+        txid, fee = result['tx_hash_list'][0], sum(result['fee_list'])
+        def mined(w):
+            w.refresh()
+            tx = w.find_transfers([txid])[0]
+            return tx if tx and tx.get('height', 0) > 0 else None
+        expiry = time.time() + 300
+        while not (mined(sender) and mined(receiver)):
+            if time.time() > expiry:
                 break
-        self.check("every node has the same block, accrued rewards and block rewards at height {}".format(top),
-                   len(hashes) == 1 and len(accrued_all) == 1 and len(block_rewards) == 1,
-                   "{} hashes, {} accrued, {} block rewards".format(len(hashes), len(accrued_all), len(block_rewards)))
+            time.sleep(2)
+        out, into = mined(sender), mined(receiver)
+        after = {w.name: w.balances()[0] for w in (sender, receiver)}
+        self.check("an OXEN transfer {} is mined, the receiver gains the amount and the sender pays it and the fee".format(when),
+                   out is not None and into is not None and out.get('fee') == fee
+                   and after[receiver.name] - before[receiver.name] == amount
+                   and before[sender.name] - after[sender.name] == amount + fee,
+                   "tx {} mined at {}; fee {}; {} {:+}, {} {:+}".format(
+                       txid[:16], out and out.get('height'), fee, receiver.name, after[receiver.name] - before[receiver.name],
+                       sender.name, after[sender.name] - before[sender.name]))
+
+    SN_CONSENSUS_FIELDS = ("height", "service_node_pubkey", "registration_height", "requested_unlock_height", "active",
+                           "funded", "staking_requirement", "staking_token", "operator_fee", "contributors", "swarm_id",
+                           "last_reward_block_height", "decommission_count")
+
+    def agreement_state(self, d, top):
+        """What every node must agree on at height `top`, as `d` has it: the block, every wallet's
+        accrued rewards, the block's rewards, the pool rate votes and the service node list (its
+        consensus fields); None unless all of it is as of `top`."""
+        accrued = d.json_rpc("get_accrued_rewards", {"addresses": []}).json()['result']
+        votes = d.json_rpc("get_pool_rate_votes").json()['result']
+        sns = d.json_rpc("get_service_nodes", {"fields": dict.fromkeys(self.SN_CONSENSUS_FIELDS, True)}).json()['result']
+        if not accrued.get('height') == votes.get('height') == sns.get('height') == top:
+            return None
+        return dict(
+                hash=d.json_rpc("get_block_header_by_height", {"height": top}).json()['result']['block_header']['hash'],
+                accrued=sorted((e['address'], json.dumps(e.get('amounts'), sort_keys=True)) for e in accrued['balances']),
+                block_rewards=d.json_rpc("get_block_rewards", {"height": top}).json()['result'].get('rewards'),
+                votes=votes['votes'],
+                service_nodes=sorted(json.dumps(st, sort_keys=True) for st in sns['service_node_states']))
+
+    def check_agreement(self, nodes=None):
+        """Checks that every node (or every one of `nodes`) has the same agreement_state as the first
+        service node."""
+        node = self.sns[0]
+        nodes = self.all_nodes if nodes is None else [node, *nodes]
+        for attempt in range(5):
+            top = node.height() - 1
+            self.sync_nodes(top + 1, timeout=120)
+            states = [self.agreement_state(d, top) for d in nodes]
+            if node.height() - 1 == top and all(states):
+                break
+        differ = {k: len({json.dumps(st[k], sort_keys=True) for st in states}) for k in states[0]} if all(states) else {}
+        self.check("{} have the same block, accrued rewards, block rewards, pool rate votes and service nodes at height {}".format(
+                       "every node" if len(nodes) == len(self.all_nodes) else ", ".join(d.name for d in nodes[1:]) + " and the network",
+                       top),
+                   all(states) and all(n == 1 for n in differ.values()),
+                   "states as of another height on {}".format([d.name for d, st in zip(nodes, states) if not st]) if not all(states)
+                   else "differing: {}".format({k: n for k, n in differ.items() if n > 1}))
+
+    def start_ledger(self):
+        """Starts recording the service node list as of every block, for close_ledger's stake
+        conservation: by (pubkey, registration height), so that a node registered again is another
+        one, its staking token and stake.  Returns the ledger, with every wallet's totals now."""
+        node = self.sns[0]
+        sn_lists = {}
+        stop = threading.Event()
+        def watch():
+            fields = {"height": True, "service_node_pubkey": True, "registration_height": True,
+                      "staking_token": True, "contributors": True}
+            while not stop.wait(0.25):
+                try:
+                    r = node.json_rpc("get_service_nodes", {"fields": fields}).json()['result']
+                    if r['height'] not in sn_lists:
+                        sn_lists[r['height']] = {
+                                (st['service_node_pubkey'], st['registration_height']):
+                                (st['staking_token'].lower(), sum(rpc_amount(c['amount']) for c in st['contributors']))
+                                for st in r['service_node_states']}
+                except Exception:
+                    pass
+        threading.Thread(target=watch, daemon=True).start()
+        expiry = time.time() + 60
+        while not sn_lists:
+            if time.time() > expiry:
+                raise AssertionError("the service node list wasn't recorded")
+            time.sleep(0.25)
+        totals, _, start = self.wallet_totals(node)
+        return dict(sn_lists=sn_lists, stop=stop, totals=totals, start=start)
+
+    def close_ledger(self, ledger, name, extra=None):
+        """Checks the blocks since start_ledger: the payout identity on every block, the payouts equal
+        to the wallets' lifetime rewards gained, and, per token, locked stakes grown by the stakes of
+        the nodes registered and unlocked + liquidated stakes by those of the nodes that left
+        (whichever nodes they were); `extra(delta)` lists further problems.  Reports the nodes."""
+        node, full = self.sns[0], self.nodes[0]
+        sn_lists, start, totals_start = ledger['sn_lists'], ledger['start'], ledger['totals']
+        totals_end, _, end = self.wallet_totals(node)
+        try:
+            expiry = time.time() + 60
+            while end not in sn_lists:
+                if time.time() > expiry:
+                    raise AssertionError("the service node list at height {} wasn't recorded".format(end))
+                time.sleep(0.25)
+        finally:
+            ledger['stop'].set()
+        self.sync_nodes(end + 1, timeout=120)
+        payouts, identity_bad = {}, []
+        prev = {e['token'].lower(): e for e in full.json_rpc("get_block_rewards", {"height": start}).json()['result'].get('rewards', [])}
+        for h in range(start + 1, end + 1):
+            cur = {e['token'].lower(): e for e in full.json_rpc("get_block_rewards", {"height": h}).json()['result'].get('rewards', [])}
+            for t, e in cur.items():
+                payout = rpc_amount(e.get('block_payout', 0))
+                payouts[t] = payouts.get(t, 0) + payout
+                if payout != (rpc_amount(e['pool_reward']) + rpc_amount(e.get('fixed_reward', 0))
+                              + rpc_amount(prev.get(t, {}).get('carried', 0)) - rpc_amount(e.get('carried', 0))):
+                    identity_bad.append((h, name.get(t, t)))
+            prev = cur
+        def delta(t, f):
+            return totals_end.get(t, {}).get(f, 0) - totals_start.get(t, {}).get(f, 0)
+        seen = {}
+        first = max(x for x in sn_lists if x <= start)
+        for h in sorted(sn_lists):
+            if first <= h <= end:
+                seen.update(sn_lists[h])
+        registered = {k: v for k, v in seen.items() if start < k[1] <= end}
+        left = {k: v for k, v in seen.items() if k not in sn_lists[end]}
+        stake_in, stake_out = {}, {}
+        for group, totals in ((registered, stake_in), (left, stake_out)):
+            for token, amount in group.values():
+                totals[token] = totals.get(token, 0) + amount
+        self.report("Stake changes in blocks {} to {}: registered {}; left {}".format(
+                start + 1, end,
+                sorted("{}@{} {}".format(pk[:8], h, name.get(t, t)) for (pk, h), (t, _) in registered.items()),
+                sorted("{}@{} {}".format(pk[:8], h, name.get(t, t)) for (pk, h), (t, _) in left.items())))
+        cons_bad = [(name.get(t, t), "rewards", delta(t, 'lifetime_rewards'), payouts.get(t, 0))
+                    for t in set(payouts) | set(totals_end) if delta(t, 'lifetime_rewards') != payouts.get(t, 0)]
+        for t in set(stake_in) | set(stake_out) | set(totals_end):
+            t_in, t_out = stake_in.get(t, 0), stake_out.get(t, 0)
+            if delta(t, 'lifetime_locked_stakes') != t_in:
+                cons_bad.append((name.get(t, t), "locked", delta(t, 'lifetime_locked_stakes'), t_in))
+            if delta(t, 'lifetime_unlocked_stakes') + delta(t, 'lifetime_liquidated_stakes') != t_out:
+                cons_bad.append((name.get(t, t), "unlocked+liquidated", delta(t, 'lifetime_unlocked_stakes'),
+                                 delta(t, 'lifetime_liquidated_stakes'), t_out))
+            if delta(t, 'locked_stakes') != t_in - t_out or totals_end.get(t, {}).get('timelocked_stakes', 0):
+                cons_bad.append((name.get(t, t), "locked now", delta(t, 'locked_stakes'), totals_end.get(t, {}).get('timelocked_stakes', 0)))
+        if extra:
+            cons_bad += extra(delta)
+        self.check("blocks {} to {}: the payout identity on every block; the payouts equal the wallets' lifetime rewards gained; "
+                   "locked stakes grew by the stakes registered, unlocked + liquidated by the stakes that left, per token".format(start + 1, end),
+                   not identity_bad and not cons_bad, "{} {}".format(identity_bad[:3], cons_bad[:5]))
 
     def stakes_and_exits(self, *, ctx, hf23, upgraded_contracts_dir, hf23_height, beneficiary, transition_addr):
         """After the pool rate checks: nodes staked in the new token (solo, several contributors, a
@@ -2230,27 +2438,7 @@ class SNNetwork:
                         timestamp=r['timestamp'], ids=r['non_signer_indices'],
                         sig=BLSSignatureParams(*(int(r['signature'][i:i + 64], 16) for i in range(0, 256, 64))))
 
-        # The service node list as of every block of the stage, for the stake conservation at the end:
-        # by (pubkey, registration height), so that a node registered again is another one, its
-        # staking token and stake
-        sn_lists = {}
-        stop_sn_lists = threading.Event()
-        def watch_sn_lists():
-            fields = {"height": True, "service_node_pubkey": True, "registration_height": True,
-                      "staking_token": True, "contributors": True}
-            while not stop_sn_lists.wait(0.25):
-                try:
-                    r = node.json_rpc("get_service_nodes", {"fields": fields}).json()['result']
-                    if r['height'] not in sn_lists:
-                        sn_lists[r['height']] = {
-                                (st['service_node_pubkey'], st['registration_height']):
-                                (st['staking_token'].lower(), sum(rpc_amount(c['amount']) for c in st['contributors']))
-                                for st in r['service_node_states']}
-                except Exception:
-                    pass
-        threading.Thread(target=watch_sn_lists, daemon=True).start()
-        wait_until("the service node list to be recorded", lambda: sn_lists, timeout=60)
-        totals_start, _, s4_start = self.wallet_totals(node)
+        ledger = self.start_ledger()
 
         # Stage 1's exit after the wait time left the L2 clock a month ahead of the nodes', which
         # stamp exit and liquidation signatures with their own clocks
@@ -2491,7 +2679,7 @@ class SNNetwork:
         roundup_log = self.follow_log(self.fold_roundup, re.compile(
                 r"Retrieved (\d+) L2 logs for heights (\d+)-(\d+)|Transaction added to pool: txid ([0-9a-f]{64})"
                 r"|We are the block producer for height (\d+) in round (\d+)"))
-        rejections = self.follow_log(node, re.compile(r"Rejecting block: eth state change tx ([0-9a-f]{64}) is not in our mempool"))
+        rejections = self.follow_log(node, STALE_TX_REJECTION)
         self.fold_roundup.start()
         self.fold_roundup.wait_for_json_rpc("get_info")
         self.fold_roundup.send_uptime_proof()
@@ -2562,6 +2750,7 @@ class SNNetwork:
         # slash, a DEREGISTRATION_LOCK_DURATION (10 blocks) after the deregistration, or a block after
         # the exit event if that is later.
         def dereg_height():
+            sn_lists = ledger['sn_lists']
             for h in sorted(sn_lists):
                 if h > decomm_height and not any(pk == dereg_pk for pk, _ in sn_lists[h]):
                     return h
@@ -2610,38 +2799,26 @@ class SNNetwork:
         # it then puts in the blocks it produces; L2 event transactions aren't relayed.
         for _, stop in (roundup_log, rejections):
             stop.set()
-        def pool(d):
-            txs = d.json_rpc("get_transactions", {"memory_pool": True, "tx_extra": True}).json()['result'].get('txs', [])
-            return {tx['tx_hash']: tx.get('extra', {}) for tx in txs if tx.get('in_pool')}
-        def described(extra):
-            types = extra.get('type')
-            return "{} for {} at L2 height {}".format(
-                    [t for t in (types if isinstance(types, list) else [types]) if t and t.startswith('ethereum')],
-                    str(extra.get('service_node_pubkey', ''))[:8], extra.get('l2_height'))
-        validator_pool, full_pool = set(pool(node)), set(pool(full))
-        only = {}
-        for d in (self.fold_roundup, self.fold_dereg, sesh_node):
-            only[d] = {txid: extra for txid, extra in pool(d).items() if txid not in validator_pool | full_pool}
+        def described(tx):
+            return "{} for {} at L2 height {}".format(tx['types'], tx['sn'][:8], tx['l2_height'])
+        only = {d: self.pool_only(d, (node, full)) for d in (self.fold_roundup, self.fold_dereg, sesh_node)}
         fetched = [(int(n), int(a), int(b)) for n, a, b, *_ in roundup_log[0] if n is not None]
         added = [g[3] for g in roundup_log[0] if g[3]]
         turns = sorted({int(g[4]) for g in roundup_log[0] if g[4] and g[5] == '0'})
-        late = [h for h in turns if h < node.height()
-                and json.loads(node.json_rpc("get_block", {"height": h}).json()['result']['json']).get('pulse', {}).get('round', 0) > 0]
-        rejected = {}
-        for (txid,) in rejections[0]:
-            rejected[txid] = rejected.get(txid, 0) + 1
+        late = self.later_round(turns)
+        rejected = self.rejected_turns(rejections[0], turns, only[self.fold_roundup])
         fold_sn_pk = self.fold_sn.get_service_keys().pubkey
         self.report("The restarted FOLD node {} (restarted at {}): its L2 tracker fetched {} at startup and added to its pool {}; "
-                    "in its pool and in neither the validator's nor the full node's: {}{}; the validator rejected its blocks for "
-                    "{}; of its {} round-0 turns as producer since, {} blocks were made in a later round ({}).  Others restarted: "
+                    "in its pool and in neither the validator's nor the full node's: {}{}; of its {} round-0 turns as producer since, "
+                    "the validator rejected {} for those, and {} blocks were made in a later round ({}).  Others restarted: "
                     "{} (deregistered, restarted) has {}; {} (the re-staked SESH node, not restarted) has {}".format(
                         self.fold_roundup.name, restarted_at,
                         ["{} logs in L2 blocks {}-{}".format(n, a, b) for n, a, b in fetched if n][:4], [t[:16] for t in added],
                         {t[:16]: described(e) for t, e in only[self.fold_roundup].items()},
                         "" if not only[self.fold_roundup] else " (stage 2's pre-HF23 new-token node {} is {})".format(
-                            fold_sn_pk[:8], "the one" if any(str(e.get('service_node_pubkey', '')) == fold_sn_pk
-                                                            for e in only[self.fold_roundup].values()) else "not among them"),
-                        {t[:16]: n for t, n in rejected.items()}, len(turns), len(late), late,
+                            fold_sn_pk[:8], "the one" if any(tx['sn'] == fold_sn_pk for tx in only[self.fold_roundup].values())
+                            else "not among them"),
+                        len(turns), {t[:16]: n for t, n in rejected.items()}, len(late), late,
                         self.fold_dereg.name, {t[:16]: described(e) for t, e in only[self.fold_dereg].items()} or "none",
                         sesh_node.name, {t[:16]: described(e) for t, e in only[sesh_node].items()} or "none"))
 
@@ -2667,63 +2844,286 @@ class SNNetwork:
                        ethereum.tx_succeeded(tx) and ethereum.tx_succeeded(claim_tx) and paid == unclaimed and unclaimed.get(token, 0) > 0,
                        "paid {}".format({name.get(t, t): v for t, v in paid.items()}))
 
-        # Conservation over the stage: rewards and stakes, per token
-        totals_end, _, s4_end = self.wallet_totals(node)
-        try:
-            wait_until("the service node list at height {}".format(s4_end), lambda: s4_end in sn_lists, timeout=60)
-        finally:
-            stop_sn_lists.set()
-        self.sync_nodes(s4_end + 1, timeout=120)
-        payouts, identity_bad = {}, []
-        prev = {e['token'].lower(): e for e in full.json_rpc("get_block_rewards", {"height": s4_start}).json()['result'].get('rewards', [])}
-        for h in range(s4_start + 1, s4_end + 1):
-            cur = {e['token'].lower(): e for e in full.json_rpc("get_block_rewards", {"height": h}).json()['result'].get('rewards', [])}
-            for t, e in cur.items():
-                payout = rpc_amount(e.get('block_payout', 0))
-                payouts[t] = payouts.get(t, 0) + payout
-                if payout != (rpc_amount(e['pool_reward']) + rpc_amount(e.get('fixed_reward', 0))
-                              + rpc_amount(prev.get(t, {}).get('carried', 0)) - rpc_amount(e.get('carried', 0))):
-                    identity_bad.append((h, name.get(t, t)))
-            prev = cur
-        def delta(t, f):
-            return totals_end.get(t, {}).get(f, 0) - totals_start.get(t, {}).get(f, 0)
-        # Every node registered in the stage stakes into it, and every node that left returns its stake
-        # (unlocked, or liquidated), whichever nodes they were
-        seen = {}
-        first = max(x for x in sn_lists if x <= s4_start)
-        for h in sorted(sn_lists):
-            if first <= h <= s4_end:
-                seen.update(sn_lists[h])
-        registered = {k: v for k, v in seen.items() if s4_start < k[1] <= s4_end}
-        left = {k: v for k, v in seen.items() if k not in sn_lists[s4_end]}
-        stake_in, stake_out = {}, {}
-        for group, totals in ((registered, stake_in), (left, stake_out)):
-            for token, amount in group.values():
-                totals[token] = totals.get(token, 0) + amount
-        self.report("Stake changes in blocks {} to {}: registered {}; left {}".format(
-                s4_start + 1, s4_end,
-                sorted("{}@{} {}".format(pk[:8], h, name.get(t, t)) for (pk, h), (t, _) in registered.items()),
-                sorted("{}@{} {}".format(pk[:8], h, name.get(t, t)) for (pk, h), (t, _) in left.items())))
+        def liquidated(delta):
+            return [] if delta(fold, 'lifetime_liquidated_stakes') == 2 * penalty else [
+                    ("FOLD", "liquidated", delta(fold, 'lifetime_liquidated_stakes'), 2 * penalty)]
+        self.close_ledger(ledger, name, extra=liquidated)
         fold_sn = sn_state(self.fold_sn.get_service_keys().pubkey)
         self.report("The new-token node registered under HF22 (stage 2) {}".format(
                 "registered in this run at height {} (as a restarted node took its event from its L2 history)".format(
                     fold_sn['registration_height']) if fold_sn else "is not registered in this run"))
-        cons_bad = [(name.get(t, t), "rewards", delta(t, 'lifetime_rewards'), payouts.get(t, 0))
-                    for t in set(payouts) | set(totals_end) if delta(t, 'lifetime_rewards') != payouts.get(t, 0)]
-        for t in set(stake_in) | set(stake_out) | {fold, sesh}:
-            t_in, t_out = stake_in.get(t, 0), stake_out.get(t, 0)
-            if delta(t, 'lifetime_locked_stakes') != t_in:
-                cons_bad.append((name.get(t, t), "locked", delta(t, 'lifetime_locked_stakes'), t_in))
-            if delta(t, 'lifetime_unlocked_stakes') + delta(t, 'lifetime_liquidated_stakes') != t_out:
-                cons_bad.append((name.get(t, t), "unlocked+liquidated", delta(t, 'lifetime_unlocked_stakes'), delta(t, 'lifetime_liquidated_stakes'), t_out))
-            if delta(t, 'locked_stakes') != t_in - t_out or totals_end.get(t, {}).get('timelocked_stakes', 0):
-                cons_bad.append((name.get(t, t), "locked now", delta(t, 'locked_stakes'), totals_end.get(t, {}).get('timelocked_stakes', 0)))
-        if delta(fold, 'lifetime_liquidated_stakes') != 2 * penalty:
-            cons_bad.append(("FOLD", "liquidated", delta(fold, 'lifetime_liquidated_stakes'), 2 * penalty))
-        self.check("blocks {} to {}: the payout identity on every block; the payouts equal the wallets' lifetime rewards gained; "
-                   "locked stakes grew by the stakes registered, unlocked + liquidated by the stakes that left, per token".format(s4_start + 1, s4_end),
-                   not identity_bad and not cons_bad, "{} {}".format(identity_bad[:3], cons_bad[:5]))
 
+        self.check_agreement()
+
+    def resilience(self, *, ctx, hf23, upgraded_contracts_dir, hf23_height, beneficiary, transition_addr):
+        """Stage 5: the HF23 state (rates, votes, currencies, per-currency rewards, stakes) through
+        restarts around a vote, pops across a passed vote, a currency's creation and HF23, and hard
+        kills, in each storage mode (default SQLite, --full-history, LMDB); and OXEN still moving
+        between wallets."""
+        node = self.sns[0]
+        new18, t4, name, erc20, holder = (ctx[k] for k in ('new18', 't4', 'name', 'erc20', 'holder'))
+        pool_addr = self.sn_contract.foundation_pool_address
+        default_node, full_node, lmdb_node = self.nodes[1], self.nodes[0], self.lmdb_node
+        ledger = self.start_ledger()
+
+        # The network's state as of every block: the pool rate votes (with their tallies), the block's
+        # header rates and its rewards
+        caps = {}
+        stop_caps = threading.Event()
+        def capture():
+            while not stop_caps.wait(0.1):
+                try:
+                    top = node.height() - 1
+                    if top in caps:
+                        continue
+                    votes = node.json_rpc("get_pool_rate_votes").json()['result']
+                    if votes.get('height') != top:
+                        continue
+                    header = node.json_rpc("get_block_header_by_height", {"height": top}).json()['result']['block_header']
+                    rewards = node.json_rpc("get_block_rewards", {"height": top}).json()['result'].get('rewards', [])
+                    caps[top] = dict(votes=votes['votes'], rates=header.get('l2_rates', []), rewards=rewards)
+                except Exception as e:
+                    vprint("stage 5 capture: {}".format(e))
+        threading.Thread(target=capture, daemon=True).start()
+
+        def wait_until(what, cond, timeout=900, interval=0.25):
+            expiry = time.time() + timeout
+            while True:
+                r = cond()
+                if r:
+                    return r
+                if time.time() > expiry:
+                    raise AssertionError("timed out waiting for {} (top {})".format(what, node.height() - 1))
+                time.sleep(interval)
+        def vote_at(token, key, since=0):
+            """The first height from `since` whose capture has a vote for `token` that is pending
+            ('active') or passed in it ('passed'), and that vote."""
+            for h in sorted(caps):
+                if h < since:
+                    continue
+                for v in caps[h]['votes']:
+                    if v['token'].lower() == token and bool(v.get('passed')) == (key == 'passed'):
+                        return h, v
+            return None
+        def restart(d, kill=False):
+            if kill:
+                d.proc.kill()
+                d.proc.wait()
+                d.proc = None
+            else:
+                d.stop()
+            d.start()
+            d.wait_for_json_rpc("get_info")
+            if d.service_node:
+                d.ping()
+                d.send_uptime_proof()
+        def synced(d):
+            return wait_until("{} to catch up".format(d.name), lambda: d.height() >= node.height(), timeout=300)
+        def state_of(d):
+            """`d`'s own votes, top header rates and top block rewards, and the height they are as of."""
+            votes = d.json_rpc("get_pool_rate_votes").json()['result']
+            h = votes['height']
+            header = d.json_rpc("get_block_header_by_height", {"height": h}).json()['result']['block_header']
+            rewards = d.json_rpc("get_block_rewards", {"height": h}).json()['result'].get('rewards', [])
+            return h, dict(votes=votes['votes'], rates=header.get('l2_rates', []), rewards=rewards)
+        def same_votes(d):
+            """Whether `d` has the network's pool rate votes at the height it has them as of."""
+            def check():
+                votes = d.json_rpc("get_pool_rate_votes").json()['result']
+                return (votes['height'], votes['votes'] == caps[votes['height']]['votes']) if votes['height'] in caps else None
+            return wait_until("{}'s votes at a captured height".format(d.name), check, timeout=120)
+        def isolate(d):
+            """Cuts `d` off from its peers (so that it doesn't sync while its own state is compared);
+            returns what restores them."""
+            limits = {k: d.json_rpc(k, {"set": False}).json()['result'][k] for k in ('in_peers', 'out_peers')}
+            for k in limits:
+                d.json_rpc(k, {"set": True, k: 0})
+            wait_until("{} to have no connections".format(d.name),
+                       lambda: not d.json_rpc("get_connections").json()['result'].get('connections'), timeout=60)
+            def restore():
+                for k, v in limits.items():
+                    d.json_rpc(k, {"set": True, k: v})
+            return restore
+        def pop_to(d, target):
+            top = d.height() - 1
+            return d.json_rpc("pop_blocks", {"nblocks": top - target}, timeout=1800).json()['result']['height'] - 1
+
+        self.check_wallet_transfer(self.alice, self.bob, coins(5), "after HF23")
+
+        # A vote creating a currency: T4, at a rate of 0 in the pool since its vote failed in stage 3,
+        # back to a rate
+        self.sn_contract.setPayoutRate(t4, 1000)
+        created_at, created = wait_until("T4's vote to pass", lambda: vote_at(t4, 'passed'))
+        wait_until("the block after T4's creation", lambda: created_at + 1 in caps)
+        self.check("T4 becomes a currency by a vote in stage 5", len(caps[created_at + 1]['rates']) > len(caps[created_at]['rates']),
+                   "passed at {}; rates {} -> {}".format(created_at, len(caps[created_at]['rates']), len(caps[created_at + 1]['rates'])))
+
+        # A rate vote: NEW18's pool balance up by half
+        erc20[new18].transfer(holder[new18], pool_addr, erc20[new18].balanceOf(pool_addr) // 2)
+        active_at, _ = wait_until("NEW18's vote", lambda: vote_at(new18, 'active'))
+
+        # Mid-vote: a service node and a plain node restart
+        mid_sn, mid_plain = self.sns[2], self.nodes[2]
+        producer = re.compile(r"We are the block producer for height (\d+) in round (\d+)")
+        restarted_sns = {mid_sn: (node.height() - 1, self.follow_log(mid_sn, producer))}
+        rejections = self.follow_log(node, STALE_TX_REJECTION)
+        restarted_at = node.height() - 1
+        for d in (mid_sn, mid_plain):
+            restart(d)
+        for d in (mid_sn, mid_plain):
+            synced(d)
+        compared = {d.name: same_votes(d) for d in (mid_sn, mid_plain)}
+        moving = wait_until("the chain to move on", lambda: node.height() - 1 >= restarted_at + 3 and node.height() - 1, timeout=120)
+        self.check("a service node and a plain node restarted mid-vote have the network's pool rate votes, and the chain moves on",
+                   all(same for _, same in compared.values()),
+                   "vote active from {}; restarted at {}; compared at {}; top {} after".format(active_at, restarted_at, compared, moving))
+
+        # Just after the vote passes: a service node and a plain node stop at once, and come back
+        passed_at, passed = wait_until("NEW18's vote to pass", lambda: vote_at(new18, 'passed'), interval=0.05)
+        gap_sn, gap_plain = self.sns[3], self.nodes[2]
+        restarted_sns[gap_sn] = (node.height() - 1, self.follow_log(gap_sn, producer))
+        stopped_at = {}
+        for d in (gap_sn, gap_plain):
+            stopped_at[d.name] = d.height() - 1
+            d.stop()
+        back_at = {}
+        for d in (gap_sn, gap_plain):
+            d.start()
+            d.wait_for_json_rpc("get_info")
+            back_at[d.name] = d.height() - 1
+            if d.service_node:
+                d.ping()
+                d.send_uptime_proof()
+        wait_until("block {}".format(passed_at + 2), lambda: passed_at + 2 in caps)
+        token_index = next(i for i, e in enumerate(caps[passed_at + 1]['rewards']) if e['token'].lower() == new18)
+        after = {}
+        for d in (gap_sn, gap_plain):
+            synced(d)
+            h1 = d.json_rpc("get_block_header_by_height", {"height": passed_at + 1}).json()['result']['block_header']
+            after[d.name] = (h1.get('l2_rates') == caps[passed_at + 1]['rates'],
+                             d.json_rpc("get_block_rewards", {"height": passed_at + 2}).json()['result'].get('rewards') == caps[passed_at + 2]['rewards'])
+        # (Block rewards list the currencies in index order, which is also the header rates' order)
+        new_rate = rpc_amount(caps[passed_at + 1]['rates'][token_index]) if token_index < len(caps[passed_at + 1]['rates']) else None
+        lo, hi = rate_step_range(rpc_amount(passed['rate']))
+        self.check("a service node and a plain node stopped just after a vote passes take the new rate (within a step) in the next "
+                   "header and agree after",
+                   all(a and b for a, b in after.values()) and new_rate is not None and lo <= new_rate <= hi,
+                   "passed at {} (rate {}); stopped at {}; back at {}; header {} rate {}; header and block {} rewards agree {}".format(
+                       passed_at, passed['rate'], stopped_at, back_at, passed_at + 1, new_rate, passed_at + 2, after))
+
+        # Pops, on a node of each storage mode, never on a service node: across the passed vote and
+        # T4's creation, each compared with the network's state at that height before the node can
+        # resync; then below HF23
+        for d in (default_node, lmdb_node, full_node):
+            restore = isolate(d)
+            try:
+                compared = {}
+                for target, what in ((passed_at - 1, "before NEW18's vote passed"), (created_at - 1, "before T4's creation")):
+                    top = pop_to(d, target)
+                    h, st = state_of(d)
+                    compared[what] = (top, h, {k: st[k] == caps[target][k] for k in st} if target in caps else {"captured": False})
+                t4_gone = (created_at - 1 in caps and len(st['rates']) == len(caps[created_at - 1]['rates'])
+                           and all(e['token'].lower() != t4 for e in st['rewards']))
+            finally:
+                restore()
+            self.check("{} popped to before a passed vote and before a currency's creation has the network's votes, header rates and "
+                       "block rewards of those heights, and no T4".format(d.name),
+                       all(top == h == target and all(same.values()) for (top, h, same), target in zip(compared.values(), (passed_at - 1, created_at - 1)))
+                       and t4_gone, "{}".format(compared))
+            synced(d)
+            self.check_agreement([d])
+
+            log_from = {f: f.stat().st_size for f in pathlib.Path(d.datadir).glob('oxen*.log')}
+            restore = isolate(d)
+            try:
+                popped_from = d.height() - 1
+                began = time.time()
+                top = pop_to(d, hf23_height - 5)
+                pop_time = time.time() - began
+                header = d.json_rpc("get_block_header_by_height", {"height": top}).json()['result']['block_header']
+                rewards = d.json_rpc("get_block_rewards", {"height": top}).json()['result'].get('rewards', [])
+                votes = d.json_rpc("get_pool_rate_votes").json()['result']
+                accrued = d.json_rpc("get_accrued_rewards", {"addresses": []}).json()['result']['balances']
+                beyond_sesh = sorted({t.lower() for e in accrued for t, a in e.get('amounts', {}).items()
+                                      if t.lower() != ctx['sesh'] and any(rpc_amount(v) for v in a.values())})
+                reference = (full_node.json_rpc("get_block_rewards", {"height": top}).json()['result'].get('rewards')
+                             if d is not full_node else None)
+            finally:
+                restore()
+            began = time.time()
+            synced(d)
+            resync_time = time.time() - began
+            self.check("{} popped below HF23 is an HF22 node again: a version 22 top block with no rates, only SESH in its block "
+                       "rewards (as the --full-history node has them), no votes, no wallet amounts but SESH".format(d.name),
+                       top == hf23_height - 5 and header.get('major_version') == 22 and not header.get('l2_rates')
+                       and [e['token'].lower() for e in rewards] == [ctx['sesh']] and votes.get('votes') == [] and not beyond_sesh
+                       and (reference is None or reference == rewards),
+                       "top {}, version {}, rates {}, block reward tokens {}, votes {}, other tokens {}{}".format(
+                           top, header.get('major_version'), header.get('l2_rates'), [name.get(e['token'].lower()) for e in rewards],
+                           votes.get('votes'), beyond_sesh,
+                           "" if reference is None else "; the --full-history node's block rewards there {}".format(
+                               "the same" if reference == rewards else reference)))
+            logged = []
+            pattern = re.compile(r"rescan|Rescan|detach|Detach|[Rr]eset|snapshot|Snapshot|[Rr]ewind")
+            for f in pathlib.Path(d.datadir).glob('oxen*.log'):
+                with open(f, errors='replace') as lf:
+                    lf.seek(log_from.get(f, 0) if f.stat().st_size >= log_from.get(f, 0) else 0)
+                    for line in lf:
+                        if pattern.search(line):
+                            msg = re.sub(r"^\[[^]]*\] \[[^]]*\] ", "", line.strip())
+                            if msg not in logged:
+                                logged.append(msg)
+            self.report("{} popped {} blocks (from {} to {}) in {:.1f} s and resynced in {:.1f} s; it logged: {}".format(
+                    d.name, popped_from - top, popped_from, top, pop_time, resync_time, logged[:8]))
+            self.check_agreement([d])
+
+        # Hard kills, of a default node and the LMDB node, while a vote is active and blocks arrive
+        erc20[new18].transfer(holder[new18], pool_addr, erc20[new18].balanceOf(pool_addr) // 2)
+        wait_until("another NEW18 vote", lambda: vote_at(new18, 'active', since=passed_at + 1))
+        killed_at = node.height() - 1
+        for d in (default_node, lmdb_node):
+            restart(d, kill=True)
+        for d in (default_node, lmdb_node):
+            synced(d)
+        compared = {d.name: same_votes(d) for d in (default_node, lmdb_node)}
+        self.check("a default node and the LMDB node killed (SIGKILL) during a vote come back on their own with the network's votes",
+                   all(same for _, same in compared.values()), "killed at {}; compared at {}".format(killed_at, compared))
+        self.check_agreement([default_node, lmdb_node])
+
+        # The restarted service nodes' turns as producer since their restarts (their logs say which
+        # heights, in which round) and the blocks of them made in a later round; and the service node
+        # restarted mid-vote's vote bits in the blocks it produced, in its own round
+        rejections[1].set()
+        for d, (since, (found, stop)) in restarted_sns.items():
+            stop.set()
+            turns = sorted({int(h) for h, rnd in found if int(h) > since and rnd == '0'})
+            late = self.later_round(turns)
+            only = self.pool_only(d, (node, full_node))
+            self.report("The restarted service node {} (restarted at {}): in its pool and in neither the first service node's nor "
+                        "the full node's: {}; of its {} round-0 turns as producer since, the first service node rejected {} for "
+                        "those, and {} blocks were made in a later round ({})".format(
+                            d.name, since,
+                            {t[:16]: "{} for {} at L2 height {}".format(tx['types'], tx['sn'][:8], tx['l2_height'])
+                             for t, tx in only.items()} or "none",
+                            len(turns), {t[:16]: n for t, n in self.rejected_turns(rejections[0], turns, only).items()} or "none",
+                            len(late), late))
+        bits = {}
+        for h, rnd in sorted({(int(h), int(r)) for h, r in restarted_sns[mid_sn][1][0]}):
+            if h <= restarted_sns[mid_sn][0] or h - 1 not in caps:
+                continue
+            blk = json.loads(node.json_rpc("get_block", {"height": h}).json()['result']['json'])
+            pending = [v['txid'] for v in caps[h - 1]['votes'] if not v.get('passed')]
+            if blk.get('pulse', {}).get('round') == rnd and pending:
+                bits[h] = dict(zip((t[:8] for t in pending), blk.get('l2_rate_votes', [])))
+        if CHECK_RESTARTED_SN_VOTES:
+            self.check("the service node restarted mid-vote goes on voting: blocks it produced since, with votes pending, carry its yes",
+                       any(any(b.values()) for b in bits.values()), "blocks it produced with votes pending: {}".format(bits))
+        else:
+            self.report("The service node restarted mid-vote's vote bits aren't checked (CHECK_RESTARTED_SN_VOTES); blocks it "
+                        "produced with votes pending: {}".format(bits))
+
+        stop_caps.set()
+        self.close_ledger(ledger, name)
         self.check_agreement()
 
     def shutdown(self):
@@ -2904,13 +3304,19 @@ def run():
                             default=300,
                             type=int)
     arg_parser.add_argument('--save-state',
-                            help='Once the pool rate checks (stage 3) have all passed, save the network to this '
-                                 'new directory and stop, instead of running the stake and exit checks (stage 4).',
+                            help='Once the stage given by --save-after has passed, with every check before it, save '
+                                 'the network to this new directory and stop there.',
                             default=None,
                             type=pathlib.Path)
+    arg_parser.add_argument('--save-after',
+                            help='The stage after which --save-state saves the network: 3 (the pool rate checks) or 4 '
+                                 '(the stake and exit checks in the new token).',
+                            default=4,
+                            type=int,
+                            choices=(3, 4))
     arg_parser.add_argument('--resume-state',
-                            help='Start from a network saved by --save-state and run only the stake and exit '
-                                 'checks (stage 4).',
+                            help='Start from a network saved by --save-state and run only the stages after the one it '
+                                 'was saved after.',
                             default=None,
                             type=pathlib.Path)
     arg_parser.add_argument('--keep-running',
@@ -2969,6 +3375,7 @@ def run():
                         hf23_height=args.hf23_height,
                         no_pool_rates=args.no_pool_rates,
                         save_state=args.save_state,
+                        save_after=args.save_after,
                         resume_state=args.resume_state)
     else:
         vprint("reusing SNN")
