@@ -30,8 +30,9 @@ transition_context get_transition_context(network_type net, uint64_t top_block_h
     if (net == cryptonote::network_type::MAINNET) {
         result.staking_requirement = SESH_STAKING_REQUIREMENT;
         result.oxen_staking_requirement = OXEN_STAKING_REQUIREMENT;
-    } else if (net == cryptonote::network_type::LOCALDEV) {
-        result.staking_requirement = SESH_STAKING_REQUIREMENT_LOCALDEV;
+    } else if (
+            net == cryptonote::network_type::DEVNET || net == cryptonote::network_type::LOCALDEV) {
+        result.staking_requirement = SESH_STAKING_REQUIREMENT;
         result.oxen_staking_requirement = OXEN_STAKING_REQUIREMENT_TESTNET;
     } else {
         result.staking_requirement = SESH_STAKING_REQUIREMENT_TESTNET;

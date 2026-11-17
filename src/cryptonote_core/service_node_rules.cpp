@@ -59,9 +59,10 @@ static_assert(
 uint64_t get_default_staking_requirement(cryptonote::network_type nettype, hf hardfork) {
     assert(hardfork >= hf::hf16_pulse);
     if (hardfork >= feature::ETH_BLS)
-        return nettype == network_type::MAINNET  ? SESH_STAKING_REQUIREMENT
-             : nettype == network_type::LOCALDEV ? SESH_STAKING_REQUIREMENT_LOCALDEV
-                                                 : SESH_STAKING_REQUIREMENT_TESTNET;
+        return nettype == network_type::MAINNET || nettype == network_type::DEVNET ||
+                               nettype == network_type::LOCALDEV
+                     ? SESH_STAKING_REQUIREMENT
+                     : SESH_STAKING_REQUIREMENT_TESTNET;
 
     return nettype == network_type::MAINNET ? OXEN_STAKING_REQUIREMENT
                                             : OXEN_STAKING_REQUIREMENT_TESTNET;

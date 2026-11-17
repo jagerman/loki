@@ -55,14 +55,18 @@ const std::unordered_map<crypto::ed25519_public_key, eth::bls_public_key> bls_ke
 const std::pair<std::uint64_t, std::uint64_t> conv_ratio{
         180, 1};  // worse than 200:1, so bonus required to transition
 
+// The OXEN wallets above all transition to this one address, which their 100 OXEN node stakes give
+// 18,000 SESH each: the bonus is the other 7,000 SESH of the 25,000 SESH requirement for each of
+// the local devnet's 12 nodes, so that every node whose contributors are all above transitions
+// whatever OXEN rewards are left unpaid.
 const std::unordered_map<eth::address, std::uint64_t> transition_bonus{
-    {"0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"_eth, 12345123450},
+    {"0xdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"_eth, 84'000'000'000'000},
     /*
     {"0xB0CefD61ddB88176Fb972955341adC6c1d05230e"_eth, 292553191489},
     {"0xB7649B5A5DfABAA0713ACFB3040945035b0bBD9e"_eth, 388297872340},
     {"0xb82Cd271CE0E498e4203AC4db801698Bd720f6AF"_eth, 319148936170},
     */
-};  // Actual bonus total: 999.999999999 of target 1000.000000000
+};
 
 /*
 {
