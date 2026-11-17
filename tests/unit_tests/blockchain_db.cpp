@@ -52,9 +52,8 @@
 #include "logging/oxen_logger.h"
 #include "ringct/rctOps.h"
 
-#include <oxen/log/ring_buffer_sink.hpp>
-
 #include "random_path.h"
+#include "unit_tests_utils.h"
 
 using namespace cryptonote;
 
@@ -1436,19 +1435,10 @@ struct backend_selection {
 
 backend_selection select_logged(const fs::path& dir, std::optional<db_backend> requested)
 {
-  // Added once and kept, as the oxen-logging this may be built against can't remove a sink
-  static const auto sink = [] {
-    auto s = std::make_shared<oxen::log::RingBufferSink>(1);
-    oxen::log::add_sink(s);
-    return s;
-  }();
-  std::vector<std::string> logged;
-  sink->set_log_callback([&logged](const std::string& msg) { logged.push_back(msg); });
+  unit_test::log_capture logged;
   backend_selection result{select_db_backend(dir, requested), ""};
-  sink->set_log_callback();
-  for (const auto& msg : logged)
-    if (msg.find("is not used (and not touched)") != std::string::npos)
-      result.warning = msg;
+  for (const auto& msg : logged.containing("is not used (and not touched)"))
+    result.warning = msg;
   return result;
 }
 

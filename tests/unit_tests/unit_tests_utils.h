@@ -31,6 +31,13 @@
 #pragma once
 
 #include <atomic>
+#include <memory>
+#include <oxen/log.hpp>
+#include <oxen/log/ring_buffer_sink.hpp>
+#include <string>
+#include <string_view>
+#include <vector>
+
 #include "common/fs.h"
 
 namespace unit_test
@@ -63,6 +70,40 @@ namespace unit_test
 
   private:
     std::atomic<size_t> m_counter;
+  };
+
+  // Collects every message logged while it exists.  Only one can exist at a time.
+  class log_capture
+  {
+  public:
+    log_capture() { sink()->set_log_callback([this](const std::string& msg) { m_logged.push_back(msg); }); }
+    ~log_capture() { sink()->set_log_callback(); }
+    log_capture(const log_capture&) = delete;
+    log_capture& operator=(const log_capture&) = delete;
+
+    // The messages logged so far that contain `text`
+    std::vector<std::string> containing(std::string_view text) const
+    {
+      std::vector<std::string> found;
+      for (const auto& msg : m_logged)
+        if (msg.find(text) != std::string::npos)
+          found.push_back(msg);
+      return found;
+    }
+
+  private:
+    static const std::shared_ptr<oxen::log::RingBufferSink>& sink()
+    {
+      // Added once and kept, as the oxen-logging this may be built against can't remove a sink
+      static const auto s = [] {
+        auto s = std::make_shared<oxen::log::RingBufferSink>(1);
+        oxen::log::add_sink(s);
+        return s;
+      }();
+      return s;
+    }
+
+    std::vector<std::string> m_logged;
   };
 }
 

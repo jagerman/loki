@@ -6,10 +6,10 @@
 #include <algorithm>
 #include <array>
 #include <map>
-#include <oxen/log/ring_buffer_sink.hpp>
 #include <random>
 
 #include "common/uint128_format.h"
+#include "unit_tests_utils.h"
 #include "cryptonote_core/service_node_list.h"
 
 namespace {
@@ -517,17 +517,7 @@ TEST(reward_weights, stake_fraction_rounds_requirement_up) {
 
 // The warnings about a rounded-up requirement that confirming `reg` (on localdev, at HF23) logs
 std::vector<std::string> rounding_warnings(const eth::event::NewServiceNodeV2& reg) {
-    // Added once and kept, as the oxen-logging this may be built against can't remove a sink
-    static const auto sink = [] {
-        auto s = std::make_shared<oxen::log::RingBufferSink>(1);
-        oxen::log::add_sink(s);
-        return s;
-    }();
-    std::vector<std::string> logged;
-    sink->set_log_callback([&logged](const std::string& msg) {
-        if (msg.find("rounded up") != std::string::npos)
-            logged.push_back(msg);
-    });
+    unit_test::log_capture logged;
     service_nodes::service_node_list::state_t state{nullptr};
     auto result = state.process_confirmed_event(
             reg,
@@ -538,9 +528,8 @@ std::vector<std::string> rounding_warnings(const eth::event::NewServiceNodeV2& r
              .vote_index = 0,
              .tx_index = 0,
              .my_keys = nullptr});
-    sink->set_log_callback();
     EXPECT_TRUE(result.success);
-    return logged;
+    return logged.containing("rounded up");
 }
 
 // A properly signed registration whose only contributor stakes `amount`
