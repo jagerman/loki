@@ -71,6 +71,7 @@ FOLD_FLAT_REWARD    = 11_392_116_655_274_550_011
 TOKEN_ACCOUNT_KEY   = '0xdbda1821b80551c9d65939329250298aa3472ba22feea921c0cf5d620ea67b97'
 # Anvil's (and hardhat's) default accounts' keys, by account number
 ANVIL_KEYS = {
+    2: '0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a',
     3: '0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6',
     4: '0x47e179ec197488593b187f80a00eb0da91f1b9d0b13f8733639f19c30a34926a',
     5: '0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba',
@@ -661,6 +662,9 @@ class SNNetwork:
         # with a staking requirement over 64 bits that isn't a multiple of the rounding shift
         self.fold_solo, self.fold_multi, self.fold_roundup = (Daemon(service_node=True, **nodeopts) for _ in range(3))
         self.all_nodes += [self.fold_solo, self.fold_multi, self.fold_roundup]
+        # A service node registered in the new token after HF23 that a quorum deregisters
+        self.fold_dereg = Daemon(service_node=True, **nodeopts)
+        self.all_nodes.append(self.fold_dereg)
 
         # Interconnections
         for i in range(len(self.all_nodes)):
@@ -696,7 +700,7 @@ class SNNetwork:
             vprint(" {}".format(d.rpc_port), end="", flush=True, timestamp=False)
             d.start()
         vprint(timestamp=False)
-        for d in (self.fold_sn, self.fold_solo, self.fold_multi, self.fold_roundup):
+        for d in (self.fold_sn, self.fold_solo, self.fold_multi, self.fold_roundup, self.fold_dereg):
             vprint("Starting new-token service node with RPC on {}".format(d.rpc_port))
             d.start()
 
@@ -2187,8 +2191,8 @@ class SNNetwork:
         w3 = ethereum.web3_client
         sesh, fold, new18, name, erc20 = ctx['sesh'], ctx['fold'], ctx['new18'], ctx['name'], ctx['erc20']
         fold_account = ctx['fold_account']
-        account = {i: w3.eth.account.from_key(ANVIL_KEYS[i]) for i in (3, 4, 5, 6, 7)}
-        solo_op, multi_op, c1, c2, round_op = account[6], account[5], account[4], account[3], account[7]
+        account = {i: w3.eth.account.from_key(ANVIL_KEYS[i]) for i in (2, 3, 4, 5, 6, 7)}
+        solo_op, multi_op, c1, c2, round_op, dereg_op = account[6], account[5], account[4], account[3], account[7], account[2]
         operator = self.sn_contract.hardhat_account0
         rewards = self.sn_contract.contract
         req = FOLD_REQUIREMENT
@@ -2262,12 +2266,12 @@ class SNNetwork:
             contrib_abi = json.load(f)['abi']
         self.check("the contribution factory is upgraded in place", proc.returncode == 0 and factory.functions.VERSION().call() == 2)
 
-        for acct, amount in ((solo_op, req), (round_op, req + 1), *((a, v) for a, v in zip((multi_op, c1, c2), multi_stakes.values()))):
+        for acct, amount in ((solo_op, req), (dereg_op, req), (round_op, req + 1), *((a, v) for a, v in zip((multi_op, c1, c2), multi_stakes.values()))):
             erc20[fold].transfer(fold_account, acct.address, amount)
 
         # Each registration's staking token while it is pending, watched from before the first one is
         # sent since a registration can be confirmed before the last is
-        fold_pks = [d.get_service_keys().pubkey for d in (self.fold_solo, self.fold_roundup, self.fold_multi)]
+        fold_pks = [d.get_service_keys().pubkey for d in (self.fold_solo, self.fold_roundup, self.fold_multi, self.fold_dereg)]
         pending_seen = {}
         stop_pending = threading.Event()
         def watch_pending():
@@ -2286,6 +2290,13 @@ class SNNetwork:
         ethereum.send_tx("Add BLS key (new token)", solo_op,
                          rewards.functions.addBLSPublicKeyNewToken(key, sig, params, [((solo_op.address, solo_op.address), req)]))
         solo_pk = self.fold_solo.get_service_keys().pubkey
+
+        # Another solo node in FOLD, for the quorum to deregister
+        key, sig, params = reg_args(self.fold_dereg, dereg_op, 0)
+        erc20[fold].approve(dereg_op, rewards.address, req)
+        ethereum.send_tx("Add BLS key (new token)", dereg_op,
+                         rewards.functions.addBLSPublicKeyNewToken(key, sig, params, [((dereg_op.address, dereg_op.address), req)]))
+        dereg_pk = self.fold_dereg.get_service_keys().pubkey
 
         # A requirement over 64 bits that isn't a multiple of 2^s, for one registration.  It goes
         # back before the contribution contract below is made (which takes the requirement as it
@@ -2332,11 +2343,11 @@ class SNNetwork:
         finally:
             stop_pending.set()
         active_at = wait_until("the FOLD nodes to be active",
-                               lambda: all(sn_state(pk).get('active') for pk in (solo_pk, round_pk, multi_pk)) and node.height() - 1)
-        states = {pk: sn_state(pk) for pk in (solo_pk, round_pk, multi_pk)}
+                               lambda: all(sn_state(pk).get('active') for pk in fold_pks) and node.height() - 1)
+        states = {pk: sn_state(pk) for pk in fold_pks}
         solo, multi = states[solo_pk], states[multi_pk]
         self.check("the FOLD nodes are pending with FOLD as their staking token, then registered and active",
-                   pending_seen == {pk: fold for pk in (solo_pk, round_pk, multi_pk)},
+                   pending_seen == {pk: fold for pk in fold_pks},
                    "pending: {}; active by {}".format({pk[:8]: name.get(t, t) for pk, t in pending_seen.items()}, active_at))
         self.check("the solo FOLD node: staking token FOLD, requirement and contribution the FOLD amounts as staked",
                    all(st['staking_token'].lower() == fold for st in states.values())
@@ -2348,7 +2359,7 @@ class SNNetwork:
                    multi['operator_fee'] == multi_fee * 100
                    and {c['address'].lower(): rpc_amount(c['amount']) for c in multi['contributors']} == {a.lower(): v for a, v in multi_stakes.items()},
                    "fee {} millionths; contributions {}".format(multi['operator_fee'], {c['address'][:8]: c['amount'] for c in multi['contributors']}))
-        stakes_of = {solo_op.address: req, round_op.address: req + 1, **multi_stakes}
+        stakes_of = {solo_op.address: req, dereg_op.address: req, round_op.address: req + 1, **multi_stakes}
         locked = {a: (wallet(a, fold, 'lifetime_locked_stakes'), wallet(a, fold, 'locked_stakes'), wallet(a, sesh, 'lifetime_locked_stakes'))
                   for a in stakes_of}
         self.check("each FOLD staker's locked stake is under FOLD, none under SESH",
@@ -2431,6 +2442,64 @@ class SNNetwork:
                    "blocks {} to {}: per node FOLD {}, NEW18 {}; {} active nodes; {}".format(
                        h0, h1, gained(solo_op.address, fold), gained(solo_op.address, new18), len(bens1), share_bad[:3]))
 
+        # Two FOLD nodes stop: the quorum decommissions both; while they are decommissioned they earn
+        # nothing and the active nodes share every block's payout.  One comes back and is
+        # recommissioned; the other stays stopped until it is deregistered (below).
+        def decommissioned(pk):
+            st = sn_state(pk)
+            return st is not None and st.get('funded') and not st.get('active')
+        for d in (self.fold_roundup, self.fold_dereg):
+            d.stop()
+        stopped_at = node.height() - 1
+        wait_until("the two stopped FOLD nodes to be decommissioned",
+                   lambda: decommissioned(round_pk) and decommissioned(dereg_pk), timeout=900)
+        dereg_state = node.json_rpc("get_service_nodes", {"service_node_pubkeys": [dereg_pk]}).json()['result']
+        decomm_height = dereg_state['service_node_states'][0]['state_height']
+        decomm_credit = dereg_state['service_node_states'][0]['earned_downtime_blocks'] + (dereg_state['height'] - decomm_height)
+        def payable_set():
+            return sorted(st['service_node_pubkey'] for st in node.json_rpc("get_service_nodes", {"fields": {
+                    "service_node_pubkey": True, "payable": True}}).json()['result']['service_node_states'] if st.get('payable'))
+        self.wait_for_top(node.height() - 1 + 2)
+        _, idle0, i0 = self.wallet_totals(node)
+        payable0 = payable_set()
+        self.wait_for_top(i0 + 8)
+        _, idle1, i1 = self.wallet_totals(node)
+        payable1 = payable_set()
+        def idle_gain(addr, token):
+            return (idle1.get(addr.lower(), {}).get(token, {}).get('lifetime_rewards', 0)
+                    - idle0.get(addr.lower(), {}).get(token, {}).get('lifetime_rewards', 0))
+        idle_bad = [(name[t], a[:8], idle_gain(a, t)) for a in (round_op.address, dereg_op.address) for t in (fold, new18) if idle_gain(a, t)]
+        for t in (fold, new18):
+            payout = sum(rpc_amount(e.get('block_payout', 0)) for h in range(i0 + 1, i1 + 1)
+                         for e in full.json_rpc("get_block_rewards", {"height": h}).json()['result'].get('rewards', [])
+                         if e['token'].lower() == t)
+            share = idle_gain(solo_op.address, t)
+            # Each address's credit is rounded down on its own, so a node with several contributors is
+            # credited up to a unit per contributor less than a sole operator's per block: the payout is
+            # within a unit per payable node per block of a node's share times the payable nodes
+            if abs(payout - share * len(payable1)) > (i1 - i0) * len(payable1):
+                idle_bad.append((name[t], "share", share, len(payable1), payout))
+        still = decommissioned(round_pk) and decommissioned(dereg_pk)
+        self.check("two stopped FOLD nodes are decommissioned by the quorum, earn nothing while decommissioned, and the payable "
+                   "nodes share every block's payout",
+                   still and payable0 == payable1 and round_pk not in payable1 and dereg_pk not in payable1 and not idle_bad,
+                   "stopped at {}, the node to deregister decommissioned at {} with {} blocks of credit; blocks {} to {}: {} payable nodes; {}".format(
+                       stopped_at, decomm_height, decomm_credit, i0 + 1, i1, len(payable1), idle_bad))
+        # What the restarted node's L2 tracker makes of its history, the blocks it produces and the
+        # validators' rejections of them, as they are logged
+        restarted_at = node.height() - 1
+        roundup_log = self.follow_log(self.fold_roundup, re.compile(
+                r"Retrieved (\d+) L2 logs for heights (\d+)-(\d+)|Transaction added to pool: txid ([0-9a-f]{64})"
+                r"|We are the block producer for height (\d+) in round (\d+)"))
+        rejections = self.follow_log(node, re.compile(r"Rejecting block: eth state change tx ([0-9a-f]{64}) is not in our mempool"))
+        self.fold_roundup.start()
+        self.fold_roundup.wait_for_json_rpc("get_info")
+        self.fold_roundup.send_uptime_proof()
+        recomm_at = wait_until("the restarted FOLD node to be recommissioned",
+                               lambda: (sn_state(round_pk) or {}).get('active') and node.height() - 1, timeout=900)
+        self.check("the FOLD node that comes back is recommissioned by the quorum",
+                   sn_state(round_pk).get('decommission_count') == 1, "recommissioned by {}".format(recomm_at))
+
         # The solo FOLD node exits; the one with several contributors is liquidated
         self.sn_contract.initiateExitBLSPublicKey(self.sn_contract.getServiceNodeID(self.fold_solo.get_service_keys().bls_pubkey), sender=solo_op)
         self.sn_contract.initiateExitBLSPublicKey(self.sn_contract.getServiceNodeID(self.fold_multi.get_service_keys().bls_pubkey), sender=multi_op)
@@ -2486,6 +2555,95 @@ class SNNetwork:
                    and liquidator_paid == req * 3 // 10_000,
                    "unlocked {}; liquidated {}; liquidator paid {}".format({a[:8]: v for a, v in got.items()},
                                                                             {a[:8]: v for a, v in slashed.items()}, liquidator_paid))
+
+        # The stopped FOLD node's credit runs out and the quorum deregisters it (not before: from HF23
+        # the chain refuses a deregistration while the node has credit left).  The network then signs
+        # its liquidation; the contract slashes the operator, and the stake comes back, less the
+        # slash, a DEREGISTRATION_LOCK_DURATION (10 blocks) after the deregistration, or a block after
+        # the exit event if that is later.
+        def dereg_height():
+            for h in sorted(sn_lists):
+                if h > decomm_height and not any(pk == dereg_pk for pk, _ in sn_lists[h]):
+                    return h
+            return None
+        dereg_at = wait_until("the stopped FOLD node to be deregistered", dereg_height, timeout=1800)
+        # (The later checks, sync_nodes and check_agreement, query every daemon the devnet started)
+        self.fold_dereg.start()
+        self.fold_dereg.wait_for_json_rpc("get_info")
+        self.wait_for_top(dereg_at + 1)
+        def dereg_wallet():
+            r = node.json_rpc("get_accrued_rewards", {"addresses": [dereg_op.address]}).json()['result']
+            amounts = {t.lower(): v for t, v in r['balances'][0].get('amounts', {}).items()}.get(fold, {})
+            return r['height'], {f: rpc_amount(amounts.get(f, 0)) for f in ('lifetime_unlocked_stakes', 'lifetime_liquidated_stakes', 'timelocked_stakes')}
+        _, before = dereg_wallet()
+        liquidator_before = erc20[fold].balanceOf(operator.address)
+        self.sn_contract.liquidateBLSPublicKeyWithSignature(**signed(node.get_exit_liquidation_request(dereg_pk, liquidate=True)['result']))
+        dereg_liquidator_paid = erc20[fold].balanceOf(operator.address) - liquidator_before
+        exit_at = paid_at = None
+        expiry = time.time() + 600
+        while paid_at is None:
+            h, w = dereg_wallet()
+            if exit_at is None and w['timelocked_stakes']:
+                exit_at = h
+            if w['lifetime_unlocked_stakes'] > before['lifetime_unlocked_stakes']:
+                paid_at = h
+            if time.time() > expiry:
+                raise AssertionError("timed out waiting for the deregistered node's stake to come back")
+            time.sleep(0.25)
+        _, after = dereg_wallet()
+        lock = 10
+        self.check("a stopped FOLD node is deregistered by the quorum once its credit runs out; its liquidation slashes the "
+                   "operator and the rest of its stake comes back in FOLD at the lock's end",
+                   dereg_at >= decomm_height + decomm_credit and exit_at is not None
+                   and paid_at == exit_at + max(dereg_at + lock - exit_at, 1)
+                   and after['lifetime_unlocked_stakes'] - before['lifetime_unlocked_stakes'] == req - penalty
+                   and after['lifetime_liquidated_stakes'] - before['lifetime_liquidated_stakes'] == penalty
+                   and dereg_liquidator_paid == req * 3 // 10_000,
+                   "decommissioned at {} with {} blocks of credit, deregistered at {}; exit at {}, paid at {}; unlocked {}, liquidated {}, "
+                   "liquidator paid {}".format(decomm_height, decomm_credit, dereg_at, exit_at, paid_at,
+                                               after['lifetime_unlocked_stakes'] - before['lifetime_unlocked_stakes'],
+                                               after['lifetime_liquidated_stakes'] - before['lifetime_liquidated_stakes'],
+                                               dereg_liquidator_paid))
+
+        # The transactions only the restarted node has: on its restart its L2 tracker went over its
+        # L2 history again, and makes a transaction for an event there that isn't in the chain, which
+        # it then puts in the blocks it produces; L2 event transactions aren't relayed.
+        for _, stop in (roundup_log, rejections):
+            stop.set()
+        def pool(d):
+            txs = d.json_rpc("get_transactions", {"memory_pool": True, "tx_extra": True}).json()['result'].get('txs', [])
+            return {tx['tx_hash']: tx.get('extra', {}) for tx in txs if tx.get('in_pool')}
+        def described(extra):
+            types = extra.get('type')
+            return "{} for {} at L2 height {}".format(
+                    [t for t in (types if isinstance(types, list) else [types]) if t and t.startswith('ethereum')],
+                    str(extra.get('service_node_pubkey', ''))[:8], extra.get('l2_height'))
+        validator_pool, full_pool = set(pool(node)), set(pool(full))
+        only = {}
+        for d in (self.fold_roundup, self.fold_dereg, sesh_node):
+            only[d] = {txid: extra for txid, extra in pool(d).items() if txid not in validator_pool | full_pool}
+        fetched = [(int(n), int(a), int(b)) for n, a, b, *_ in roundup_log[0] if n is not None]
+        added = [g[3] for g in roundup_log[0] if g[3]]
+        turns = sorted({int(g[4]) for g in roundup_log[0] if g[4] and g[5] == '0'})
+        late = [h for h in turns if h < node.height()
+                and json.loads(node.json_rpc("get_block", {"height": h}).json()['result']['json']).get('pulse', {}).get('round', 0) > 0]
+        rejected = {}
+        for (txid,) in rejections[0]:
+            rejected[txid] = rejected.get(txid, 0) + 1
+        fold_sn_pk = self.fold_sn.get_service_keys().pubkey
+        self.report("The restarted FOLD node {} (restarted at {}): its L2 tracker fetched {} at startup and added to its pool {}; "
+                    "in its pool and in neither the validator's nor the full node's: {}{}; the validator rejected its blocks for "
+                    "{}; of its {} round-0 turns as producer since, {} blocks were made in a later round ({}).  Others restarted: "
+                    "{} (deregistered, restarted) has {}; {} (the re-staked SESH node, not restarted) has {}".format(
+                        self.fold_roundup.name, restarted_at,
+                        ["{} logs in L2 blocks {}-{}".format(n, a, b) for n, a, b in fetched if n][:4], [t[:16] for t in added],
+                        {t[:16]: described(e) for t, e in only[self.fold_roundup].items()},
+                        "" if not only[self.fold_roundup] else " (stage 2's pre-HF23 new-token node {} is {})".format(
+                            fold_sn_pk[:8], "the one" if any(str(e.get('service_node_pubkey', '')) == fold_sn_pk
+                                                            for e in only[self.fold_roundup].values()) else "not among them"),
+                        {t[:16]: n for t, n in rejected.items()}, len(turns), len(late), late,
+                        self.fold_dereg.name, {t[:16]: described(e) for t, e in only[self.fold_dereg].items()} or "none",
+                        sesh_node.name, {t[:16]: described(e) for t, e in only[sesh_node].items()} or "none"))
 
         # Claims: the FOLD node's operator, with its stake back in FOLD, and the SESH staker in SESH
         contracts = {sesh: sesh_erc20, **erc20}
@@ -2560,8 +2718,8 @@ class SNNetwork:
                 cons_bad.append((name.get(t, t), "unlocked+liquidated", delta(t, 'lifetime_unlocked_stakes'), delta(t, 'lifetime_liquidated_stakes'), t_out))
             if delta(t, 'locked_stakes') != t_in - t_out or totals_end.get(t, {}).get('timelocked_stakes', 0):
                 cons_bad.append((name.get(t, t), "locked now", delta(t, 'locked_stakes'), totals_end.get(t, {}).get('timelocked_stakes', 0)))
-        if delta(fold, 'lifetime_liquidated_stakes') != penalty:
-            cons_bad.append(("FOLD", "liquidated", delta(fold, 'lifetime_liquidated_stakes'), penalty))
+        if delta(fold, 'lifetime_liquidated_stakes') != 2 * penalty:
+            cons_bad.append(("FOLD", "liquidated", delta(fold, 'lifetime_liquidated_stakes'), 2 * penalty))
         self.check("blocks {} to {}: the payout identity on every block; the payouts equal the wallets' lifetime rewards gained; "
                    "locked stakes grew by the stakes registered, unlocked + liquidated by the stakes that left, per token".format(s4_start + 1, s4_end),
                    not identity_bad and not cons_bad, "{} {}".format(identity_bad[:3], cons_bad[:5]))
