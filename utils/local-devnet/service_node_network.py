@@ -36,6 +36,7 @@ import subprocess
 import atexit
 import concurrent.futures
 import random
+import re
 import tempfile
 import threading
 import traceback
@@ -730,6 +731,8 @@ class SNNetwork:
         vprint("Waiting for all oxend's to get ready")
         for d in self.all_nodes:
             d.wait_for_json_rpc("get_info")
+        self.state_changes = self.follow_log(self.nodes[0], re.compile(
+                r"(Temporary decommission|Deregistration|Recommission) for service node[^:]*: ([0-9a-f]{64})|Updated state from block (\d+)"))
 
         vprint("Oxends are ready. Starting wallets in parallel")
         # Start wallet executables #################################################################
@@ -908,6 +911,13 @@ class SNNetwork:
 
         # Wait for all nodes to sync up
         self.sync_nodes(172, timeout=120)
+
+        # The nodes the HF21 transition left without contributors: localdev's transition data leaves
+        # out one staking wallet (extrawallet-5's), so the node it staked in can't transition.  It
+        # fails every quorum test from then on, and is decommissioned and then deregistered as soon as
+        # quorums vote on it.
+        self.untransitioned = {st['service_node_pubkey'] for st in self.sns[0].json_rpc("get_service_nodes", {"fields": {
+                "service_node_pubkey": True, "contributors": True}}).json()['result']['service_node_states'] if not st.get('contributors')}
 
         # Register a SN via the Ethereum smart contract, half as multi-contrib,
         # half as solo nodes.
@@ -1123,6 +1133,76 @@ class SNNetwork:
             self.report("{}: the network refuses to sign a liquidation of the new-token node: {}".format(
                 when, json.dumps(resp.get('error', resp.get('result')))))
 
+    def follow_log(self, d, pattern):
+        """Collects, in the background from now on, the groups of each line of `d`'s log matching the
+        compiled regex `pattern`.  oxend rotates its log (oxen.log becomes oxen.1.log, and a new
+        oxen.log starts) often at trace level, so it is read as it is written: through the open file
+        to the end of a rotated one, then the new one.  Returns the list it fills, and an event that
+        stops it."""
+        found = []
+        stop = threading.Event()
+        path = pathlib.Path(d.datadir) / 'oxen.log'
+        def run():
+            f = None
+            while not stop.wait(0.2):
+                try:
+                    if f is None:
+                        f = open(path, errors='replace')
+                        f.seek(0, os.SEEK_END)
+                    for line in f:
+                        m = pattern.search(line)
+                        if m:
+                            found.append(m.groups())
+                    if os.stat(path).st_ino != os.fstat(f.fileno()).st_ino:
+                        for line in f:
+                            m = pattern.search(line)
+                            if m:
+                                found.append(m.groups())
+                        f.close()
+                        f = open(path, errors='replace')
+                except FileNotFoundError:
+                    pass
+                except Exception as e:
+                    vprint("following {}'s log: {}".format(d.name, e))
+        threading.Thread(target=run, daemon=True).start()
+        return found, stop
+
+    def report_state_changes(self):
+        """Reports every decommission, recommission and deregistration of the run, with the height of
+        the block it was in, from the --full-history node's log."""
+        found, stop = self.state_changes
+        stop.set()
+        changes, pending = [], []
+        for kind, pk, height in found:
+            if kind:
+                pending.append((kind, pk))
+            elif height and pending:
+                changes += ["{} {}@{}".format({"Temporary decommission": "decommission"}.get(k, k.lower()), pk[:8], height)
+                            for k, pk in pending]
+                pending = []
+        self.report("Service node state changes in the run: {}".format(changes or "none"))
+
+    def report_block_cadence(self):
+        """Reports the pulse part of the chain's pace, from the --full-history node: the average
+        interval between blocks, and how many needed a pulse round past the first."""
+        node = self.nodes[0]
+        top = node.height() - 1
+        stamps, rounds = {}, {}
+        for h in range(1, top + 1):
+            blk = json.loads(node.json_rpc("get_block", {"height": h}).json()['result']['json'])
+            stamps[h] = blk['timestamp']
+            pulse = blk.get('pulse') or {}
+            if pulse.get('validator_bitset'):
+                rounds[h] = pulse.get('round', 0)
+        if not rounds:
+            self.report("No pulse blocks up to height {}".format(top))
+            return
+        first = min(rounds)
+        late = sorted(h for h, r in rounds.items() if r > 0)
+        self.report("Pulse blocks {} to {}: on average {:.2f} s apart; {} of {} needed a round past the first {}".format(
+                first, top, (stamps[top] - stamps[first]) / (top - first), len(late), top - first + 1,
+                {h: rounds[h] for h in late[:20]}))
+
     def check(self, what, ok, detail=""):
         self.checks.append((what, ok, detail))
         vprint("CHECK {}: {}{}".format("PASS" if ok else "FAIL", what, " ({})".format(detail) if detail else ""))
@@ -1173,13 +1253,23 @@ class SNNetwork:
                    "PoW blocks at {}".format(pow_blocks[:10]) if pow_blocks else "")
         info = node.json_rpc("get_info").json()['result']
         self.check("the network is at HF22", info.get('hard_fork') == 22, "hard_fork {}".format(info.get('hard_fork')))
-        sns = node.json_rpc("get_service_nodes", {"fields": {"service_node_pubkey": True, "active": True, "funded": True}}).json()['result']['service_node_states']
+        sns = node.json_rpc("get_service_nodes", {"fields": {"service_node_pubkey": True, "active": True, "funded": True, "contributors": True,
+                                                             "last_decommission_reason_consensus_all": True}}).json()['result']['service_node_states']
         active = sum(1 for s in sns if s['active'] and s['funded'])
         self.check("at least 12 active service nodes", active >= 12, "{} active of {}".format(active, len(sns)))
         active_pks = {s['service_node_pubkey'] for s in sns if s['active'] and s['funded']}
-        missing = [d.name for d in expected_sns if d.get_service_keys().pubkey not in active_pks]
-        self.check("every service node the devnet started is active", not missing,
-                   "not active: {}".format(missing) if missing else "{} nodes".format(len(expected_sns)))
+        # The nodes the HF21 transition left without contributors are decommissioned for failing it, or
+        # already deregistered (their quorums vote once they have been up for a proof's validity)
+        listed = {s['service_node_pubkey']: s for s in sns}
+        failed_transition = 1 << 8
+        missing = [d.name for d in expected_sns if d.get_service_keys().pubkey not in active_pks | self.untransitioned]
+        self.check("every service node the devnet started is active, but those the HF21 transition left without contributors, "
+                   "which are decommissioned for failing the transition or already deregistered",
+                   not missing and all(pk not in listed or (not listed[pk]['active'] and listed[pk].get('last_decommission_reason_consensus_all', 0)
+                                                            & failed_transition) for pk in self.untransitioned),
+                   "not active: {}; left without contributors at HF21: {}".format(
+                       missing, {pk[:8]: (listed[pk]['active'], listed[pk].get('last_decommission_reason_consensus_all')) if pk in listed
+                                 else "deregistered" for pk in self.untransitioned}))
 
         # Every node on the same chain
         hashes = {}
@@ -2504,9 +2594,6 @@ class SNNetwork:
                    "locked stakes grew by the stakes registered, unlocked + liquidated by the stakes that left, per token".format(s4_start + 1, s4_end),
                    not identity_bad and not cons_bad, "{} {}".format(identity_bad[:3], cons_bad[:5]))
 
-        self.report("A quorum deregistration of a FOLD node isn't reachable within a run: a stopped node's last proof is valid for "
-                    "21 minutes and a new node has 2 hours of decommission credit.  The liquidation above is of a node that requested "
-                    "its exit, past its liquidation height, as stage 1's is.")
         self.check_agreement()
 
     def shutdown(self):
@@ -2768,6 +2855,12 @@ def run():
         vprint("Alice has new wallet: {}".format(snn.alice.address()))
         vprint("Bob   has new wallet: {}".format(snn.bob.address()))
 
+    if snn.save_state is None:
+        try:
+            snn.report_block_cadence()
+        except Exception as e:
+            snn.report("The block cadence couldn't be measured: {}".format(e))
+        snn.report_state_changes()
     passed = snn.finish()
     if not args.keep_running:
         snn.shutdown()

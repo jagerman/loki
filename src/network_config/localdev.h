@@ -38,10 +38,11 @@ inline constexpr network_config config{
         .GOVERNANCE_REWARD_INTERVAL = mainnet::config.GOVERNANCE_REWARD_INTERVAL,
         .GOVERNANCE_WALLET_ADDRESS = devnet::config.GOVERNANCE_WALLET_ADDRESS,
         .UPTIME_PROOF_TOLERANCE = mainnet::config.UPTIME_PROOF_TOLERANCE,
-        .UPTIME_PROOF_STARTUP_DELAY = mainnet::config.UPTIME_PROOF_STARTUP_DELAY,
-        .UPTIME_PROOF_CHECK_INTERVAL = mainnet::config.UPTIME_PROOF_CHECK_INTERVAL,
-        .UPTIME_PROOF_FREQUENCY = testnet::config.UPTIME_PROOF_FREQUENCY,
-        .UPTIME_PROOF_VALIDITY = testnet::config.UPTIME_PROOF_VALIDITY,
+        // Proofs frequent enough for a quorum to see a stopped node within a test run
+        .UPTIME_PROOF_STARTUP_DELAY = 5s,
+        .UPTIME_PROOF_CHECK_INTERVAL = 5s,
+        .UPTIME_PROOF_FREQUENCY = 15s,
+        .UPTIME_PROOF_VALIDITY = 35s,
         .MAX_DEACTIVATE_PER_BLOCK = testnet::config.MAX_DEACTIVATE_PER_BLOCK,
         .HAVE_STORAGE_SERVER = false,
         .HAVE_SESSION_ROUTER = false,
@@ -60,8 +61,8 @@ inline constexpr network_config config{
         // unlock is confirmed by the nodes, the node can immediately exit the
         // network.
         .UNLOCK_DURATION = 0 * TARGET_BLOCK_TIME,
-        .HARDFORK_DEREGISTRATION_GRACE_PERIOD =
-                mainnet::config.HARDFORK_DEREGISTRATION_GRACE_PERIOD,
+        // Short enough that a quorum can deregister a node within a test run after a hard fork
+        .HARDFORK_DEREGISTRATION_GRACE_PERIOD = devnet::config.HARDFORK_DEREGISTRATION_GRACE_PERIOD,
         .HISTORY_ARCHIVE_INTERVAL = mainnet::config.HISTORY_ARCHIVE_INTERVAL,
         .HISTORY_ARCHIVE_KEEP_WINDOW = mainnet::config.HISTORY_ARCHIVE_KEEP_WINDOW,
         .HISTORY_RECENT_KEEP_WINDOW = mainnet::config.HISTORY_RECENT_KEEP_WINDOW,
