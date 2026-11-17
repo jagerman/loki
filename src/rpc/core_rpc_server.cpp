@@ -3286,7 +3286,8 @@ void core_rpc_server::invoke(GET_ALL_UPTIME_PROOFS& req, rpc_context) {
 
 // Sets the "registered" or "recently_removed" key to the SN info or recently removed info,
 // respectively, if the BLS pubkey was found.  Note that it is possible (if unusual) for the bls
-// pubkey to be found in both lists, and thus have both fields populated.
+// pubkey to be found in both lists, and thus have both fields populated.  `extra_call`, if given,
+// is called with the SN info from each list it is found in.
 //
 // Also sets the "bls_pubkey" field (whether the above are found or not).
 void core_rpc_server::add_event_sn_info(
@@ -3325,6 +3326,8 @@ void core_rpc_server::add_event_sn_info(
         using rem_type = service_nodes::service_node_list::recently_removed_node::type_t;
         rem["height"] = rem_info.height;
         rem["liquidation_height"] = rem_info.liquidation_height;
+        if (extra_call)
+            extra_call(rem_info.info);
         rem["type"] = rem_info.type == rem_type::voluntary_exit ? "exit"
                     : rem_info.type == rem_type::deregister     ? "deregister"
                     : rem_info.type == rem_type::purged         ? "purged"
@@ -3396,7 +3399,7 @@ void core_rpc_server::add_event_details(
 
     bool is_liquidation = false;
     add_event_sn_info(entry, exit.bls_pubkey, pending.is_bt(), [&](const auto& info) {
-        is_liquidation = info.staking_requirement == exit.returned_amount;
+        is_liquidation = exit.returned_amount < info.staking_requirement;
     });
 
     entry["returned_amount"] = exit.returned_amount;

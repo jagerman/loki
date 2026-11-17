@@ -2440,6 +2440,21 @@ class SNNetwork:
 
         ledger = self.start_ledger()
 
+        # The lists of get_pending_events each exit event is pending in, by BLS pubkey: exits for an
+        # event returning the whole stake, liquidations for one with a slash
+        pending_exits = {}
+        stop_exits = threading.Event()
+        def watch_exits():
+            while not stop_exits.wait(0.25):
+                try:
+                    ev = node.json_rpc("get_pending_events", {"include_mempool": True}).json()['result']
+                    for kind in ('exits', 'liquidations'):
+                        for e in ev.get(kind, []):
+                            pending_exits.setdefault(e['bls_pubkey'].lower(), set()).add(kind)
+                except Exception:
+                    pass
+        threading.Thread(target=watch_exits, daemon=True).start()
+
         # Stage 1's exit after the wait time left the L2 clock a month ahead of the nodes', which
         # stamp exit and liquidation signatures with their own clocks
         self.sn_contract.setSignatureExpiry(365 * 86400)
@@ -2848,6 +2863,14 @@ class SNNetwork:
             return [] if delta(fold, 'lifetime_liquidated_stakes') == 2 * penalty else [
                     ("FOLD", "liquidated", delta(fold, 'lifetime_liquidated_stakes'), 2 * penalty)]
         self.close_ledger(ledger, name, extra=liquidated)
+
+        stop_exits.set()
+        want_lists = {d: kind for kinds, kind in (((sesh_node, self.fold_solo), 'exits'), ((self.fold_multi, self.fold_dereg), 'liquidations'))
+                      for d in kinds}
+        seen_lists = {d.name: sorted(pending_exits.get(d.get_service_keys().bls_pubkey.lower(), ())) for d in want_lists}
+        self.check("get_pending_events lists the voluntary exits' events under exits and the liquidations' under liquidations",
+                   all(seen_lists[d.name] == [kind] for d, kind in want_lists.items()),
+                   "pending in {} (want {})".format(seen_lists, {d.name: kind for d, kind in want_lists.items()}))
         fold_sn = sn_state(self.fold_sn.get_service_keys().pubkey)
         self.report("The new-token node registered under HF22 (stage 2) {}".format(
                 "registered in this run at height {} (as a restarted node took its event from its L2 history)".format(
