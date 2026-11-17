@@ -35,6 +35,7 @@ add_executable(unit_tests
   archive_rewards_checksums.cpp
   base58.cpp
   blockchain_db.cpp
+  blockchain_supplement.cpp
   block_queue.cpp
   block_reward.cpp
   bls.cpp

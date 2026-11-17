@@ -3858,7 +3858,8 @@ bool Blockchain::find_blockchain_supplement(
                                  : crypto::null<crypto::hash>;
         std::vector<std::string> txs;
         if (pruned) {
-            if (!m_db->get_pruned_tx_blobs_from(b.tx_hashes.front(), b.tx_hashes.size(), txs)) {
+            if (!b.tx_hashes.empty() &&
+                !m_db->get_pruned_tx_blobs_from(b.tx_hashes.front(), b.tx_hashes.size(), txs)) {
                 log::error(logcat, "Failed to retrieve all transactions needed");
                 return false;
             }
