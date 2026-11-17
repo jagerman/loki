@@ -103,6 +103,7 @@ add_executable(unit_tests
   test_peerlist.cpp
   test_protocol_pack.cpp
   threadpool.cpp
+  tx_pool.cpp
   uint128.cpp
   unbound.cpp
   uri.cpp

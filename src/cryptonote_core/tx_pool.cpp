@@ -1412,9 +1412,10 @@ int tx_memory_pool::find_transactions(
     for (auto& id : tx_hashes) {
         try {
             std::string txblob;
-            m_blockchain.db().get_txpool_tx_blob(id, txblob);
-            txblobs.push_back(std::move(txblob));
-            ++added;
+            if (m_blockchain.db().get_txpool_tx_blob(id, txblob)) {
+                txblobs.push_back(std::move(txblob));
+                ++added;
+            }
         } catch (...) { /* ignore */
         }
     }
@@ -1432,7 +1433,8 @@ std::vector<std::optional<transaction>> tx_memory_pool::load_transactions(
         auto& otx = result.emplace_back();
         try {
             std::string txblob;
-            m_blockchain.db().get_txpool_tx_blob(txid, txblob);
+            if (!m_blockchain.db().get_txpool_tx_blob(txid, txblob))
+                continue;
             if (!parse_and_validate_tx_from_blob(txblob, otx.emplace())) {
                 log::error(logcat, "Failed to parse tx from txpool");
                 otx.reset();
