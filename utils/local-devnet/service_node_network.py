@@ -1,5 +1,6 @@
 #!/usr/bin/python3
 
+import daemons
 from daemons import Daemon, Wallet, rpc_amount
 import ethereum
 from ethereum import (
@@ -35,6 +36,7 @@ import subprocess
 import atexit
 import concurrent.futures
 import random
+import tempfile
 import threading
 import traceback
 from typing import List
@@ -66,6 +68,14 @@ FOLD_CLAIM_LIMIT    = 1_000_000 * FOLD_UNIT
 FOLD_FLAT_REWARD    = 11_392_116_655_274_550_011
 # The devnet's account 8, which deploys its further fake tokens and does nothing else
 TOKEN_ACCOUNT_KEY   = '0xdbda1821b80551c9d65939329250298aa3472ba22feea921c0cf5d620ea67b97'
+# Anvil's (and hardhat's) default accounts' keys, by account number
+ANVIL_KEYS = {
+    3: '0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6',
+    4: '0x47e179ec197488593b187f80a00eb0da91f1b9d0b13f8733639f19c30a34926a',
+    5: '0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba',
+    6: '0x92db14e403b83dfe3df233f83dfa3a0d7096f21ca9b0d6d6b8d88b2b4ec1564e',
+    7: '0x4bbbf85ce3377467afe5d46f804f221813b2bb87f24d81f60f1fcdbf7cbf4356',
+}
 
 # Every node the devnet registers through Oxen (i.e. before the ETH transition) uses the fixed
 # localdev requirement of 100 OXEN.
@@ -101,6 +111,13 @@ def all_service_nodes_proofed(sn):
         if x['quorumnet_port'] <= 0 or 'pubkey_bls' not in x or x['pubkey_bls'] is None:
             result = False
     return result
+
+def upgraded_artifacts(upgraded_contracts_dir):
+    """A loader of the upgraded contracts' test contract artifacts, by contract name."""
+    def artifact(name):
+        with open(pathlib.Path(upgraded_contracts_dir) / 'artifacts/contracts/test/{0}.sol/{0}.json'.format(name)) as f:
+            return json.load(f)
+    return artifact
 
 def node_index_is_solo_node(index: int, num_nodes: int):
     result: bool = index > (num_nodes / 2)
@@ -192,19 +209,17 @@ def open_rewards_db(datadir):
         db.close()
     raise RuntimeError("no rewards database in {}".format(datadir))
 
-def test_sn_exits_by_request_signature_and_liquidation(eth_sns: list[Daemon], sn_contract: SNRewardsContract, staker: eth_account.signers.local.LocalAccount, check, timeout=900):
-    """Exits three of `eth_sns` (by signature, by liquidation and after the wait time), calling
-    `check` as each stage passes; an AssertionError says which stage failed.  Returns the exited
-    nodes."""
+def test_sn_exits_by_request_signature_and_liquidation(eth_sns: list[Daemon], sn_contract: SNRewardsContract, staker: eth_account.signers.local.LocalAccount, check, timeout=900, candidates=None):
+    """Exits three of `eth_sns` (by signature, by liquidation and after the wait time), chosen at
+    random from the indices `candidates` (all of them if None), calling `check` as each stage
+    passes; an AssertionError says which stage failed.  Returns the exited nodes."""
     expiry = time.time() + timeout
     def not_expired(what):
         assert time.time() < expiry, "timed out waiting for {}".format(what)
 
-    # Make a list of all the nodes, shuffle them and select 3 to exit (exit w/ wait time,
-    # exit with signature and liquidate).
-    sn_to_exit_indexes = []
-    for i in range(len(eth_sns)):
-        sn_to_exit_indexes.append(i)
+    # Shuffle the candidates and select 3 to exit (exit w/ wait time, exit with signature and
+    # liquidate).
+    sn_to_exit_indexes = list(range(len(eth_sns)) if candidates is None else candidates)
     random.shuffle(sn_to_exit_indexes)
     sn_to_exit_indexes = sn_to_exit_indexes[:len(SNExitMode)] # First 3 (1 for each test)
 
@@ -540,43 +555,52 @@ class SNNetwork:
     all_nodes: list[Daemon] = []
     wallets                 = []
 
-    def __init__(self, datadir, *, oxen_bin_dir, anvil_path, eth_sn_contracts_dir, sns=12, nodes=3, keep_data_dir=False, start_at_hf20=False, stop_at_hf20=False, exit_tests=True, hf22_height=220, upgraded_contracts_dir=None, hf23_height=300, no_pool_rates=False):
+    def __init__(self, datadir, *, oxen_bin_dir, anvil_path, eth_sn_contracts_dir, sns=12, nodes=3, keep_data_dir=False, start_at_hf20=False, stop_at_hf20=False, exit_tests=True, hf22_height=220, upgraded_contracts_dir=None, hf23_height=300, no_pool_rates=False, save_state=None, resume_state=None):
         begin_time = time.perf_counter()
         self.checks = []
         self.reports = []
+        self.save_state = save_state
 
         # Setup Ethereum ###########################################################################
         # Setup Anvil, a private Ethereum blockchain (if specified)
         self.anvil = None
         if anvil_path is not None:
             if os.path.exists(anvil_path):
-                self.anvil = subprocess.Popen(anvil_path,
-                                              stdin=subprocess.DEVNULL,
-                                              stdout=subprocess.DEVNULL,
-                                              stderr=subprocess.DEVNULL)
+                state_args = (('--load-state', str(pathlib.Path(resume_state) / 'anvil.json')) if resume_state else
+                              # (with the past blocks' states, which oxend reads the pool at)
+                              ('--dump-state', str(pathlib.Path(save_state) / 'anvil.json'), '--preserve-historical-states')
+                              if save_state else ())
+                os.makedirs(datadir, exist_ok=True)
+                anvil_log = pathlib.Path(datadir) / 'anvil.log'
+                with open(anvil_log, 'w') as log:
+                    self.anvil = subprocess.Popen([anvil_path, *state_args],
+                                                  stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
             else:
                 raise RuntimeError('Anvil path \'{}\' specified but does not exist. Exiting'.format(anvil_path))
 
-        # Verify private Ethereum blockchain is reachable
-        verify_private_blockchain_attempts = 4
-        while verify_private_blockchain_attempts > 0:
+        # Verify private Ethereum blockchain is reachable.  Anvil takes a couple of seconds to load a
+        # saved state (hundreds of MB with its historical states), more than a fresh start.
+        expiry = time.time() + 120
+        while True:
             try:
                 eth_chain_id = ethereum.eth_chainId()
                 assert eth_chain_id == 31337, 'Private Ethereum instance did not return correct chain ID {}'.format(eth_chain_id)
-            except RuntimeError:
-                verify_private_blockchain_attempts -= 1
-                time.sleep(0.25)
-                if verify_private_blockchain_attempts == 0:
-                    raise
-            else:
                 break
+            except RuntimeError:
+                if self.anvil is not None and self.anvil.poll() is not None:
+                    with open(anvil_log, errors='replace') as log:
+                        raise RuntimeError("anvil exited with {} before answering:\n{}".format(
+                                self.anvil.returncode, ''.join(log.readlines()[-20:])))
+                if time.time() > expiry:
+                    raise
+                time.sleep(0.25)
 
         # Deploy smart contracts from eth-sn-contracts (if specified)
         if eth_sn_contracts_dir is None:
             raise RuntimeError('eth-sn-contracts directory required')
 
         eth_sn_contracts_makefile_path = eth_sn_contracts_dir / 'Makefile'
-        if os.path.exists(eth_sn_contracts_makefile_path):
+        if os.path.exists(eth_sn_contracts_makefile_path) and not resume_state:
             subprocess.run(['make', 'deploy-local'],
                            cwd=eth_sn_contracts_dir,
                            check=True)
@@ -660,6 +684,10 @@ class SNNetwork:
         # keys are by.)
         self.fold_sn = Daemon(service_node=True, **nodeopts)
         self.all_nodes.append(self.fold_sn)
+        # Service nodes registered in the new token after HF23: solo, with several contributors, and
+        # with a staking requirement over 64 bits that isn't a multiple of the rounding shift
+        self.fold_solo, self.fold_multi, self.fold_roundup = (Daemon(service_node=True, **nodeopts) for _ in range(3))
+        self.all_nodes += [self.fold_solo, self.fold_multi, self.fold_roundup]
 
         # Interconnections
         for i in range(len(self.all_nodes)):
@@ -695,8 +723,9 @@ class SNNetwork:
             vprint(" {}".format(d.rpc_port), end="", flush=True, timestamp=False)
             d.start()
         vprint(timestamp=False)
-        vprint("Starting the new-token service node with RPC on {}".format(self.fold_sn.rpc_port))
-        self.fold_sn.start()
+        for d in (self.fold_sn, self.fold_solo, self.fold_multi, self.fold_roundup):
+            vprint("Starting new-token service node with RPC on {}".format(d.rpc_port))
+            d.start()
 
         vprint("Waiting for all oxend's to get ready")
         for d in self.all_nodes:
@@ -743,6 +772,10 @@ class SNNetwork:
         configfile=self.datadir+'config.py'
         with open(configfile, 'w') as filetowrite:
             filetowrite.write('#!/usr/bin/python3\n# -*- coding: utf-8 -*-\nlisten_ip=\"{}\"\nlisten_port=\"{}\"\nwallet_listen_ip=\"{}\"\nwallet_listen_port=\"{}\"\nwallet_address=\"{}\"\nexternal_address=\"{}\"'.format(self.sns[0].listen_ip,self.sns[0].rpc_port,self.mike.listen_ip,self.mike.rpc_port,self.mike.address(),self.bob.address()))
+
+        if resume_state:
+            self.resume_stage4(resume_state)
+            return
 
         if not start_at_hf20:
             # Start blockchain setup ###################################################################
@@ -1038,7 +1071,10 @@ class SNNetwork:
         expected_sns = self.sns + self.eth_sns
         if exit_tests:
             try:
-                exited = test_sn_exits_by_request_signature_and_liquidation(eth_sns=self.eth_sns, sn_contract=self.sn_contract, staker=staker, check=self.check)
+                # The last solo node stays: the stake and exit checks after HF23 exit and re-stake a solo SESH node
+                exited = test_sn_exits_by_request_signature_and_liquidation(
+                        eth_sns=self.eth_sns, sn_contract=self.sn_contract, staker=staker, check=self.check,
+                        candidates=range(len(self.eth_sns) - 1))
                 expected_sns = [d for d in expected_sns if d not in exited]
                 self.check("service node exits finished before HF22 ends", self.sns[0].height() <= hf22_height + 30,
                            "at height {}".format(self.sns[0].height()))
@@ -1256,10 +1292,7 @@ class SNNetwork:
         if upgraded is None:
             return
 
-        artifacts = upgraded_contracts_dir / 'artifacts/contracts'
-        def artifact(name):
-            with open(artifacts / 'test/{0}.sol/{0}.json'.format(name)) as f:
-                return json.load(f)
+        artifact = upgraded_artifacts(upgraded_contracts_dir)
         self.sn_contract.use_abi(artifact('TestnetServiceNodeRewards'), artifact('TestnetRewardRatePool'))
         fold = ethereum.ERC20Contract(FOLD_TOKEN, artifact('MockWOXEN'))
         self.sn_contract.unpause()
@@ -1518,19 +1551,31 @@ class SNNetwork:
         return dict(artifact=artifact, fold=fold, fold_account=fold_account, fold_pk=fold_pk,
                     lifetime_before=lifetime_before, lifetime_before_height=sampled_at)
 
-    def lifetime_rewards(self, node):
-        """Every wallet's lifetime rewards added up per token (lower-case address), and the top block
-        height they are as of."""
+    WALLET_FIELDS = ('lifetime_rewards', 'lifetime_locked_stakes', 'lifetime_unlocked_stakes',
+                     'lifetime_liquidated_stakes', 'locked_stakes', 'timelocked_stakes')
+
+    def wallet_totals(self, node):
+        """Every wallet's WALLET_FIELDS added up per token (lower-case address), each wallet's own
+        values (by lower-case address, then token), and the top block height they are as of."""
         while True:
             top = node.height() - 1
             balances = node.json_rpc("get_accrued_rewards", {"addresses": []}).json()['result']['balances']
             if node.height() - 1 == top:
                 break
-        totals = {}
+        totals, wallets = {}, {}
         for entry in balances:
             for token, amounts in entry.get('amounts', {}).items():
-                totals[token.lower()] = totals.get(token.lower(), 0) + rpc_amount(amounts.get('lifetime_rewards', 0))
-        return totals, top
+                t = totals.setdefault(token.lower(), dict.fromkeys(self.WALLET_FIELDS, 0))
+                w = wallets.setdefault(entry['address'].lower(), {})[token.lower()] = {}
+                for f in self.WALLET_FIELDS:
+                    t[f] += rpc_amount(amounts.get(f, 0))
+                    w[f] = rpc_amount(amounts.get(f, 0))
+        return totals, wallets, top
+
+    def lifetime_rewards(self, node):
+        """Every wallet's lifetime rewards added up per token, and the top block height."""
+        totals, _, top = self.wallet_totals(node)
+        return {t: v['lifetime_rewards'] for t, v in totals.items()}, top
 
     def capture_blocks(self, addresses):
         """Starts recording, in the background, for each new top block height: the pool rate votes as
@@ -1578,9 +1623,100 @@ class SNNetwork:
         self.l2_lock = threading.Lock()
         stop_ticker = self.start_l2_ticker()
         try:
-            self.pool_rates_checks(**kwargs)
+            ctx = self.pool_rates_checks(**kwargs)
+            if self.save_state is not None:
+                stop_ticker.set()
+                self.save_network(ctx=ctx, **kwargs)
+            else:
+                self.run_stakes_and_exits(ctx=ctx, **kwargs)
         finally:
             stop_ticker.set()
+
+    def run_stakes_and_exits(self, **kwargs):
+        try:
+            self.stakes_and_exits(**kwargs)
+        except Exception:
+            self.check("the new-token stake and exit checks ran to the end", False, traceback.format_exc())
+
+    def save_network(self, *, ctx, upgraded_contracts_dir, hf23_height, transition_addr, **_):
+        """Saves the network as stage 3 left it, if every check so far passed, for --resume-state: the
+        nodes' and wallets' data (without logs), anvil's state (which anvil, started with
+        --dump-state, writes as it exits), the OpenZeppelin manifest of this anvil instance, and what
+        stage 4 needs to know.  Stops the network."""
+        failed = [c[0] for c in self.checks if not c[1]]
+        if failed:
+            self.report("The network isn't saved: {} checks failed".format(len(failed)))
+            return
+        node = self.sns[0]
+        def settled():
+            ev = node.json_rpc("get_pending_events", {"include_mempool": True}).json()['result']
+            return not any(v for k, v in ev.items() if isinstance(v, list))
+        expiry = time.time() + 120
+        while not settled():
+            if time.time() > expiry:
+                self.report("The network isn't saved: L2 events stayed pending")
+                return
+            time.sleep(1)
+        top = node.height() - 1
+        self.sync_nodes(top + 1, timeout=60)
+        save = pathlib.Path(self.save_state)
+        instance = ethereum.web3_client.provider.make_request('anvil_metadata', [])['result']['instanceId']
+        shutil.copy(pathlib.Path(tempfile.gettempdir()) / 'openzeppelin-upgrades/anvil-31337-{}.json'.format(instance),
+                    save / 'oz-manifest.json')
+        with open(save / 'context.json', 'w') as f:
+            json.dump(dict(listen_ip=daemons.LISTEN_IP, height=top, hf23_height=hf23_height, transition_addr=transition_addr,
+                           upgraded_contracts_dir=str(upgraded_contracts_dir),
+                           tokens={k: ctx[k] for k in ('new18', 't6', 't4')}), f, indent=2)
+        self.shutdown()
+        shutil.copytree(self.datadir, save / 'testdata', ignore=shutil.ignore_patterns('oxen*.log', 'anvil.log', '*.sock'))
+        self.report("Saved the network at height {} to {}".format(top, save))
+
+    def resume_stage4(self, resume):
+        """Runs stage 4 on a network saved by --save-state, which this run's nodes, wallets and anvil
+        were started from."""
+        resume = pathlib.Path(resume)
+        with open(resume / 'context.json') as f:
+            saved = json.load(f)
+        upgraded_contracts_dir = pathlib.Path(saved['upgraded_contracts_dir'])
+        ctx = self.token_context(upgraded_contracts_dir, *(saved['tokens'][k] for k in ('new18', 't6', 't4')))
+        self.sn_contract.use_abi(ctx['artifact']('TestnetServiceNodeRewards'), ctx['artifact']('TestnetRewardRatePool'))
+        # Anvil gets a new instance id on every start, by which the OpenZeppelin plugin finds its
+        # record of the deployed implementations (which upgrading the factory needs)
+        instance = ethereum.web3_client.provider.make_request('anvil_metadata', [])['result']['instanceId']
+        manifest = pathlib.Path(tempfile.gettempdir()) / 'openzeppelin-upgrades/anvil-31337-{}.json'.format(instance)
+        manifest.parent.mkdir(exist_ok=True)
+        shutil.copy(resume / 'oz-manifest.json', manifest)
+        try:
+            node = self.sns[0]
+            # The nodes' pings and proofs are as old as the save: renew them before any block, so that
+            # no quorum sees a stale proof
+            service_nodes = [d for d in self.all_nodes if d not in self.nodes]
+            renewed_from = time.time() - 1
+            for sn in service_nodes:
+                sn.ping()
+            for sn in service_nodes:
+                sn.send_uptime_proof()
+            def renewed(d):
+                states = d.json_rpc("get_service_nodes", {"fields": {"last_uptime_proof": True}}).json()['result']['service_node_states']
+                return all(st.get('last_uptime_proof', 0) >= renewed_from for st in states)
+            for d in self.all_nodes:
+                wait_for(lambda: renewed(d), timeout=120)
+            self.l2_lock = threading.Lock()
+            stop_ticker = self.start_l2_ticker()
+            try:
+                # Pulse resumes on its own unless the save is too old for any round, when only a mined
+                # block restarts the chain
+                if not self.wait_for_top(saved['height'] + 1, timeout=30):
+                    self.sync_nodes(self.mine(1), timeout=60)
+                self.wait_for_top(node.height() - 1 + 2)
+                self.report("Resumed the network saved at height {}; stage 4 starts at height {}".format(saved['height'], node.height() - 1))
+                self.run_stakes_and_exits(ctx=ctx, hf23=None, upgraded_contracts_dir=upgraded_contracts_dir,
+                                          hf23_height=saved['hf23_height'], beneficiary=self.sn_contract.hardhat_account1,
+                                          transition_addr=saved['transition_addr'])
+            finally:
+                stop_ticker.set()
+        finally:
+            manifest.unlink(missing_ok=True)
 
     def pool_rates_checks(self, *, hf23, upgraded_contracts_dir, hf23_height, beneficiary, transition_addr):
         node = self.sns[0]
@@ -1606,13 +1742,8 @@ class SNNetwork:
                                '--network', 'localhost'], cwd=upgraded_contracts_dir, env=env, capture_output=True, text=True, timeout=600)
         vprint("Token deploy exited with {}:\n{}{}".format(proc.returncode, proc.stdout, proc.stderr))
         addresses = json.loads(proc.stdout.strip().splitlines()[-1])
-        with open(upgraded_contracts_dir / 'artifacts/contracts/test/devnet/FakeToken.sol/FakeToken.json') as f:
-            fake_json = json.load(f)
-        new18, t6, t4 = (addresses[s].lower() for s in ('NEW18', 'T6', 'T4'))
-        erc20 = {fold: hf23['fold'], new18: ethereum.ERC20Contract(new18, fake_json),
-                 t6: ethereum.ERC20Contract(t6, fake_json), t4: ethereum.ERC20Contract(t4, fake_json)}
-        holder = {fold: fold_account, new18: token_account, t6: token_account, t4: token_account}
-        name = {sesh: "SESH", fold: "FOLD", new18: "NEW18", t6: "T6", t4: "T4"}
+        ctx = self.token_context(upgraded_contracts_dir, *(addresses[s] for s in ('NEW18', 'T6', 'T4')))
+        new18, t6, t4, erc20, holder, name = (ctx[k] for k in ('new18', 't6', 't4', 'erc20', 'holder', 'name'))
         for token in (fold, new18, t6, t4):
             erc20[token].approve(holder[token], pool_addr, 2**200)
         self.report("Tokens: NEW18 {}, T6 {}, T4 {}".format(new18, t6, t4))
@@ -1944,6 +2075,33 @@ class SNNetwork:
                    "paid {} of {}".format({name.get(t, t): v for t, v in paid.items()}, {name.get(t, t): v for t, v in unclaimed.items()}))
 
         # 11. Every node agrees, at the end
+        self.check_agreement()
+
+        self.report("An invalid pool rate vote (0 for a token that isn't a currency) isn't submitted here: making "
+                    "one by hand needs a transaction serializer.  Covered by unit test rate_votes.zero_for_a_new_token "
+                    "(rate_vote_valid, which the mempool uses at tx_pool.cpp, and the block refusal).")
+
+        return ctx
+
+    def token_context(self, upgraded_contracts_dir, new18, t6, t4):
+        """The tokens after HF23 by lower-case address (SESH, FOLD and stage 3's NEW18, T6 and T4):
+        their contracts, the accounts holding them, their names, and the upgraded artifacts."""
+        artifact = upgraded_artifacts(upgraded_contracts_dir)
+        with open(pathlib.Path(upgraded_contracts_dir) / 'artifacts/contracts/test/devnet/FakeToken.sol/FakeToken.json') as f:
+            fake_json = json.load(f)
+        sesh, fold, new18, t6, t4 = (a.lower() for a in (self.sent_contract.contract.address, FOLD_TOKEN, new18, t6, t4))
+        fold_account = ethereum.web3_client.eth.account.from_key(FOLD_ACCOUNT_KEY)
+        token_account = ethereum.web3_client.eth.account.from_key(TOKEN_ACCOUNT_KEY)
+        return dict(sesh=sesh, fold=fold, new18=new18, t6=t6, t4=t4, artifact=artifact,
+                    erc20={fold: ethereum.ERC20Contract(fold, artifact('MockWOXEN')),
+                           **{t: ethereum.ERC20Contract(t, fake_json) for t in (new18, t6, t4)}},
+                    holder={fold: fold_account, new18: token_account, t6: token_account, t4: token_account},
+                    name={sesh: "SESH", fold: "FOLD", new18: "NEW18", t6: "T6", t4: "T4"},
+                    fold_account=fold_account, token_account=token_account)
+
+    def check_agreement(self):
+        """Checks that every node has the same block, accrued rewards and block rewards at the top."""
+        node = self.sns[0]
         for attempt in range(3):
             top = node.height() - 1
             self.sync_nodes(top + 1, timeout=60)
@@ -1958,9 +2116,398 @@ class SNNetwork:
                    len(hashes) == 1 and len(accrued_all) == 1 and len(block_rewards) == 1,
                    "{} hashes, {} accrued, {} block rewards".format(len(hashes), len(accrued_all), len(block_rewards)))
 
-        self.report("An invalid pool rate vote (0 for a token that isn't a currency) isn't submitted here: making "
-                    "one by hand needs a transaction serializer.  Covered by unit test rate_votes.zero_for_a_new_token "
-                    "(rate_vote_valid, which the mempool uses at tx_pool.cpp, and the block refusal).")
+    def stakes_and_exits(self, *, ctx, hf23, upgraded_contracts_dir, hf23_height, beneficiary, transition_addr):
+        """After the pool rate checks: nodes staked in the new token (solo, several contributors, a
+        requirement over 64 bits that isn't a multiple of the rounding shift), a SESH re-stake by
+        grandfathering, a voluntary exit in each token, a liquidation in FOLD with a pop of its delayed
+        payment, claims, and conservation of rewards and stakes."""
+        node, full = self.sns[0], self.nodes[0]
+        w3 = ethereum.web3_client
+        sesh, fold, new18, name, erc20 = ctx['sesh'], ctx['fold'], ctx['new18'], ctx['name'], ctx['erc20']
+        fold_account = ctx['fold_account']
+        account = {i: w3.eth.account.from_key(ANVIL_KEYS[i]) for i in (3, 4, 5, 6, 7)}
+        solo_op, multi_op, c1, c2, round_op = account[6], account[5], account[4], account[3], account[7]
+        operator = self.sn_contract.hardhat_account0
+        rewards = self.sn_contract.contract
+        req = FOLD_REQUIREMENT
+        multi_stakes = {multi_op.address: 12_500 * FOLD_UNIT, c1.address: 7_500 * FOLD_UNIT, c2.address: 5_000 * FOLD_UNIT}
+        multi_fee = 1000  # basis points
+        sesh_erc20 = ethereum.ERC20Contract(self.sent_contract.contract.address, ctx['artifact']('MockWOXEN'))
+
+        def wait_until(what, cond, timeout=600):
+            expiry = time.time() + timeout
+            while True:
+                r = cond()
+                if r:
+                    return r
+                if time.time() > expiry:
+                    raise AssertionError("timed out waiting for {} (top {})".format(what, node.height() - 1))
+                time.sleep(1)
+        def sn_state(pubkey):
+            states = node.json_rpc("get_service_nodes", {"service_node_pubkeys": [pubkey]}).json()['result']['service_node_states']
+            return states[0] if states else None
+        def reg_args(daemon, op, fee):
+            reg = daemon.get_ethereum_registration_args(op.address)
+            key = (int(reg["bls_pubkey"][:64], 16), int(reg["bls_pubkey"][64:128], 16))
+            sig = tuple(int(reg["bls_signature"][i:i + 64], 16) for i in range(0, 256, 64))
+            params = (int(reg["service_node_pubkey"], 16), int(reg["service_node_signature"][:64], 16),
+                      int(reg["service_node_signature"][64:128], 16), fee)
+            return key, sig, params
+        def wallet(addr, token, field, d=None):
+            """`field` of `addr`'s amounts in `token` (whose keys are checksummed addresses)."""
+            entry = (d or node).json_rpc("get_accrued_rewards", {"addresses": [addr]}).json()['result']['balances'][0]
+            amounts = {t.lower(): v for t, v in entry.get('amounts', {}).items()}
+            return rpc_amount(amounts.get(token, {}).get(field, 0))
+        def signed(r):
+            """The contract arguments of a bls_exit_liquidation_request result."""
+            return dict(key=BLSPubkey(X=int(r['bls_pubkey'][:64], 16), Y=int(r['bls_pubkey'][64:128], 16)),
+                        timestamp=r['timestamp'], ids=r['non_signer_indices'],
+                        sig=BLSSignatureParams(*(int(r['signature'][i:i + 64], 16) for i in range(0, 256, 64))))
+
+        # The service node list as of every block of the stage, for the stake conservation at the end:
+        # by (pubkey, registration height), so that a node registered again is another one, its
+        # staking token and stake
+        sn_lists = {}
+        stop_sn_lists = threading.Event()
+        def watch_sn_lists():
+            fields = {"height": True, "service_node_pubkey": True, "registration_height": True,
+                      "staking_token": True, "contributors": True}
+            while not stop_sn_lists.wait(0.25):
+                try:
+                    r = node.json_rpc("get_service_nodes", {"fields": fields}).json()['result']
+                    if r['height'] not in sn_lists:
+                        sn_lists[r['height']] = {
+                                (st['service_node_pubkey'], st['registration_height']):
+                                (st['staking_token'].lower(), sum(rpc_amount(c['amount']) for c in st['contributors']))
+                                for st in r['service_node_states']}
+                except Exception:
+                    pass
+        threading.Thread(target=watch_sn_lists, daemon=True).start()
+        wait_until("the service node list to be recorded", lambda: sn_lists, timeout=60)
+        totals_start, _, s4_start = self.wallet_totals(node)
+
+        # Stage 1's exit after the wait time left the L2 clock a month ahead of the nodes', which
+        # stamp exit and liquidation signatures with their own clocks
+        self.sn_contract.setSignatureExpiry(365 * 86400)
+
+        proc = subprocess.run(['npx', 'hardhat', 'run', str(pathlib.Path(__file__).resolve().parent / 'upgrade-factory.js'),
+                               '--network', 'localhost'], cwd=upgraded_contracts_dir, capture_output=True, text=True, timeout=600,
+                              env=dict(os.environ, FACTORY=self.sn_contrib_factory.contract.address))
+        vprint("Factory upgrade exited with {}:\n{}{}".format(proc.returncode, proc.stdout, proc.stderr))
+        with open(upgraded_contracts_dir / 'artifacts/contracts/ServiceNodeContributionFactory.sol/ServiceNodeContributionFactory.json') as f:
+            factory = w3.eth.contract(address=self.sn_contrib_factory.contract.address, abi=json.load(f)['abi'])
+        with open(upgraded_contracts_dir / 'artifacts/contracts/ServiceNodeContribution.sol/ServiceNodeContribution.json') as f:
+            contrib_abi = json.load(f)['abi']
+        self.check("the contribution factory is upgraded in place", proc.returncode == 0 and factory.functions.VERSION().call() == 2)
+
+        for acct, amount in ((solo_op, req), (round_op, req + 1), *((a, v) for a, v in zip((multi_op, c1, c2), multi_stakes.values()))):
+            erc20[fold].transfer(fold_account, acct.address, amount)
+
+        # Each registration's staking token while it is pending, watched from before the first one is
+        # sent since a registration can be confirmed before the last is
+        fold_pks = [d.get_service_keys().pubkey for d in (self.fold_solo, self.fold_roundup, self.fold_multi)]
+        pending_seen = {}
+        stop_pending = threading.Event()
+        def watch_pending():
+            while not stop_pending.wait(0.5):
+                try:
+                    for r in node.json_rpc("get_pending_events", {"include_mempool": True}).json()['result'].get('registrations', []):
+                        if r['sn_pubkey'] in fold_pks:
+                            pending_seen[r['sn_pubkey']] = r.get('staking_token', '').lower()
+                except Exception:
+                    pass
+        threading.Thread(target=watch_pending, daemon=True).start()
+
+        # A solo node staked in FOLD
+        key, sig, params = reg_args(self.fold_solo, solo_op, 0)
+        erc20[fold].approve(solo_op, rewards.address, req)
+        ethereum.send_tx("Add BLS key (new token)", solo_op,
+                         rewards.functions.addBLSPublicKeyNewToken(key, sig, params, [((solo_op.address, solo_op.address), req)]))
+        solo_pk = self.fold_solo.get_service_keys().pubkey
+
+        # A requirement over 64 bits that isn't a multiple of 2^s, for one registration.  It goes
+        # back before the contribution contract below is made (which takes the requirement as it
+        # is then) and before the liquidation (whose penalty is of the requirement at that time).
+        self.sn_contract.setNewTokenStakingRequirement(req + 1)
+        key, sig, params = reg_args(self.fold_roundup, round_op, 0)
+        erc20[fold].approve(round_op, rewards.address, req + 1)
+        ethereum.send_tx("Add BLS key (new token, odd requirement)", round_op,
+                         rewards.functions.addBLSPublicKeyNewToken(key, sig, params, [((round_op.address, round_op.address), req + 1)]))
+        self.sn_contract.setNewTokenStakingRequirement(req)
+        round_pk = self.fold_roundup.get_service_keys().pubkey
+
+        # Several contributors through the factory's new-token contribution contract, with a fee;
+        # the operator contributes first
+        key, sig, params = reg_args(self.fold_multi, multi_op, multi_fee)
+        tx = ethereum.send_tx("Deploy new-token contribution contract", multi_op,
+                             factory.functions.deployNewToken(key, sig, params, [], False), gas=6_000_000)
+        created = factory.events.NewServiceNodeContributionContract().process_receipt(w3.eth.get_transaction_receipt(tx))
+        contrib = w3.eth.contract(address=created[0]['args']['contributorContract'], abi=contrib_abi)
+        for acct in (multi_op, c1, c2):
+            erc20[fold].approve(acct, contrib.address, multi_stakes[acct.address])
+            ethereum.send_tx("Contribute", acct, contrib.functions.contributeFunds(multi_stakes[acct.address], acct.address))
+        multi_pk = self.fold_multi.get_service_keys().pubkey
+        self.check("the contribution contract in the new token stakes FOLD and finalizes when filled",
+                   contrib.functions.status().call() == 3 and contrib.functions.SESH().call().lower() == fold)
+
+        # A solo SESH node registered before the upgrade exits, then re-stakes SESH by
+        # grandfathering
+        def solo_sesh(d):
+            st = sn_state(d.get_service_keys().pubkey)
+            return (st and st.get('active') and st['staking_token'].lower() == sesh and len(st['contributors']) == 1
+                    and st['contributors'][0]['address'].lower() == operator.address.lower()
+                    and st['contributors'][0]['beneficiary'].lower() == beneficiary.address.lower())
+        sesh_node = next((d for d in self.eth_sns if solo_sesh(d)), None)
+        if sesh_node is None:
+            raise AssertionError("no active solo SESH node (staked by account 0 for account 1) is left to exit and re-stake")
+        sesh_pk = sesh_node.get_service_keys().pubkey
+        sesh_stake = rpc_amount(sn_state(sesh_pk)['contributors'][0]['amount'])
+        self.sn_contract.initiateExitBLSPublicKey(self.sn_contract.getServiceNodeID(sesh_node.get_service_keys().bls_pubkey))
+
+        # The FOLD nodes: pending with FOLD as their token, then registered and active
+        try:
+            wait_until("the FOLD nodes to be registered", lambda: all(sn_state(pk) for pk in fold_pks))
+        finally:
+            stop_pending.set()
+        active_at = wait_until("the FOLD nodes to be active",
+                               lambda: all(sn_state(pk).get('active') for pk in (solo_pk, round_pk, multi_pk)) and node.height() - 1)
+        states = {pk: sn_state(pk) for pk in (solo_pk, round_pk, multi_pk)}
+        solo, multi = states[solo_pk], states[multi_pk]
+        self.check("the FOLD nodes are pending with FOLD as their staking token, then registered and active",
+                   pending_seen == {pk: fold for pk in (solo_pk, round_pk, multi_pk)},
+                   "pending: {}; active by {}".format({pk[:8]: name.get(t, t) for pk, t in pending_seen.items()}, active_at))
+        self.check("the solo FOLD node: staking token FOLD, requirement and contribution the FOLD amounts as staked",
+                   all(st['staking_token'].lower() == fold for st in states.values())
+                   and solo['staking_requirement'] == hex(req) and [c['amount'] for c in solo['contributors']] == [hex(req)]
+                   and states[round_pk]['staking_requirement'] == hex(req + 1),
+                   "requirement {}, contributions {}; odd node's requirement {}".format(
+                       solo['staking_requirement'], [c['amount'] for c in solo['contributors']], states[round_pk]['staking_requirement']))
+        self.check("the FOLD node with several contributors has its fee in basis points and each contribution",
+                   multi['operator_fee'] == multi_fee * 100
+                   and {c['address'].lower(): rpc_amount(c['amount']) for c in multi['contributors']} == {a.lower(): v for a, v in multi_stakes.items()},
+                   "fee {} millionths; contributions {}".format(multi['operator_fee'], {c['address'][:8]: c['amount'] for c in multi['contributors']}))
+        stakes_of = {solo_op.address: req, round_op.address: req + 1, **multi_stakes}
+        locked = {a: (wallet(a, fold, 'lifetime_locked_stakes'), wallet(a, fold, 'locked_stakes'), wallet(a, sesh, 'lifetime_locked_stakes'))
+                  for a in stakes_of}
+        self.check("each FOLD staker's locked stake is under FOLD, none under SESH",
+                   locked == {a: (v, v, 0) for a, v in stakes_of.items()}, "{}".format({a[:8]: v for a, v in locked.items()}))
+
+        # Every node logged the round-up warning once
+        def log_lines(d, text):
+            """The distinct lines of `d`'s log with `text`: oxend can rotate its log (oxen.log to
+            oxen.1.log) between our reading the one and the other, and then a file is read twice."""
+            lines = set()
+            for f in pathlib.Path(d.datadir).glob('oxen*.log'):
+                with open(f, errors='replace') as lf:
+                    lines.update(line.rstrip('\n') for line in lf if text in line)
+            return lines
+        self.sync_nodes(active_at + 1, timeout=60)
+        warnings = {d.name: log_lines(d, "over 64 bits by") for d in self.all_nodes}
+        self.check("every node logged the warning for the odd FOLD requirement once", all(len(w) == 1 for w in warnings.values()),
+                   "counts {}; {}".format(sorted({len(w) for w in warnings.values()}),
+                                          {n: sorted(w) for n, w in warnings.items() if len(w) != 1}))
+
+        # The SESH node's exit: unlock, then exit by signature, then the stake back in SESH
+        wait_until("the SESH node to leave", lambda: sn_state(sesh_pk) is None)
+        sesh_unlocked_before = wallet(operator.address, sesh, 'lifetime_unlocked_stakes')
+        self.sn_contract.exitBLSPublicKeyWithSignature(**signed(node.get_exit_liquidation_request(sesh_pk, liquidate=False)['result']))
+        wait_until("the SESH node's stake to be unlocked",
+                   lambda: wallet(operator.address, sesh, 'lifetime_unlocked_stakes') - sesh_unlocked_before == sesh_stake
+                           and wallet(operator.address, sesh, 'timelocked_stakes') == 0)
+        self.check("the SESH node's exit after HF23 returns its stake in SESH", True, "{} SESH units unlocked".format(sesh_stake))
+
+        # The re-stake: same Ed25519 key, the beneficiary it left with
+        sesh_req = self.sn_contract.stakingRequirement()
+        key, sig, params = reg_args(sesh_node, operator, 0)
+        sesh_erc20.approve(operator, rewards.address, sesh_req)
+        tx = ethereum.send_tx("Add BLS key (SESH, grandfathered)", operator,
+                              rewards.functions.addBLSPublicKey(key, sig, params, [((operator.address, beneficiary.address), sesh_req)]))
+        wait_until("the SESH node to be registered again", lambda: (sn_state(sesh_pk) or {}).get('active'))
+        again = sn_state(sesh_pk)
+        self.check("a SESH node re-staking by grandfathering after HF23 is registered staked in SESH",
+                   ethereum.tx_succeeded(tx) and again['staking_token'].lower() == sesh and rpc_amount(again['staking_requirement']) == sesh_req
+                   and wallet(operator.address, sesh, 'locked_stakes') >= sesh_req,
+                   "staking token {}, requirement {}, registration HF {}".format(
+                       again['staking_token'], again['staking_requirement'], again.get('registration_hf_version')))
+
+        # Shares over a window in which the active nodes don't change
+        self.wait_for_top(node.height() - 1 + 3)
+        def window_sample():
+            _, wallets, top = self.wallet_totals(node)
+            bens = [frozenset(c['beneficiary'].lower() for c in st['contributors'])
+                    for st in node.json_rpc("get_service_nodes", {"fields": {"active": True, "contributors": True}}).json()['result']['service_node_states']
+                    if st.get('active')]
+            return wallets, top, sorted(map(sorted, bens))
+        w0, h0, bens0 = window_sample()
+        self.wait_for_top(h0 + 20)
+        w1, h1, bens1 = window_sample()
+        def gained(addr, token):
+            return (w1.get(addr.lower(), {}).get(token, {}).get('lifetime_rewards', 0)
+                    - w0.get(addr.lower(), {}).get(token, {}).get('lifetime_rewards', 0))
+        blocks = h1 - h0
+        share_bad = []
+        if bens0 != bens1:
+            share_bad.append("the active nodes changed")
+        for token in (fold, new18):
+            per_node = gained(solo_op.address, token)
+            # Addresses that are the only beneficiary of each node they're paid by
+            for addr in (beneficiary.address.lower(), transition_addr.lower()):
+                own = sum(1 for b in bens1 if b == [addr])
+                if own and not any(addr in b and len(b) > 1 for b in bens1) and abs(gained(addr, token) - per_node * own) > blocks * own * 2:
+                    share_bad.append((name[token], addr[:8], gained(addr, token), own, per_node))
+            split = {a: gained(a, token) for a in multi_stakes}
+            want = {a: per_node * (10_000 - multi_fee) * v // req // 10_000 for a, v in multi_stakes.items()}
+            want[multi_op.address] += per_node * multi_fee // 10_000
+            if any(abs(split[a] - want[a]) > blocks * 3 for a in split) or sum(split.values()) > per_node + blocks:
+                share_bad.append((name[token], "split", split, want))
+            odd = gained(round_op.address, token)
+            if not (per_node - blocks * 2 <= odd <= per_node):
+                share_bad.append((name[token], "odd", odd, per_node))
+        self.check("every node, SESH- or FOLD-staked, gets the same share per node in every token; the node with several "
+                   "contributors splits it by contribution after the fee; the odd-requirement node's contributor gets no more than a node's share",
+                   not share_bad and gained(solo_op.address, fold) > 0 and gained(solo_op.address, new18) > 0,
+                   "blocks {} to {}: per node FOLD {}, NEW18 {}; {} active nodes; {}".format(
+                       h0, h1, gained(solo_op.address, fold), gained(solo_op.address, new18), len(bens1), share_bad[:3]))
+
+        # The solo FOLD node exits; the one with several contributors is liquidated
+        self.sn_contract.initiateExitBLSPublicKey(self.sn_contract.getServiceNodeID(self.fold_solo.get_service_keys().bls_pubkey), sender=solo_op)
+        self.sn_contract.initiateExitBLSPublicKey(self.sn_contract.getServiceNodeID(self.fold_multi.get_service_keys().bls_pubkey), sender=multi_op)
+        wait_until("the two FOLD nodes to leave", lambda: sn_state(solo_pk) is None and sn_state(multi_pk) is None)
+        unlocked_before = {a: wallet(a, fold, 'lifetime_unlocked_stakes') for a in (solo_op.address, *multi_stakes)}
+        liquidated_before = {a: wallet(a, fold, 'lifetime_liquidated_stakes') for a in multi_stakes}
+        # The upgraded (testnet) contract won't take an exit within 2 hours of the registration
+        ethereum.evm_increaseTime(2 * 3600 + 60)
+        self.sn_contract.exitBLSPublicKeyWithSignature(**signed(node.get_exit_liquidation_request(solo_pk, liquidate=False)['result']))
+        self.wait_for_top(node.height() - 1 + 5)
+        liquidator_before = erc20[fold].balanceOf(operator.address)
+        self.sn_contract.liquidateBLSPublicKeyWithSignature(**signed(node.get_exit_liquidation_request(multi_pk, liquidate=True)['result']))
+        liquidator_paid = erc20[fold].balanceOf(operator.address) - liquidator_before
+        penalty = req * 3 // 10_000 + -(-req * 17 // 10_000)  # liquidator 3, pool 17 (rounded up), of 10,000
+
+        # On a plain node, as soon as the liquidation's delayed payment has paid a contributor,
+        # pop every block that could have paid it, which must put the payment back
+        popper = self.nodes[1]
+        c1_before = unlocked_before[c1.address]
+        unpaid_top = popper.height() - 1
+        expiry = time.time() + 600
+        while True:
+            top = popper.height() - 1
+            if wallet(c1.address, fold, 'lifetime_unlocked_stakes', popper) > c1_before:
+                break
+            unpaid_top = top
+            if time.time() > expiry:
+                raise AssertionError("timed out waiting for the liquidation's delayed payment")
+            time.sleep(0.5)
+        paid_by = popper.height() - 1
+        popper.json_rpc("pop_blocks", {"nblocks": paid_by - unpaid_top})
+        after_pop = {f: wallet(c1.address, fold, f, popper) for f in ('lifetime_unlocked_stakes', 'locked_stakes', 'timelocked_stakes')}
+        popped_to = popper.height() - 1
+        self.check("popping the block that paid the liquidated node's delayed payment puts it back",
+                   after_pop['lifetime_unlocked_stakes'] == c1_before and after_pop['locked_stakes'] == multi_stakes[c1.address]
+                   and popped_to == unpaid_top,
+                   "paid in blocks {} to {}; after the pop to {}: unlocked {} (was {}), locked {}, of which timelocked {}".format(
+                       unpaid_top + 1, paid_by, popped_to, after_pop['lifetime_unlocked_stakes'], c1_before,
+                       after_pop['locked_stakes'], after_pop['timelocked_stakes']))
+
+        # The stakes come back in FOLD; the slash is the operator's
+        def returned():
+            got = {a: wallet(a, fold, 'lifetime_unlocked_stakes') - unlocked_before[a] for a in unlocked_before}
+            slashed = {a: wallet(a, fold, 'lifetime_liquidated_stakes') - liquidated_before[a] for a in liquidated_before}
+            return got, slashed
+        want_unlocked = {solo_op.address: req, multi_op.address: multi_stakes[multi_op.address] - penalty,
+                         c1.address: multi_stakes[c1.address], c2.address: multi_stakes[c2.address]}
+        wait_until("the FOLD stakes to come back", lambda: returned()[0] == want_unlocked, timeout=300)
+        got, slashed = returned()
+        self.check("the FOLD exit returns the stake in FOLD; the liquidation's slash ({} FOLD units) is the operator's, "
+                   "recorded as liquidated under FOLD".format(penalty),
+                   got == want_unlocked and slashed == {multi_op.address: penalty, c1.address: 0, c2.address: 0}
+                   and liquidator_paid == req * 3 // 10_000,
+                   "unlocked {}; liquidated {}; liquidator paid {}".format({a[:8]: v for a, v in got.items()},
+                                                                            {a[:8]: v for a, v in slashed.items()}, liquidator_paid))
+
+        # Claims: the FOLD node's operator, with its stake back in FOLD, and the SESH staker in SESH
+        contracts = {sesh: sesh_erc20, **erc20}
+        for claimant, token in ((solo_op, fold), (operator, sesh)):
+            resp = node.get_bls_rewards(claimant.address)['result']
+            bals = resp.get('balances', [])
+            blob = b''.join(bytes.fromhex(b['token'][2:]) + rpc_amount(b['amount']).to_bytes(32, 'big') for b in bals)
+            tx = self.sn_contract.updateRewardsBalances(
+                    recipientAddress=claimant.address, balances=blob, ids=resp.get('non_signer_indices', []),
+                    blsSignature=BLSSignatureParams(*(int(resp['signature'][i:i + 64], 16) for i in range(0, 256, 64))))
+            unclaimed = {}
+            for b in bals:
+                got_r, claimed_r = self.sn_contract.recipientBalances(claimant.address, b['token'])
+                unclaimed[b['token'].lower()] = got_r - claimed_r
+            for t, amount in unclaimed.items():
+                contracts[t].transfer(operator if t == sesh else ctx['holder'][t], rewards.address, amount)
+            before = {t: contracts[t].balanceOf(claimant.address) for t in unclaimed}
+            claim_tx = self.sn_contract.claimRewards(claimant)
+            paid = {t: contracts[t].balanceOf(claimant.address) - before[t] for t in unclaimed}
+            self.check("{}'s claim, with its stake back in {}, is signed per currency and paid".format(claimant.address[:8], name[token]),
+                       ethereum.tx_succeeded(tx) and ethereum.tx_succeeded(claim_tx) and paid == unclaimed and unclaimed.get(token, 0) > 0,
+                       "paid {}".format({name.get(t, t): v for t, v in paid.items()}))
+
+        # Conservation over the stage: rewards and stakes, per token
+        totals_end, _, s4_end = self.wallet_totals(node)
+        try:
+            wait_until("the service node list at height {}".format(s4_end), lambda: s4_end in sn_lists, timeout=60)
+        finally:
+            stop_sn_lists.set()
+        self.sync_nodes(s4_end + 1, timeout=120)
+        payouts, identity_bad = {}, []
+        prev = {e['token'].lower(): e for e in full.json_rpc("get_block_rewards", {"height": s4_start}).json()['result'].get('rewards', [])}
+        for h in range(s4_start + 1, s4_end + 1):
+            cur = {e['token'].lower(): e for e in full.json_rpc("get_block_rewards", {"height": h}).json()['result'].get('rewards', [])}
+            for t, e in cur.items():
+                payout = rpc_amount(e.get('block_payout', 0))
+                payouts[t] = payouts.get(t, 0) + payout
+                if payout != (rpc_amount(e['pool_reward']) + rpc_amount(e.get('fixed_reward', 0))
+                              + rpc_amount(prev.get(t, {}).get('carried', 0)) - rpc_amount(e.get('carried', 0))):
+                    identity_bad.append((h, name.get(t, t)))
+            prev = cur
+        def delta(t, f):
+            return totals_end.get(t, {}).get(f, 0) - totals_start.get(t, {}).get(f, 0)
+        # Every node registered in the stage stakes into it, and every node that left returns its stake
+        # (unlocked, or liquidated), whichever nodes they were
+        seen = {}
+        first = max(x for x in sn_lists if x <= s4_start)
+        for h in sorted(sn_lists):
+            if first <= h <= s4_end:
+                seen.update(sn_lists[h])
+        registered = {k: v for k, v in seen.items() if s4_start < k[1] <= s4_end}
+        left = {k: v for k, v in seen.items() if k not in sn_lists[s4_end]}
+        stake_in, stake_out = {}, {}
+        for group, totals in ((registered, stake_in), (left, stake_out)):
+            for token, amount in group.values():
+                totals[token] = totals.get(token, 0) + amount
+        self.report("Stake changes in blocks {} to {}: registered {}; left {}".format(
+                s4_start + 1, s4_end,
+                sorted("{}@{} {}".format(pk[:8], h, name.get(t, t)) for (pk, h), (t, _) in registered.items()),
+                sorted("{}@{} {}".format(pk[:8], h, name.get(t, t)) for (pk, h), (t, _) in left.items())))
+        fold_sn = sn_state(self.fold_sn.get_service_keys().pubkey)
+        self.report("The new-token node registered under HF22 (stage 2) {}".format(
+                "registered in this run at height {} (as a restarted node took its event from its L2 history)".format(
+                    fold_sn['registration_height']) if fold_sn else "is not registered in this run"))
+        cons_bad = [(name.get(t, t), "rewards", delta(t, 'lifetime_rewards'), payouts.get(t, 0))
+                    for t in set(payouts) | set(totals_end) if delta(t, 'lifetime_rewards') != payouts.get(t, 0)]
+        for t in set(stake_in) | set(stake_out) | {fold, sesh}:
+            t_in, t_out = stake_in.get(t, 0), stake_out.get(t, 0)
+            if delta(t, 'lifetime_locked_stakes') != t_in:
+                cons_bad.append((name.get(t, t), "locked", delta(t, 'lifetime_locked_stakes'), t_in))
+            if delta(t, 'lifetime_unlocked_stakes') + delta(t, 'lifetime_liquidated_stakes') != t_out:
+                cons_bad.append((name.get(t, t), "unlocked+liquidated", delta(t, 'lifetime_unlocked_stakes'), delta(t, 'lifetime_liquidated_stakes'), t_out))
+            if delta(t, 'locked_stakes') != t_in - t_out or totals_end.get(t, {}).get('timelocked_stakes', 0):
+                cons_bad.append((name.get(t, t), "locked now", delta(t, 'locked_stakes'), totals_end.get(t, {}).get('timelocked_stakes', 0)))
+        if delta(fold, 'lifetime_liquidated_stakes') != penalty:
+            cons_bad.append(("FOLD", "liquidated", delta(fold, 'lifetime_liquidated_stakes'), penalty))
+        self.check("blocks {} to {}: the payout identity on every block; the payouts equal the wallets' lifetime rewards gained; "
+                   "locked stakes grew by the stakes registered, unlocked + liquidated by the stakes that left, per token".format(s4_start + 1, s4_end),
+                   not identity_bad and not cons_bad, "{} {}".format(identity_bad[:3], cons_bad[:5]))
+
+        self.report("A quorum deregistration of a FOLD node isn't reachable within a run: a stopped node's last proof is valid for "
+                    "21 minutes and a new node has 2 hours of decommission credit.  The liquidation above is of a node that requested "
+                    "its exit, past its liquidation height, as stage 1's is.")
+        self.check_agreement()
 
     def shutdown(self):
         """Stops every daemon and wallet this network started, and anvil."""
@@ -2139,6 +2686,16 @@ def run():
                             help='The height of HF23 in localdev\'s hard fork table.',
                             default=300,
                             type=int)
+    arg_parser.add_argument('--save-state',
+                            help='Once the pool rate checks (stage 3) have all passed, save the network to this '
+                                 'new directory and stop, instead of running the stake and exit checks (stage 4).',
+                            default=None,
+                            type=pathlib.Path)
+    arg_parser.add_argument('--resume-state',
+                            help='Start from a network saved by --save-state and run only the stake and exit '
+                                 'checks (stage 4).',
+                            default=None,
+                            type=pathlib.Path)
     arg_parser.add_argument('--keep-running',
                             help='Keep the network running after the checks (until Ctrl-C), rather '
                                  'than stopping it and exiting with their result.',
@@ -2148,6 +2705,12 @@ def run():
 
     if args.start_at_hf20 and args.stop_at_hf20:
         raise RuntimeError("--start-at-hf20 and --stop-at-hf20 are mutually exclusive")
+    if args.save_state and args.resume_state:
+        raise RuntimeError("--save-state and --resume-state are mutually exclusive")
+    if args.save_state:
+        if args.upgraded_contracts_dir is None or args.no_pool_rates:
+            raise RuntimeError("--save-state saves the network after the pool rate checks, which need --upgraded-contracts-dir")
+        args.save_state.mkdir(parents=True)
 
     if args.anvil_path is not None:
         if args.eth_sn_contracts_dir is None:
@@ -2156,7 +2719,14 @@ def run():
     atexit.register(cleanup)
     global snn, verbose
     if not snn:
-        if not args.keep_data_dir:
+        if args.resume_state:
+            if os.path.isdir(datadirectory+'/'):
+                shutil.rmtree(datadirectory+'/')
+            shutil.copytree(args.resume_state / 'testdata', datadirectory)
+            # The nodes' proofs, and so the other nodes' connections to them, are by their IP
+            with open(args.resume_state / 'context.json') as f:
+                daemons.LISTEN_IP = json.load(f)['listen_ip']
+        elif not args.keep_data_dir:
             if os.path.isdir(datadirectory+'/'):
                 vprint("Removing existing directory at " + datadirectory + "/")
                 shutil.rmtree(datadirectory+'/')
@@ -2180,7 +2750,9 @@ def run():
                         hf22_height=args.hf22_height,
                         upgraded_contracts_dir=args.upgraded_contracts_dir,
                         hf23_height=args.hf23_height,
-                        no_pool_rates=args.no_pool_rates)
+                        no_pool_rates=args.no_pool_rates,
+                        save_state=args.save_state,
+                        resume_state=args.resume_state)
     else:
         vprint("reusing SNN")
         snn.alice.new_wallet()

@@ -308,6 +308,16 @@ class ERC20Contract:
         unsent_tx = self.contract.functions.approve(web3_client.to_checksum_address(spender), value).build_transaction(basic_build_tx_params(sender))
         return submit_unsigned_tx("Token approval", sender, unsent_tx, wait=wait)
 
+def send_tx(label: str, account: EthLocalAccount, fn, gas: int = 3000000) -> HexBytes:
+    """Builds, signs and sends a contract function call `fn` from `account`, waiting for it; raises
+    if it reverted."""
+    tx_hash = submit_unsigned_tx(label, account, fn.build_transaction(basic_build_tx_params(account, gas=gas)))
+    receipt = web3_client.eth.get_transaction_receipt(tx_hash)
+    if receipt["status"] != 1:
+        # (submit_unsigned_tx's replay, having no gas limit, reports nothing for running out of gas)
+        raise AssertionError("{} TX {} reverted, using {} of {} gas".format(label, tx_hash.hex(), receipt["gasUsed"], gas))
+    return tx_hash
+
 def tx_succeeded(tx_hash) -> bool:
     return web3_client.eth.get_transaction_receipt(tx_hash)["status"] == 1
 
@@ -419,9 +429,11 @@ class SNRewardsContract:
         ).build_transaction(basic_build_tx_params(sender))
         return submit_unsigned_tx("Add BLS public key (new token)", sender, unsent_tx)
 
-    def initiateExitBLSPublicKey(self, serviceNodeID: int):
-        unsent_tx = self.contract.functions.initiateExitBLSPublicKey(serviceNodeID).build_transaction(basic_build_tx_params(self.hardhat_account0))
-        tx_hash   = submit_unsigned_tx("Exit BLS public key", self.hardhat_account0, unsent_tx)
+    def initiateExitBLSPublicKey(self, serviceNodeID: int, sender: EthLocalAccount = None):
+        """Requests a node's exit, from one of its contributors (account 0 if not given)."""
+        sender = sender or self.hardhat_account0
+        unsent_tx = self.contract.functions.initiateExitBLSPublicKey(serviceNodeID).build_transaction(basic_build_tx_params(sender))
+        tx_hash   = submit_unsigned_tx("Exit BLS public key", sender, unsent_tx)
         return tx_hash
 
     def exitBLSPublicKeyWithSignature(self,
@@ -548,6 +560,10 @@ class SNRewardsContract:
 
     def newToken(self):
         return self.contract.functions.newToken().call()
+
+    def setNewTokenStakingRequirement(self, requirement: int):
+        return send_tx("Set new token staking requirement", self.hardhat_account0,
+                       self.contract.functions.setNewTokenStakingRequirement(requirement))
 
     def setClaimThreshold(self, token: EthChecksumAddress, limit: int):
         """The most of `token` claimable per claim cycle (the upgraded contract's)."""
