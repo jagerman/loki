@@ -63,7 +63,7 @@ FOLD_TOKEN          = '0x700b6A60ce7EaaEA56F065753d8dcB9653dbAD35'
 FOLD_ACCOUNT_KEY    = '0x2a871d0798f97d79848a013d4936a73bf4cc922c825d33c1cf7073dff6d409c6'
 FOLD_UNIT           = 10**18
 FOLD_SUPPLY         = 100_000_000 * FOLD_UNIT
-FOLD_REQUIREMENT    = 25_000 * FOLD_UNIT
+FOLD_REQUIREMENT    = 16_000 * FOLD_UNIT
 FOLD_CLAIM_LIMIT    = 1_000_000 * FOLD_UNIT
 # oxend's FOLD_EMISSION_FLAT_REWARD: FOLD's fixed emission per block, from the first HF23 block
 FOLD_FLAT_REWARD    = 11_392_116_655_274_550_011
@@ -2404,7 +2404,8 @@ class SNNetwork:
         operator = self.sn_contract.hardhat_account0
         rewards = self.sn_contract.contract
         req = FOLD_REQUIREMENT
-        multi_stakes = {multi_op.address: 12_500 * FOLD_UNIT, c1.address: 7_500 * FOLD_UNIT, c2.address: 5_000 * FOLD_UNIT}
+        multi_stakes = {multi_op.address: req // 2, c1.address: req * 3 // 10}
+        multi_stakes[c2.address] = req - sum(multi_stakes.values())
         multi_fee = 1000  # basis points
         sesh_erc20 = ethereum.ERC20Contract(self.sent_contract.contract.address, ctx['artifact']('MockWOXEN'))
 
@@ -2437,6 +2438,14 @@ class SNNetwork:
             return dict(key=BLSPubkey(X=int(r['bls_pubkey'][:64], 16), Y=int(r['bls_pubkey'][64:128], 16)),
                         timestamp=r['timestamp'], ids=r['non_signer_indices'],
                         sig=BLSSignatureParams(*(int(r['signature'][i:i + 64], 16) for i in range(0, 256, 64))))
+
+        ratios = {k: rewards.functions[k]().call() for k in ('liquidatorRewardRatio', 'poolShareOfLiquidationRatio', 'recipientRatio')}
+        def penalty_parts(requirement):
+            """The contract's _penalty: the liquidator's and the pool's parts of the penalty of a
+            liquidation in a lane with staking requirement `requirement` (the pool's rounded up)."""
+            pool_share = requirement * ratios['poolShareOfLiquidationRatio']
+            return (requirement * ratios['liquidatorRewardRatio'] // sum(ratios.values()),
+                    0 if pool_share == 0 else (pool_share - 1) // sum(ratios.values()) + 1)
 
         ledger = self.start_ledger()
 
@@ -2716,7 +2725,8 @@ class SNNetwork:
         liquidator_before = erc20[fold].balanceOf(operator.address)
         self.sn_contract.liquidateBLSPublicKeyWithSignature(**signed(node.get_exit_liquidation_request(multi_pk, liquidate=True)['result']))
         liquidator_paid = erc20[fold].balanceOf(operator.address) - liquidator_before
-        penalty = req * 3 // 10_000 + -(-req * 17 // 10_000)  # liquidator 3, pool 17 (rounded up), of 10,000
+        liquidator_part, pool_part = penalty_parts(req)
+        penalty = liquidator_part + pool_part
 
         # On a plain node, as soon as the liquidation's delayed payment has paid a contributor,
         # pop every block that could have paid it, which must put the payment back
@@ -2755,7 +2765,7 @@ class SNNetwork:
         self.check("the FOLD exit returns the stake in FOLD; the liquidation's slash ({} FOLD units) is the operator's, "
                    "recorded as liquidated under FOLD".format(penalty),
                    got == want_unlocked and slashed == {multi_op.address: penalty, c1.address: 0, c2.address: 0}
-                   and liquidator_paid == req * 3 // 10_000,
+                   and liquidator_paid == liquidator_part,
                    "unlocked {}; liquidated {}; liquidator paid {}".format({a[:8]: v for a, v in got.items()},
                                                                             {a[:8]: v for a, v in slashed.items()}, liquidator_paid))
 
@@ -2802,7 +2812,7 @@ class SNNetwork:
                    and paid_at == exit_at + max(dereg_at + lock - exit_at, 1)
                    and after['lifetime_unlocked_stakes'] - before['lifetime_unlocked_stakes'] == req - penalty
                    and after['lifetime_liquidated_stakes'] - before['lifetime_liquidated_stakes'] == penalty
-                   and dereg_liquidator_paid == req * 3 // 10_000,
+                   and dereg_liquidator_paid == liquidator_part,
                    "decommissioned at {} with {} blocks of credit, deregistered at {}; exit at {}, paid at {}; unlocked {}, liquidated {}, "
                    "liquidator paid {}".format(decomm_height, decomm_credit, dereg_at, exit_at, paid_at,
                                                after['lifetime_unlocked_stakes'] - before['lifetime_unlocked_stakes'],
