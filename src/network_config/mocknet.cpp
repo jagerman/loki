@@ -224,8 +224,7 @@ void mocknet_inject_nodes(uint8_t nettype_u8, void* snl_state_ptr, uint8_t hf_ve
     for (const auto& key : MOCKNET_KEYS) {
         auto info = std::make_shared<service_nodes::service_node_info>();
         info->registration_height = state->height;
-        info->recommission_credit = cryptonote::get_config(nettype).BLOCKS_IN(
-                service_nodes::DECOMMISSION_INITIAL_CREDIT);
+        info->recommission_credit = service_nodes::DECOMMISSION_INITIAL_CREDIT;
         info->staking_requirement = state->get_staking_requirement(nettype);
         info->active_since_height = state->height;
         info->total_contributed = info->staking_requirement;

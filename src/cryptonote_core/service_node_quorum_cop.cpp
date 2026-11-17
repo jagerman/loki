@@ -528,7 +528,7 @@ void quorum_cop::process_quorums(cryptonote::block const& block) {
                                             quorum->workers[node_index]);
                                     vote_for_state = new_state::deregister;  // Credit ran out!
                                 } else {
-                                    if (credit >= netconf.BLOCKS_IN(DECOMMISSION_MINIMUM)) {
+                                    if (credit >= DECOMMISSION_MINIMUM) {
                                         vote_for_state = new_state::decommission;
                                         log::debug(
                                                 logcat,
@@ -548,7 +548,7 @@ void quorum_cop::process_quorums(cryptonote::block const& block) {
                                                 "voting to deregister",
                                                 quorum->workers[node_index],
                                                 credit,
-                                                netconf.BLOCKS_IN(DECOMMISSION_MINIMUM));
+                                                DECOMMISSION_MINIMUM);
                                     }
                                 }
                             }
@@ -967,12 +967,11 @@ int64_t quorum_cop::calculate_decommission_credit(
     // Now we calculate the credit at last commission plus any credit earned from being up for
     // `blocks_up` blocks since
     int64_t credit = info.recommission_credit;
-    auto& conf = get_config(nettype);
     if (blocks_up > 0)
-        credit += blocks_up * conf.BLOCKS_IN(DECOMMISSION_CREDIT_PER_DAY) / conf.BLOCKS_PER_DAY();
+        credit += decommission_credit_earned(blocks_up);
 
-    if (int max = conf.BLOCKS_IN(DECOMMISSION_MAX_CREDIT); credit > max)
-        credit = max;  // Cap the available decommission credit blocks at the max allowed
+    if (credit > DECOMMISSION_MAX_CREDIT)
+        credit = DECOMMISSION_MAX_CREDIT;
 
     // If currently decommissioned, remove any used credits used for the current downtime
     if (info.is_decommissioned())

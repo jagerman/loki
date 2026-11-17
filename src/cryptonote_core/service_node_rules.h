@@ -5,12 +5,9 @@
 #include "cryptonote_basic/cryptonote_basic.h"
 #include "cryptonote_basic/hardfork.h"
 #include "cryptonote_config.h"
+#include "network_config/mainnet.h"
 #include "oxen_economy.h"
 #include "service_node_voting.h"
-
-namespace cryptonote {
-struct network_config;
-}
 
 namespace service_nodes {
 
@@ -86,27 +83,47 @@ constexpr bool sn_keys_for_oxenmq(cryptonote::network_type nettype, cryptonote::
 }
 
 // Service node decommissioning: as service nodes stay up they earn "credits" (measured in blocks)
-// towards a future outage.  A new service node starts out with INITIAL_CREDIT, and then builds up 1
-// block every CREDIT_TIME worth of blocks as long as the service node remains active up to a
-// maximum of DECOMMISSION_MAX_CREDIT.
+// towards a future outage.  A new service node starts out with DECOMMISSION_INITIAL_CREDIT, and
+// then earns DECOMMISSION_CREDIT_PER_DAY for each day it remains active, up to a maximum of
+// DECOMMISSION_MAX_CREDIT.
 //
 // If a service node stops sending uptime proofs, a quorum will consider whether the service node
-// has built up enough credits (at least MINIMUM): if so, instead of submitting a deregistration,
-// it instead submits a decommission.  This removes the service node from the list of active
-// service nodes both for rewards and for any active network duties.  If the service node comes
-// back online (i.e. starts sending the required performance proofs again) before the credits run
-// out then a quorum will reinstate the service node using a recommission transaction, which adds
-// the service node back to the bottom of the service node reward list, and resets its accumulated
-// credits to RECOMMISSION_CREDIT (see below).  If it does not come back online within the
-// required number of blocks (i.e. the accumulated credit at the point of decommissioning) then a
-// quorum will send a permanent deregistration transaction to the network, starting a 30-day
+// has built up enough credits (at least DECOMMISSION_MINIMUM): if so, instead of submitting a
+// deregistration, it instead submits a decommission.  This removes the service node from the list
+// of active service nodes both for rewards and for any active network duties.  If the service node
+// comes back online (i.e. starts sending the required performance proofs again) before the credits
+// run out then a quorum will reinstate the service node using a recommission transaction, which
+// adds the service node back to the bottom of the service node reward list, and resets its
+// accumulated credits to RECOMMISSION_CREDIT (see below).  If it does not come back online within
+// the required number of blocks (i.e. the accumulated credit at the point of decommissioning) then
+// a quorum will send a permanent deregistration transaction to the network, starting a 30-day
 // deregistration count down.  (Note that it is possible for a server to slightly exceed its
 // decommission time: the first quorum test after the credit expires determines whether the server
 // gets recommissioned or decommissioned).
-inline constexpr auto DECOMMISSION_CREDIT_PER_DAY = 24 * 60min / 30;  // 24h credit per 30 days
-inline constexpr auto DECOMMISSION_INITIAL_CREDIT = 2h;
-inline constexpr auto DECOMMISSION_MAX_CREDIT = 48h;
-inline constexpr auto DECOMMISSION_MINIMUM = 2h;
+//
+// These times are in terms of mainnet's 2-minute block time: they are turned into blocks at that
+// block time, and every network uses those same block counts, so on a network with a different
+// block time the actual durations scale with its block time.
+inline constexpr auto DECOMMISSION_INITIAL_CREDIT_TIME = 2h;
+inline constexpr auto DECOMMISSION_MINIMUM_TIME = 2h;
+inline constexpr auto DECOMMISSION_MAX_CREDIT_TIME = 48h;
+inline constexpr auto DECOMMISSION_CREDIT_PER_DAY_TIME = 24 * 60min / 30;  // 24h credit per 30 days
+
+inline constexpr int64_t DECOMMISSION_INITIAL_CREDIT =
+        cryptonote::config::mainnet::config.BLOCKS_IN(DECOMMISSION_INITIAL_CREDIT_TIME);
+inline constexpr int64_t DECOMMISSION_MINIMUM =
+        cryptonote::config::mainnet::config.BLOCKS_IN(DECOMMISSION_MINIMUM_TIME);
+inline constexpr int64_t DECOMMISSION_MAX_CREDIT =
+        cryptonote::config::mainnet::config.BLOCKS_IN(DECOMMISSION_MAX_CREDIT_TIME);
+inline constexpr int64_t DECOMMISSION_CREDIT_PER_DAY =
+        cryptonote::config::mainnet::config.BLOCKS_IN(DECOMMISSION_CREDIT_PER_DAY_TIME);
+
+// The decommission credit a node earns by being up for `blocks_up` blocks:
+// DECOMMISSION_CREDIT_PER_DAY blocks of credit for each day's worth of mainnet blocks.
+constexpr int64_t decommission_credit_earned(int64_t blocks_up) {
+    return blocks_up * DECOMMISSION_CREDIT_PER_DAY /
+           cryptonote::config::mainnet::config.BLOCKS_PER_DAY();
+}
 
 static_assert(
         DECOMMISSION_INITIAL_CREDIT <= DECOMMISSION_MAX_CREDIT,

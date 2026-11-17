@@ -2011,7 +2011,7 @@ static void append_printable_service_node_list_entry(
     //
     if (entry["active"].get<bool>()) {
         auto downtime = entry["earned_downtime_blocks"].get<uint64_t>();
-        uint64_t min_blocks = conf.BLOCKS_IN(service_nodes::DECOMMISSION_MINIMUM);
+        uint64_t min_blocks = service_nodes::DECOMMISSION_MINIMUM;
         fmt::print(
                 stream,
                 "{0}Current Status: ACTIVE\n{0}Downtime Credits: {1} blocks"

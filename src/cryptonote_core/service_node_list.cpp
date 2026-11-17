@@ -1851,7 +1851,7 @@ bool is_registration_tx(
 
     key = reg.service_node_pubkey;
 
-    info.recommission_credit = get_config(nettype).BLOCKS_IN(DECOMMISSION_INITIAL_CREDIT);
+    info.recommission_credit = DECOMMISSION_INITIAL_CREDIT;
     info.staking_requirement = staking_requirement;
     info.operator_address = reg.reserved[0].first;
 
@@ -1916,7 +1916,7 @@ validate_ethereum_registration(
 
     auto result = std::make_pair(reg.service_node_pubkey, std::make_shared<service_node_info>());
     auto& info = *result.second;
-    info.recommission_credit = get_config(nettype).BLOCKS_IN(DECOMMISSION_INITIAL_CREDIT);
+    info.recommission_credit = DECOMMISSION_INITIAL_CREDIT;
     info.staking_requirement = staking_requirement;
     info.operator_ethereum_address = reg.eth_contributions[0].address;
     info.bls_public_key = reg.bls_pubkey;
@@ -7082,8 +7082,7 @@ service_node_list::state_t::state_t(service_node_list& snl, state_serialized&& s
             if (info.decommission_count <= info.is_decommissioned())
                 // Has never been decommissioned (or is currently in the first decommission), so add
                 // initial starting credit
-                info.recommission_credit = get_config(sn_list->blockchain.nettype())
-                                                   .BLOCKS_IN(DECOMMISSION_INITIAL_CREDIT);
+                info.recommission_credit = DECOMMISSION_INITIAL_CREDIT;
             else
                 info.recommission_credit = 0;
 
@@ -7856,8 +7855,7 @@ bool service_node_info::can_transition_to_state(
     // sufficient decomm credit to become or remain decommissioned.
     if (proposed_state == new_state::deregister && hf_version >= feature::CONCENSUS_DEREG_CHECK) {
         auto credit = quorum_cop::calculate_decommission_credit(nettype, *this, height);
-        auto min_credit =
-                is_decommissioned() ? 1 : get_config(nettype).BLOCKS_IN(DECOMMISSION_MINIMUM);
+        auto min_credit = is_decommissioned() ? 1 : DECOMMISSION_MINIMUM;
         if (credit >= min_credit) {
             log::debug(
                     logcat, "SN deregister vote invalid: node has {} blocks decomm credit", credit);

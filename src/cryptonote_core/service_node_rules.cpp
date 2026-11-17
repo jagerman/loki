@@ -27,60 +27,34 @@ using namespace oxen;
 
 static auto logcat = log::Cat("service_nodes");
 
-template <cryptonote::network_type Net>
-static constexpr bool has_valid_parameters() {
-    constexpr auto& conf = get_config(Net);
+// Some sanity checks on the recommission credit value:
+static_assert(
+        RECOMMISSION_CREDIT(DECOMMISSION_MAX_CREDIT, 0) <= DECOMMISSION_MAX_CREDIT,
+        "Max recommission credit should not be higher than DECOMMISSION_MAX_CREDIT");
 
-    // Some sanity checks on the recommission credit value:
-    static_assert(
-            RECOMMISSION_CREDIT(conf.BLOCKS_IN(DECOMMISSION_MAX_CREDIT), 0) <=
-                    conf.BLOCKS_IN(DECOMMISSION_MAX_CREDIT),
-            "Max recommission credit should not be higher than DECOMMISSION_MAX_CREDIT");
+// These are by no means exhaustive, but will at least catch simple mistakes
+static_assert(
+        RECOMMISSION_CREDIT(DECOMMISSION_MAX_CREDIT, DECOMMISSION_MAX_CREDIT) <=
+                        RECOMMISSION_CREDIT(DECOMMISSION_MAX_CREDIT, DECOMMISSION_MAX_CREDIT / 2) &&
+                RECOMMISSION_CREDIT(DECOMMISSION_MAX_CREDIT, DECOMMISSION_MAX_CREDIT / 2) <=
+                        RECOMMISSION_CREDIT(DECOMMISSION_MAX_CREDIT, 0) &&
+                RECOMMISSION_CREDIT(DECOMMISSION_MAX_CREDIT / 2, DECOMMISSION_MAX_CREDIT / 2) <=
+                        RECOMMISSION_CREDIT(DECOMMISSION_MAX_CREDIT / 2, 0),
+        "Recommission credit should be (weakly) decreasing in the length of decommissioning");
+static_assert(
+        RECOMMISSION_CREDIT(DECOMMISSION_MAX_CREDIT / 2, 1) <=
+                        RECOMMISSION_CREDIT(DECOMMISSION_MAX_CREDIT, 1) &&
+                RECOMMISSION_CREDIT(0, 1) <= RECOMMISSION_CREDIT(DECOMMISSION_MAX_CREDIT / 2, 1),
+        "Recommission credit should be (weakly) increasing in initial credit blocks");
 
-    // These are by no means exhaustive, but will at least catch simple mistakes
-    static_assert(
-            RECOMMISSION_CREDIT(
-                    conf.BLOCKS_IN(DECOMMISSION_MAX_CREDIT),
-                    conf.BLOCKS_IN(DECOMMISSION_MAX_CREDIT)) <=
-                            RECOMMISSION_CREDIT(
-                                    conf.BLOCKS_IN(DECOMMISSION_MAX_CREDIT),
-                                    conf.BLOCKS_IN(DECOMMISSION_MAX_CREDIT) / 2) &&
-                    RECOMMISSION_CREDIT(
-                            conf.BLOCKS_IN(DECOMMISSION_MAX_CREDIT),
-                            conf.BLOCKS_IN(DECOMMISSION_MAX_CREDIT) / 2) <=
-                            RECOMMISSION_CREDIT(conf.BLOCKS_IN(DECOMMISSION_MAX_CREDIT), 0) &&
-                    RECOMMISSION_CREDIT(
-                            conf.BLOCKS_IN(DECOMMISSION_MAX_CREDIT) / 2,
-                            conf.BLOCKS_IN(DECOMMISSION_MAX_CREDIT) / 2) <=
-                            RECOMMISSION_CREDIT(conf.BLOCKS_IN(DECOMMISSION_MAX_CREDIT) / 2, 0),
-            "Recommission credit should be (weakly) decreasing in the length of decommissioning");
-    static_assert(
-            RECOMMISSION_CREDIT(conf.BLOCKS_IN(DECOMMISSION_MAX_CREDIT) / 2, 1) <=
-                            RECOMMISSION_CREDIT(conf.BLOCKS_IN(DECOMMISSION_MAX_CREDIT), 1) &&
-                    RECOMMISSION_CREDIT(0, 1) <=
-                            RECOMMISSION_CREDIT(conf.BLOCKS_IN(DECOMMISSION_MAX_CREDIT) / 2, 1),
-            "Recommission credit should be (weakly) increasing in initial credit blocks");
-
-    // This one actually could be supported (i.e. you can have negative credit and have to crawl out
-    // of that hole), but the current code is entirely untested as to whether or not that actually
-    // works.
-    static_assert(
-            RECOMMISSION_CREDIT(conf.BLOCKS_IN(DECOMMISSION_MAX_CREDIT), 0) >= 0 &&
-                    RECOMMISSION_CREDIT(
-                            conf.BLOCKS_IN(DECOMMISSION_MAX_CREDIT),
-                            conf.BLOCKS_IN(DECOMMISSION_MAX_CREDIT)) >= 0 &&
-                    RECOMMISSION_CREDIT(
-                            conf.BLOCKS_IN(DECOMMISSION_MAX_CREDIT),
-                            2 * conf.BLOCKS_IN(DECOMMISSION_MAX_CREDIT)) >=
-                            0,  // delayed recommission that overhangs your time
-            "Recommission credit should not be negative");
-
-    return true;
-}
-
-static_assert([]<size_t... I>(std::index_sequence<I...>) {
-    return (has_valid_parameters<ALL_NETWORKS[I]>() && ...);
-}(std::make_index_sequence<ALL_NETWORKS.size()>{}));
+// This one actually could be supported (i.e. you can have negative credit and have to crawl out of
+// that hole), but the current code is entirely untested as to whether or not that actually works.
+static_assert(
+        RECOMMISSION_CREDIT(DECOMMISSION_MAX_CREDIT, 0) >= 0 &&
+                RECOMMISSION_CREDIT(DECOMMISSION_MAX_CREDIT, DECOMMISSION_MAX_CREDIT) >= 0 &&
+                RECOMMISSION_CREDIT(DECOMMISSION_MAX_CREDIT, 2 * DECOMMISSION_MAX_CREDIT) >=
+                        0,  // delayed recommission that overhangs your time
+        "Recommission credit should not be negative");
 
 uint64_t get_default_staking_requirement(cryptonote::network_type nettype, hf hardfork) {
     assert(hardfork >= hf::hf16_pulse);
