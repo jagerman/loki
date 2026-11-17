@@ -86,6 +86,7 @@ add_executable(unit_tests
   reward_split.cpp
   reward_weights.cpp
   rpc_history.cpp
+  rpc_tx_extra.cpp
   rpc_responder.cpp
   serialization.cpp
   service_nodes.cpp

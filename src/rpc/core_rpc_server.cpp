@@ -666,12 +666,6 @@ namespace {
                 uint32_t portion;
                 if (reg_hf >= hf::hf19_reward_batching) {
                     amount = x.amounts[i];
-                    // We aren't given info on whether this is testnet/mainnet, but we can guess by
-                    // looking at the operator amount, which has to be <= 100 on testnet, but >=
-                    // 3750 on mainnet.
-                    auto nettype = x.amounts[0] > oxen::SESH_STAKING_REQUIREMENT_TESTNET
-                                         ? network_type::MAINNET
-                                         : network_type::TESTNET;
                     portion = std::lround(
                             amount /
                             (double)service_nodes::get_default_staking_requirement(
@@ -838,19 +832,19 @@ namespace {
         void operator()(const tx_extra_padding&) {}
         void operator()(const tx_extra_mysterious_minergate&) {}
     };
-
-    void load_tx_extra_data(
-            nlohmann::json& e, const transaction& tx, network_type nettype, bool is_bt) {
-        e = json::object();
-        std::vector<tx_extra_field> extras;
-        if (!parse_tx_extra(tx.extra, extras))
-            return;
-        extra_extractor visitor{
-                e, nettype, is_bt ? json_binary_proxy::fmt::bt : json_binary_proxy::fmt::hex};
-        for (const auto& extra : extras)
-            std::visit(visitor, extra);
-    }
 }  // namespace
+
+void load_tx_extra_data(
+        nlohmann::json& e, const transaction& tx, network_type nettype, bool is_bt) {
+    e = json::object();
+    std::vector<tx_extra_field> extras;
+    if (!parse_tx_extra(tx.extra, extras))
+        return;
+    extra_extractor visitor{
+            e, nettype, is_bt ? json_binary_proxy::fmt::bt : json_binary_proxy::fmt::hex};
+    for (const auto& extra : extras)
+        std::visit(visitor, extra);
+}
 
 struct tx_info {
     txpool_tx_meta_t meta;

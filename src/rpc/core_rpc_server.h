@@ -62,6 +62,11 @@ constexpr bool FIXME_has_nested_response_v = FIXME_has_nested_response<T>::value
 
 class core_rpc_server;
 
+/// Sets `e` to the JSON description of `tx`'s tx_extra fields, as get_transactions gives it with
+/// `tx_extra` requested: binary values as hex, or as bytes if `is_bt`.  `nettype` is the network
+/// the transaction is from, for its addresses and its registrations' staking requirement.
+void load_tx_extra_data(nlohmann::json& e, const transaction& tx, network_type nettype, bool is_bt);
+
 /// The level at which an RPC server logs a request that failed with `e`: a request for something
 /// this node doesn't have (an unknown id, or history it no longer keeps) is the client's business,
 /// such as an explorer trying a hash as a block, a transaction and a service node in turn, not a
