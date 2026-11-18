@@ -1,5 +1,4 @@
 oxen_add_library(sesh_transition_data
-  devnet.cpp
   localdev.cpp
   mainnet.cpp
   testnet.cpp)

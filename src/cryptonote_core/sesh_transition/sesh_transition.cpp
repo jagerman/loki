@@ -48,14 +48,6 @@ transition_context get_transition_context(network_type net, uint64_t top_block_h
             result.transition_bonus = &testnet::transition_bonus;
             break;
 
-        case network_type::DEVNET:
-            result.addresses = &devnet::addresses;
-            result.proper_ed_keys = &devnet::proper_ed_keys;
-            result.bls_keys = &devnet::bls_keys;
-            result.conv_ratio = devnet::conv_ratio;
-            result.transition_bonus = &devnet::transition_bonus;
-            break;
-
         case network_type::MAINNET:
             result.addresses = &mainnet::addresses;
             result.proper_ed_keys = &mainnet::proper_ed_keys;
@@ -73,6 +65,8 @@ transition_context get_transition_context(network_type net, uint64_t top_block_h
             result.transition_bonus = &localdev::transition_bonus;
             break;
 
+        // (The rebooted devnet has no nodes or balances before HF21 to transition)
+        case network_type::DEVNET: [[fallthrough]];
         case network_type::STAGENET: [[fallthrough]];
         case network_type::FAKECHAIN: [[fallthrough]];
         case network_type::UNDEFINED:

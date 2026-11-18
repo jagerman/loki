@@ -10,14 +10,6 @@
 
 namespace oxen::sesh {
 
-namespace devnet {
-    extern const std::unordered_map<std::string_view, eth::address> addresses;
-    extern const std::unordered_map<crypto::public_key, crypto::ed25519_public_key> proper_ed_keys;
-    extern const std::unordered_map<crypto::ed25519_public_key, eth::bls_public_key> bls_keys;
-    extern const std::pair<std::uint64_t, std::uint64_t> conv_ratio;
-    extern const std::unordered_map<eth::address, std::uint64_t> transition_bonus;
-}  // namespace devnet
-
 namespace testnet {
     extern const std::unordered_map<std::string_view, eth::address> addresses;
     extern const std::unordered_map<crypto::public_key, crypto::ed25519_public_key> proper_ed_keys;
