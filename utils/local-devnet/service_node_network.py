@@ -38,6 +38,7 @@ import atexit
 import concurrent.futures
 import random
 import re
+import requests
 import tempfile
 import threading
 import traceback
@@ -1207,6 +1208,34 @@ class SNNetwork:
         else:
             part(watch['start'], disabled_at, "with SESH's positive rate on the pool contract")
             part(disabled_at + 1, end, "after SESH's pool rate was set to 0 on the contract")
+
+    def stress_pending_events(self, nodes, threads, timeout=20):
+        """Starts `threads` threads per node of `nodes` calling get_pending_events (with
+        include_mempool) back to back until the returned dict's `stop` is set; it counts the calls
+        that answered per node, and lists those that didn't within `timeout` seconds."""
+        stress = dict(stop=threading.Event(), calls={d.name: 0 for d in nodes}, slow=[], threads=[],
+                      nodes=nodes, per_node=threads, timeout=timeout)
+        lock = threading.Lock()
+        def run(d):
+            while not stress['stop'].is_set():
+                try:
+                    requests.post('http://{}:{}/json_rpc'.format(d.listen_ip, d.rpc_port), timeout=timeout,
+                                  json={"jsonrpc": "2.0", "id": "0", "method": "get_pending_events",
+                                        "params": {"include_mempool": True}}).raise_for_status()
+                    with lock:
+                        stress['calls'][d.name] += 1
+                except requests.exceptions.Timeout:
+                    with lock:
+                        stress['slow'].append((d.name, time.strftime('%H:%M:%S')))
+                    return
+                except Exception:
+                    time.sleep(0.1)
+        for d in nodes:
+            for _ in range(threads):
+                t = threading.Thread(target=run, args=(d,), daemon=True)
+                t.start()
+                stress['threads'].append(t)
+        return stress
 
     def report(self, what):
         """Records an observation that isn't a pass/fail check, for the summary."""
@@ -2930,6 +2959,11 @@ class SNNetwork:
         self.check("the FOLD node that comes back is recommissioned by the quorum",
                    sn_state(round_pk).get('decommission_count') == 1, "recommissioned by {}".format(recomm_at))
 
+        # get_pending_events (with the pool's events) in a tight loop on a few nodes, from several
+        # threads at once, for as long as exits and liquidations are pending below: the RPC describes
+        # pending exits from the service node list while blocks are being added
+        stress = self.stress_pending_events([node, self.nodes[0], self.nodes[1]], threads=3)
+
         # The solo FOLD node exits; the one with several contributors is liquidated
         self.sn_contract.initiateExitBLSPublicKey(self.sn_contract.getServiceNodeID(self.fold_solo.get_service_keys().bls_pubkey), sender=solo_op)
         self.sn_contract.initiateExitBLSPublicKey(self.sn_contract.getServiceNodeID(self.fold_multi.get_service_keys().bls_pubkey), sender=multi_op)
@@ -3138,6 +3172,14 @@ class SNNetwork:
                    and sesh_payment['paid'] == sesh_payment['exit'] + max(sesh_dereg_at + lock - sesh_payment['exit'], 1),
                    "deregistered at {}; exit at {}, paid at {}; the contributors' changes {}".format(
                        sesh_dereg_at, sesh_payment.get('exit'), sesh_payment.get('paid'), sesh_stakes))
+
+        stress['stop'].set()
+        for t in stress['threads']:
+            t.join()
+        self.check("get_pending_events, called in a tight loop on {} nodes from {} threads each while exits and liquidations "
+                   "are pending, always answers".format(len(stress['nodes']), stress['per_node']),
+                   not stress['slow'] and all(stress['calls'].values()),
+                   "calls {}; unanswered within {} s: {}".format(stress['calls'], stress['timeout'], stress['slow'][:5]))
 
         # The transactions only the restarted node has: on its restart its L2 tracker went over its
         # L2 history again, and makes a transaction for an event there that isn't in the chain, which
