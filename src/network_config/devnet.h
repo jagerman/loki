@@ -17,7 +17,7 @@ inline constexpr network_config config{
         .NETWORK_TYPE = network_type::DEVNET,
         .DEFAULT_CONFIG_SUBDIR = "devnet4"sv,
         .HEIGHT_ESTIMATE_HEIGHT = 0,
-        .HEIGHT_ESTIMATE_TIMESTAMP = 1794960000,
+        .HEIGHT_ESTIMATE_TIMESTAMP = 1795038000,
         .PUBLIC_ADDRESS_BASE58_PREFIX = 3930,             // ~ dV1 .. dV3
         .PUBLIC_INTEGRATED_ADDRESS_BASE58_PREFIX = 4442,  // ~ dVA .. dVC
         .PUBLIC_SUBADDRESS_BASE58_PREFIX = 5850,          // ~ dVa .. dVc
@@ -25,28 +25,28 @@ inline constexpr network_config config{
         .RPC_DEFAULT_PORT = 38857,
         .QNET_DEFAULT_PORT = 38859,
         .NETWORK_ID =
-                {{0x94,
-                  0xe9,
-                  0x5b,
-                  0x2b,
-                  0xf7,
-                  0x34,
-                  0x44,
-                  0xb8,
-                  0x78,
-                  0x99,
-                  0xdb,
-                  0x55,
-                  0xc5,
+                {{0x5c,
+                  0x73,
+                  0x81,
+                  0x04,
+                  0xe8,
+                  0x80,
+                  0xb1,
+                  0x2d,
+                  0x1a,
+                  0x90,
+                  0xdd,
+                  0xe7,
+                  0x0f,
                   0x1e,
-                  0x3f,
-                  0xd0}},
+                  0x81,
+                  0x2c}},
         .P2P_SEED_NODES = seeds,
         .GENESIS_TX =
                 "04011e1e01ff00018080c9db97f4fb2702fa27e905f604faa4eb084ee675faca77b0cfea9adec152"
                 "6da33cae5e286f31624201dae05bf3fa1662b7fd373c92426763d921cf3745e10ee43edb510f690c"
                 "656f247200000000000000000000000000000000000000000000000000000000000000000000"sv,
-        .GENESIS_NONCE = 100284772,
+        .GENESIS_NONCE = 1884343983,
         .GOVERNANCE_REWARD_INTERVAL = mainnet::config.GOVERNANCE_REWARD_INTERVAL,
         .GOVERNANCE_WALLET_ADDRESS =
                 {
@@ -83,10 +83,10 @@ inline constexpr network_config config{
         .ETH_EXIT_BUFFER = testnet::config.ETH_EXIT_BUFFER,
         .ETH_DEREG_BUFFER = testnet::config.ETH_DEREG_BUFFER,
         .ETHEREUM_CHAIN_ID = 1337,  // The devnet's private geth dev chain
-        .ETHEREUM_REWARDS_CONTRACT = "0xd5aD9a00307459053B6D555181555f4a4f19534d",
-        .ETHEREUM_POOL_CONTRACT = "0x516a523EA5aF3d25ce4704c80829211C6f1Fe106",
-        .ETHEREUM_SESH_TOKEN = "0xF51B3F8269Bad8924610Eb186CB08b730b3804c4",
-        .ETHEREUM_FOLD_TOKEN = "0xe6023F8527FaCA3B1BB2C47D73e18947C74033DA",
+        .ETHEREUM_REWARDS_CONTRACT = "0x55b22c8BF44D210c0eea7b5D3ED857AAE5D62BD0",
+        .ETHEREUM_POOL_CONTRACT = "0x3512e123A801030Fc3715d4C02F4f37C2E40fb28",
+        .ETHEREUM_SESH_TOKEN = "0x42C2E650D8DBc8B04756417be2445EaD4185EDE5",
+        .ETHEREUM_FOLD_TOKEN = "0xbA8348828e7Ba0B9b914c50CF8B81C2A539243f7",
         .L2_REWARD_POOL_UPDATE_BLOCKS = 150s / DEVNET_L2_BLOCK_TIME,
         .L2_TRACKER_SAFE_BLOCKS = 70s / DEVNET_L2_BLOCK_TIME,
         .L2_NODE_LIST_PURGE_BLOCKS = 10min / DEVNET_L2_BLOCK_TIME,
