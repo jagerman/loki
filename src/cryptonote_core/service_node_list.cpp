@@ -4885,7 +4885,9 @@ bool pulse_entropy_feeder::add_block(
 
         data_offset = 0;
         for (auto& entropy : data | std::views::take(ENTROPY_NEEDED) | std::views::reverse) {
-            if (!find_block_in_db(db, it.prev_id, it)) {
+            // A null prev_id means we walked back past genesis: the chain is still shorter than the
+            // entropy window, which is expected on a young chain rather than a lookup failure.
+            if (!it.prev_id || !find_block_in_db(db, it.prev_id, it)) {
                 last_hash = crypto::null<crypto::hash>;
                 return false;
             }
