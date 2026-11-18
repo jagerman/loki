@@ -1650,6 +1650,11 @@ class service_node_list {
     // Whether OxenMQ has been given the service nodes' keys (and is kept up to date with them)
     bool m_omq_sn_keys_given = false;
 
+    // Lock order: a block being added holds the pool's and the blockchain's locks when it takes
+    // this one, and the L2 tracker holds its own with those when it does; so nothing may take the
+    // pool's, the blockchain's or the L2 tracker's lock while holding this one (take them first, or
+    // let go of this one first).  Callbacks run under it (for_each_*, if_*, access_proof) are bound
+    // by the same.
     mutable std::recursive_mutex m_sn_mutex;
     const service_node_keys* m_service_node_keys;
     bool m_full_history = false;

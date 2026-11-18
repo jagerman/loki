@@ -3288,6 +3288,7 @@ void core_rpc_server::add_event_sn_info(
         json& entry,
         const eth::bls_public_key& blspk,
         bool is_bt,
+        const pending_events_chain& chain,
         std::function<void(const service_nodes::service_node_info&)> extra_call) {
 
     tools::json_binary_proxy entry_hex{entry, tools::json_binary_proxy::fmt::hex};
@@ -3296,9 +3297,6 @@ void core_rpc_server::add_event_sn_info(
     const auto pubkey = m_core.service_node_list.find_public_key(blspk);
     if (!pubkey)
         return;
-
-    auto top_height = m_core.blockchain.get_tail_id().first;
-    auto removable = m_core.blockchain.get_removable_nodes();
 
     m_core.service_node_list.if_service_node(pubkey, [&](const auto& sni) {
         if (extra_call)
@@ -3309,8 +3307,8 @@ void core_rpc_server::add_event_sn_info(
                 {},  // Requested: empty == everything
                 pubkey,
                 sni,
-                top_height,
-                &removable);
+                chain.top_height,
+                &chain.removable);
     });
 
     m_core.service_node_list.if_recently_removed_node(pubkey, [&](const auto& rem_info) {
@@ -3332,29 +3330,38 @@ void core_rpc_server::add_event_sn_info(
                 {},  // empty == everything
                 pubkey,
                 rem_info.info,
-                top_height,
-                &removable);
+                chain.top_height,
+                &chain.removable);
     });
 }
 
 void core_rpc_server::add_event_details(
-        GET_PENDING_EVENTS& pending, json&& entry, const eth::event::NewServiceNodeV2& newsn) {
+        GET_PENDING_EVENTS& pending,
+        const pending_events_chain& chain,
+        json&& entry,
+        const eth::event::NewServiceNodeV2& newsn) {
     add_registration_details(
             pending,
+            chain,
             std::move(entry),
             newsn,
             tools::make_from_hex_guts<eth::address>(get_config(nettype()).ETHEREUM_SESH_TOKEN));
 }
 void core_rpc_server::add_event_details(
-        GET_PENDING_EVENTS& pending, json&& entry, const eth::event::NewServiceNodeV3& newsn) {
+        GET_PENDING_EVENTS& pending,
+        const pending_events_chain& chain,
+        json&& entry,
+        const eth::event::NewServiceNodeV3& newsn) {
     add_registration_details(
             pending,
+            chain,
             std::move(entry),
             newsn,
             tools::make_from_hex_guts<eth::address>(get_config(nettype()).ETHEREUM_FOLD_TOKEN));
 }
 void core_rpc_server::add_registration_details(
         GET_PENDING_EVENTS& pending,
+        const pending_events_chain& chain,
         json&& entry,
         const eth::event::NewServiceNodeBase& newsn,
         const eth::address& staking_token) {
@@ -3362,7 +3369,7 @@ void core_rpc_server::add_registration_details(
     // Try looking up the new SN pubkey; this will normally fail, but it's a rather interesting
     // result if it doesn't as it means we have some NewSN event conflicting with a registered
     // or recently removed node!  (It also sets bls_pubkey for us).
-    add_event_sn_info(entry, newsn.bls_pubkey, pending.is_bt());
+    add_event_sn_info(entry, newsn.bls_pubkey, pending.is_bt(), chain);
 
     pending.response["registrations"].push_back(std::move(entry));
     auto& res = pending.response["registrations"].back();
@@ -3382,17 +3389,21 @@ void core_rpc_server::add_registration_details(
 }
 void core_rpc_server::add_event_details(
         GET_PENDING_EVENTS& pending,
+        const pending_events_chain& chain,
         json&& entry,
         const eth::event::ServiceNodeExitRequest& exit_req) {
 
-    add_event_sn_info(entry, exit_req.bls_pubkey, pending.is_bt());
+    add_event_sn_info(entry, exit_req.bls_pubkey, pending.is_bt(), chain);
     pending.response["unlocks"].push_back(std::move(entry));
 }
 void core_rpc_server::add_event_details(
-        GET_PENDING_EVENTS& pending, json&& entry, const eth::event::ServiceNodeExit& exit) {
+        GET_PENDING_EVENTS& pending,
+        const pending_events_chain& chain,
+        json&& entry,
+        const eth::event::ServiceNodeExit& exit) {
 
     bool is_liquidation = false;
-    add_event_sn_info(entry, exit.bls_pubkey, pending.is_bt(), [&](const auto& info) {
+    add_event_sn_info(entry, exit.bls_pubkey, pending.is_bt(), chain, [&](const auto& info) {
         is_liquidation = exit.returned_amount < info.staking_requirement;
     });
 
@@ -3401,18 +3412,25 @@ void core_rpc_server::add_event_details(
 }
 void core_rpc_server::add_event_details(
         GET_PENDING_EVENTS& pending,
+        const pending_events_chain& chain,
         json&& entry,
         const eth::event::StakingRequirementUpdated& stake_upd) {
     entry["new_staking_requirement"] = stake_upd.staking_requirement;
     pending.response["staking_requirement_updates"].push_back(std::move(entry));
 }
 void core_rpc_server::add_event_details(
-        GET_PENDING_EVENTS& pending, json&& entry, const eth::event::ServiceNodePurge& purge) {
-    add_event_sn_info(entry, purge.bls_pubkey, pending.is_bt());
+        GET_PENDING_EVENTS& pending,
+        const pending_events_chain& chain,
+        json&& entry,
+        const eth::event::ServiceNodePurge& purge) {
+    add_event_sn_info(entry, purge.bls_pubkey, pending.is_bt(), chain);
     pending.response["purges"].push_back(std::move(entry));
 }
 void core_rpc_server::add_event_details(
-        GET_PENDING_EVENTS& pending, json&& entry, const eth::event::PoolRateVote& vote) {
+        GET_PENDING_EVENTS& pending,
+        const pending_events_chain& chain,
+        json&& entry,
+        const eth::event::PoolRateVote& vote) {
     entry["token"] = "{}"_format(vote.token);
     entry["rate"] = oxen::to_quantity(vote.rate);
     pending.response["pool_rate_votes"].push_back(std::move(entry));
@@ -3432,8 +3450,14 @@ void core_rpc_server::invoke(GET_PENDING_EVENTS& pending, rpc_context) {
           "pool_rate_votes"s})
         pending.response[k] = json::array();
 
+    // The pool's and the chain's locks before the service node list's, as a block being added takes
+    // them (see m_sn_mutex); they also give the pool's blink lock that has_blink needs below.
+    auto locks = pool_locks(m_core);
+    const pending_events_chain chain{
+            m_core.blockchain.get_tail_id().first, m_core.blockchain.get_removable_nodes()};
+
     using conf_info = service_nodes::service_node_list::unconfirmed_l2_tx;
-    auto process_event = [&pending, this]<typename Event>(
+    auto process_event = [&pending, &chain, this]<typename Event>(
                                  const Event& event, const conf_info& info) {
         json base_entry{
                 {"l2_height", event.l2_height},
@@ -3445,7 +3469,7 @@ void core_rpc_server::invoke(GET_PENDING_EVENTS& pending, rpc_context) {
                  (std::max(info.denials * 2, info.denials + 5 * cryptonote::L2_VOTE_FULL_SCORE) -
                   info.confirmations) /
                          (double)cryptonote::L2_VOTE_FULL_SCORE}};
-        add_event_details(pending, std::move(base_entry), event);
+        add_event_details(pending, chain, std::move(base_entry), event);
     };
 
     m_core.service_node_list.for_each_pending_l2_state(process_event);

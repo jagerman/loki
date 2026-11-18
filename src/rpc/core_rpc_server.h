@@ -272,35 +272,61 @@ class core_rpc_server {
             const std::unordered_map<eth::bls_public_key, bool>* removable,
             bool oxen10_compat_fields = false);
 
+    // The chain as get_pending_events describes the pending events against it: read once, under
+    // the pool and chain locks, before the service node list's lock is taken (see m_sn_mutex).
+    struct pending_events_chain {
+        uint64_t top_height;
+        std::unordered_map<eth::bls_public_key, bool> removable;
+    };
+
     void add_event_sn_info(
             json& entry,
             const eth::bls_public_key& blspk,
             bool is_bt,
+            const pending_events_chain& chain,
             std::function<void(const service_nodes::service_node_info&)> extra_call = nullptr);
     void add_event_details(
-            GET_PENDING_EVENTS& pending, json&& entry, const eth::event::NewServiceNodeV2& newsn);
+            GET_PENDING_EVENTS& pending,
+            const pending_events_chain& chain,
+            json&& entry,
+            const eth::event::NewServiceNodeV2& newsn);
     void add_event_details(
-            GET_PENDING_EVENTS& pending, json&& entry, const eth::event::NewServiceNodeV3& newsn);
+            GET_PENDING_EVENTS& pending,
+            const pending_events_chain& chain,
+            json&& entry,
+            const eth::event::NewServiceNodeV3& newsn);
     // A registration, of a node to be staked in `staking_token`
     void add_registration_details(
             GET_PENDING_EVENTS& pending,
+            const pending_events_chain& chain,
             json&& entry,
             const eth::event::NewServiceNodeBase& newsn,
             const eth::address& staking_token);
     void add_event_details(
             GET_PENDING_EVENTS& pending,
+            const pending_events_chain& chain,
             json&& entry,
             const eth::event::ServiceNodeExitRequest& exit_req);
     void add_event_details(
-            GET_PENDING_EVENTS& pending, json&& entry, const eth::event::ServiceNodeExit& exit);
+            GET_PENDING_EVENTS& pending,
+            const pending_events_chain& chain,
+            json&& entry,
+            const eth::event::ServiceNodeExit& exit);
     void add_event_details(
             GET_PENDING_EVENTS& pending,
+            const pending_events_chain& chain,
             json&& entry,
             const eth::event::StakingRequirementUpdated& stake_upd);
     void add_event_details(
-            GET_PENDING_EVENTS& pending, json&& entry, const eth::event::ServiceNodePurge& purge);
+            GET_PENDING_EVENTS& pending,
+            const pending_events_chain& chain,
+            json&& entry,
+            const eth::event::ServiceNodePurge& purge);
     void add_event_details(
-            GET_PENDING_EVENTS& pending, json&& entry, const eth::event::PoolRateVote& vote);
+            GET_PENDING_EVENTS& pending,
+            const pending_events_chain& chain,
+            json&& entry,
+            const eth::event::PoolRateVote& vote);
 
     core& m_core;
     nodetool::node_server& m_p2p;
