@@ -6922,11 +6922,20 @@ cryptonote::rate_votes service_node_list::next_block_rate_votes() const {
 }
 
 std::vector<bool> service_node_list::l2_pending_state_votes() const {
-    std::lock_guard lock{m_sn_mutex};
+    // The pending events are read under this list's lock, but voted on without it: the L2 tracker
+    // takes its own lock (and, for a purge, the blockchain's), which mustn't be taken while holding
+    // this one (see m_sn_mutex).
+    std::vector<std::pair<crypto::hash, eth::event::StateChangeVariant>> events;
+    {
+        std::lock_guard lock{m_sn_mutex};
+        events.reserve(m_state.unconfirmed_l2_txes.size());
+        for (auto& [txid, confirm_info] : m_state.unconfirmed_l2_txes)
+            events.emplace_back(txid, get_event_from_tx(blockchain.db().get_tx(txid)));
+    }
     std::vector<bool> votes;
     auto& l2_tracker = blockchain.l2_tracker();
-    votes.reserve(m_state.unconfirmed_l2_txes.size());
-    for (auto& [txid, confirm_info] : m_state.unconfirmed_l2_txes) {
+    votes.reserve(events.size());
+    for (auto& [txid, event] : events) {
         votes.push_back(std::visit(
                 [&l2_tracker, &txid]<typename T>(const T& evt) -> bool {
                     if constexpr (std::is_same_v<T, std::monostate>)
@@ -6936,7 +6945,7 @@ std::vector<bool> service_node_list::l2_pending_state_votes() const {
                     else
                         return l2_tracker.get_vote_for(evt);
                 },
-                get_event_from_tx(blockchain.db().get_tx(txid))));
+                event));
     }
     return votes;
 }
