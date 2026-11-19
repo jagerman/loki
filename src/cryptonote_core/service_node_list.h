@@ -1524,6 +1524,20 @@ class service_node_list {
     // The pool rate votes as of the current block: those pending, and those that passed in it.
     cryptonote::rate_votes next_block_rate_votes() const;
 
+    // What a block's votes are on: the L2 state change transactions its l2_votes bits vote on, and
+    // the pool rate votes (by proposing transaction) its l2_rate_votes bits vote on, each in bit
+    // order.  These are the ones pending in the state of the block's parent.
+    struct block_vote_subjects {
+        std::vector<crypto::hash> l2_txes;
+        std::vector<std::pair<crypto::hash, cryptonote::rate_vote>> rate_votes;
+    };
+
+    // The block_vote_subjects of the block at `height` whose parent is `prev_id` (on the main chain
+    // or an alt chain), or nullopt if this list doesn't hold the parent's full state: it keeps
+    // those of the most recent blocks only.
+    std::optional<block_vote_subjects> vote_subjects(
+            uint64_t height, const crypto::hash& prev_id) const;
+
     /**
      * @brief returns the current staking requirement.
      *

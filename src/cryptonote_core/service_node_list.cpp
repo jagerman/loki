@@ -6923,6 +6923,34 @@ cryptonote::rate_votes service_node_list::next_block_rate_votes() const {
     return m_state.rate_votes;
 }
 
+auto service_node_list::vote_subjects(uint64_t height, const crypto::hash& prev_id) const
+        -> std::optional<block_vote_subjects> {
+    if (height == 0)
+        return std::nullopt;
+    std::lock_guard lock{m_sn_mutex};
+    // The same parent state as alt_block_add starts an alt block from
+    const state_t* parent = nullptr;
+    if (auto it = m_transient->state_history.find(height - 1);
+        it != m_transient->state_history.end() && !it->only_loaded_quorums &&
+        it->block_hash == prev_id)
+        parent = &*it;
+    else if (auto it = m_transient->alt_state.find(prev_id); it != m_transient->alt_state.end())
+        parent = &it->second;
+    if (!parent || parent->block_hash != prev_id || parent->height != height - 1)
+        return std::nullopt;
+
+    block_vote_subjects result;
+    result.l2_txes.reserve(parent->unconfirmed_l2_txes.size());
+    for (const auto& [txid, unconfirmed] : parent->unconfirmed_l2_txes)
+        result.l2_txes.push_back(txid);
+    // Votes that passed in the parent are still in its state but get no more votes (see
+    // tally_rate_votes)
+    for (const auto& [txid, vote] : parent->rate_votes)
+        if (!vote.passed)
+            result.rate_votes.emplace_back(txid, vote);
+    return result;
+}
+
 std::vector<bool> service_node_list::l2_pending_state_votes() const {
     // The pending events are read under this list's lock, but voted on without it: the L2 tracker
     // takes its own lock (and, for a purge, the blockchain's), which mustn't be taken while holding

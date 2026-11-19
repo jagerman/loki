@@ -715,6 +715,21 @@ struct GET_BLOCK_HASH : PUBLIC {
 ///     keyed by the currency's token address, with the rate in the currency's atomic units as a
 ///     "0x"-prefixed hex string.  A currency whose rate is 0 is left out, so a block in which every
 ///     rate is 0 gives `{}`.  (Before HF23 the block instead has `l2_reward`.)
+///   - `l2_votes` -- From HF21: the block's votes on the L2 events pending confirmation, one dict
+///     per event in the order the block votes on them, each with:
+///     - `vote` -- true to confirm the event, false to deny it.
+///     - `txid` -- the transaction carrying the event.
+///     - `type` -- the kind of event, as get_transactions gives it for that transaction (e.g.
+///       `ethereum_service_node_exit`); left out if the transaction can't be read.
+///   - `l2_rate_votes` -- From HF23: the block's votes on the pending pool rate votes, one dict per
+///     pool rate vote in the order the block votes on them, each with:
+///     - `vote` -- true for yes, false for no.
+///     - `txid` -- the transaction that proposed the rate.
+///     - `token` -- the currency's token address.
+///     - `rate` -- the proposed rate, as a "0x"-prefixed hex string.
+///
+///   `vote` is always given.  The other keys come from the state of the block's parent, which a
+///   node only keeps for the most recent blocks: for an older block every entry has only `vote`.
 ///
 /// Example input:
 /// ```json

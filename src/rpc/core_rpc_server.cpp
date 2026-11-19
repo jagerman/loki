@@ -70,6 +70,7 @@
 #include "cryptonote_basic/hardfork.h"
 #include "cryptonote_basic/tx_extra.h"
 #include "cryptonote_config.h"
+#include "cryptonote_core/ethereum_transactions.h"
 #include "cryptonote_core/oxen_name_system.h"
 #include "cryptonote_core/pulse.h"
 #include "cryptonote_core/service_node_rules.h"
@@ -574,6 +575,30 @@ void core_rpc_server::invoke(GET_OUTPUTS& get_outputs, rpc_context context) {
 }
 
 namespace {
+    // The `type` of each kind of L2 event: of a transaction's event (get_transactions'
+    // tx_extra), and of the event that a block's l2_votes vote on.
+    constexpr const char* l2_event_type(const eth::event::NewServiceNodeV2&) {
+        return "ethereum_new_service_node_v2";
+    }
+    constexpr const char* l2_event_type(const eth::event::NewServiceNodeV3&) {
+        return "ethereum_new_service_node_v3";
+    }
+    constexpr const char* l2_event_type(const eth::event::ServiceNodeExitRequest&) {
+        return "ethereum_service_node_exit_request";
+    }
+    constexpr const char* l2_event_type(const eth::event::ServiceNodeExit&) {
+        return "ethereum_service_node_exit";
+    }
+    constexpr const char* l2_event_type(const eth::event::StakingRequirementUpdated&) {
+        return "ethereum_staking_requirement_update";
+    }
+    constexpr const char* l2_event_type(const eth::event::ServiceNodePurge&) {
+        return "ethereum_service_node_purge";
+    }
+    constexpr const char* l2_event_type(const eth::event::PoolRateVote&) {
+        return "ethereum_pool_rate_vote";
+    }
+
     template <typename T>
     std::vector<std::string> hexify(const std::vector<T>& v) {
         std::vector<std::string> hexes;
@@ -783,9 +808,7 @@ namespace {
         }
         template <std::derived_from<eth::event::NewServiceNodeBase> T>
         void operator()(const T& x) {
-            set("type",
-                std::is_same_v<T, eth::event::NewServiceNodeV3> ? "ethereum_new_service_node_v3"
-                                                                : "ethereum_new_service_node_v2");
+            set("type", l2_event_type(x));
             set("l2_height", x.l2_height);
             set("bls_pubkey", x.bls_pubkey);
             set("service_node_pubkey", x.sn_pubkey);
@@ -801,28 +824,28 @@ namespace {
             set("contributors", contributors);
         }
         void operator()(const eth::event::ServiceNodeExitRequest& x) {
-            set("type", "ethereum_service_node_exit_request");
+            set("type", l2_event_type(x));
             set("l2_height", x.l2_height);
             set("bls_pubkey", x.bls_pubkey);
         }
         void operator()(const eth::event::ServiceNodeExit& x) {
-            set("type", "ethereum_service_node_exit");
+            set("type", l2_event_type(x));
             set("l2_height", x.l2_height);
             set("bls_pubkey", x.bls_pubkey);
             set("returned_amount", x.returned_amount);
         }
         void operator()(const eth::event::StakingRequirementUpdated& x) {
-            set("type", "ethereum_staking_requirement_update");
+            set("type", l2_event_type(x));
             set("l2_height", x.l2_height);
             set("staking_requirement", x.staking_requirement);
         }
         void operator()(const eth::event::ServiceNodePurge& x) {
-            set("type", "ethereum_service_node_purge");
+            set("type", l2_event_type(x));
             set("l2_height", x.l2_height);
             set("bls_pubkey", x.bls_pubkey);
         }
         void operator()(const eth::event::PoolRateVote& x) {
-            set("type", "ethereum_pool_rate_vote");
+            set("type", l2_event_type(x));
             set("l2_height", x.l2_height);
             set("token", "{}"_format(x.token));
             set("rate", oxen::to_quantity(x.rate));
@@ -1515,6 +1538,57 @@ json l2_rates_json(std::span<const oxen::uint128> rates, std::span<const eth::ad
     return result;
 }
 //------------------------------------------------------------------------------------------------------------------------------
+// The block's l2_votes and l2_rate_votes: a {"vote": bool} per bit, each labelled with what it
+// votes on only where this node still holds the state of the block's parent, which has the pending
+// transactions the bits go by.
+static void fill_block_votes(
+        const block& blk,
+        uint64_t height,
+        nlohmann::json& response,
+        tools::json_binary_proxy::fmt binfmt,
+        cryptonote::core& core) {
+    const auto subjects = core.service_node_list.vote_subjects(height, blk.prev_id);
+
+    auto& l2_votes = response["l2_votes"] = json::array();
+    const bool label_l2 = subjects && subjects->l2_txes.size() == blk.l2_votes.size();
+    for (size_t i = 0; i < blk.l2_votes.size(); i++) {
+        auto& entry = l2_votes.emplace_back(json::object());
+        if (label_l2) {
+            const auto& txid = subjects->l2_txes[i];
+            tools::json_binary_proxy{entry, binfmt}["txid"] = txid;
+            std::string fail;
+            try {
+                std::visit(
+                        [&entry]<typename T>(const T& evt) {
+                            if constexpr (!std::is_same_v<T, std::monostate>)
+                                entry["type"] = l2_event_type(evt);
+                        },
+                        eth::extract_event(core.blockchain, txid, &fail));
+            } catch (const std::exception& e) {
+                fail = e.what();
+            }
+            if (!fail.empty())
+                log::debug(logcat, "No type for block {}'s L2 vote on {}: {}", height, txid, fail);
+        }
+        entry["vote"] = static_cast<bool>(blk.l2_votes[i]);
+    }
+
+    if (blk.major_version < feature::CURRENCY_RATES)
+        return;
+    auto& rate_votes = response["l2_rate_votes"] = json::array();
+    const bool label_rates = subjects && subjects->rate_votes.size() == blk.l2_rate_votes.size();
+    for (size_t i = 0; i < blk.l2_rate_votes.size(); i++) {
+        auto& entry = rate_votes.emplace_back(json::object());
+        if (label_rates) {
+            const auto& [txid, vote] = subjects->rate_votes[i];
+            tools::json_binary_proxy{entry, binfmt}["txid"] = txid;
+            entry["token"] = "{}"_format(vote.token);
+            entry["rate"] = vote.rate;
+        }
+        entry["vote"] = static_cast<bool>(blk.l2_rate_votes[i]);
+    }
+}
+//------------------------------------------------------------------------------------------------------------------------------
 static void fill_block_header_response(
         const block& blk,
         size_t block_size,
@@ -1544,6 +1618,8 @@ static void fill_block_header_response(
     uint64_t height = maybe_height ? *maybe_height : blk.get_height();
     if (!response.count("height"))
         response["height"] = height;
+    if (blk.major_version >= feature::ETH_BLS)
+        fill_block_votes(blk, height, response, binfmt, core);
     response["depth"] = core.blockchain.get_current_blockchain_height() - height - 1;
     response["prev_hash"] = std::move(response["prev_id"]);
     response.erase("prev_id");
