@@ -88,8 +88,7 @@ inline constexpr network_config config{
         .ETHEREUM_REWARDS_CONTRACT = "0xC2B9fC251aC068763EbDfdecc792E3352E351c00",
         .ETHEREUM_POOL_CONTRACT = "0x11f040E89dFAbBA9070FFE6145E914AC68DbFea0",
         .ETHEREUM_SESH_TOKEN = "0x10Ea9E5303670331Bdddfa66A4cEA47dae4fcF3b",
-        // TODO: a placeholder until FOLD's real (bridged) address is known
-        .ETHEREUM_FOLD_TOKEN = "0x0123456789abcdef0123456789abcdef01234567",
+        .ETHEREUM_FOLD_TOKEN = "0x06c302afF6bbEFd71d17F6cCaBb56A9a8744b243",
         // Update every ~10 minutes with an Arbitrum ~250ms block time:
         .L2_REWARD_POOL_UPDATE_BLOCKS = 10min / L2_BLOCK_TIME,
         // The default is 70s behind with an Arbitrum ~250ms block time, so that pulse nodes using
