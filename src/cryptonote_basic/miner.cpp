@@ -107,12 +107,27 @@ bool miner::request_block_template() {
     uint64_t height{};
     uint64_t expected_reward;  // only used for RPC calls - could possibly be useful here too?
 
-    if (!m_create_next_miner_block_template(bl, m_mine_address, di, height, expected_reward, ""s)) {
+    // This runs on mining worker threads (via handle_block_found), where an escaping exception
+    // terminates the process, so a throw is just another way for the template to fail.
+    try {
+        if (m_create_next_miner_block_template(
+                    bl, m_mine_address, di, height, expected_reward, ""s)) {
+            set_block_template(bl, di, height, expected_reward);
+            return true;
+        }
         log::error(logcat, "Failed to get_block_template(), stopping mining");
-        return false;
+    } catch (const std::exception& e) {
+        log::error(logcat, "Failed to get_block_template(), stopping mining: {}", e.what());
     }
-    set_block_template(bl, di, height, expected_reward);
-    return true;
+    stop_async();
+    return false;
+}
+//-----------------------------------------------------------------------------------------------------
+void miner::stop_async() {
+    // Whoever actually first sets m_stop has the responsibility of calling stop(), and does so from
+    // a detached thread because the caller may be a worker thread that stop() needs to join.
+    if (!m_stop.exchange(true))
+        std::thread{[this] { stop(); }}.detach();
 }
 //-----------------------------------------------------------------------------------------------------
 bool miner::on_idle() {
@@ -196,7 +211,8 @@ bool miner::start(
         return false;
     }
 
-    request_block_template();  // lets update block template
+    if (!request_block_template())
+        return false;
 
     m_stop = false;
     m_stop_height = stop_after > 0 ? m_height + stop_after : std::numeric_limits<uint64_t>::max();
@@ -291,7 +307,6 @@ bool miner::worker_thread(uint32_t index, bool slow_mining) {
     uint32_t local_template_ver = 0;
     block b;
     rx_slow_hash_allocate_state();
-    bool call_stop = false;
 
     while (!m_stop) {
         if (m_pausers_count)  // anti split workaround
@@ -319,9 +334,7 @@ bool miner::worker_thread(uint32_t index, bool slow_mining) {
         }
 
         if (height >= m_stop_height) {
-            // Whoever actually first sets m_stop has the responsibility of calling stop():
-            bool already_stopping = m_stop.exchange(true);
-            call_stop = !already_stopping;
+            stop_async();
             break;
         }
 
@@ -347,10 +360,6 @@ bool miner::worker_thread(uint32_t index, bool slow_mining) {
     }
     rx_slow_hash_free_state();
     log::info(logcat, "Miner thread stopped [{}]", index);
-    if (call_stop)
-        // Call in a detached thread because the thread calling stop() needs to be able to join this
-        // worker thread.
-        std::thread{[this] { stop(); }}.detach();
     return true;
 }
 }  // namespace cryptonote

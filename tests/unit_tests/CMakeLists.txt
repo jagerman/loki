@@ -69,6 +69,7 @@ add_executable(unit_tests
   oxen_name_system.cpp
   main.cpp
   median.cpp
+  miner.cpp
   mnemonics.cpp
   mul_div.cpp
   multiexp.cpp

@@ -114,6 +114,7 @@ class miner {
   private:
     bool worker_thread(uint32_t index, bool slow_mining = false);
     bool request_block_template();
+    void stop_async();
     void update_hashrate();
 
     std::atomic<bool> m_stop;
