@@ -55,3 +55,32 @@ TEST(rpc_responder, cleared_error_sends_the_response) {
     ASSERT_TRUE(j);
     EXPECT_EQ(j->value("status", ""), "OK");
 }
+
+// A bt request's response holding a value that bt has no form for (such as a double) can't be sent
+// as it is; the responder answers with an internal error rather than throwing out of its
+// destructor, which would terminate the daemon.
+TEST(rpc_responder, unencodable_bt_response_sends_an_error) {
+    outcome out;
+    {
+        auto r = make_responder(out);
+        r->rpc.set_bt();
+        r->rpc.response["fee"] = 12.5;
+    }
+    EXPECT_FALSE(out.result);
+    ASSERT_TRUE(out.error);
+    EXPECT_EQ(out.error->code, ERROR_INTERNAL);
+}
+
+TEST(rpc_responder, throwing_callback_is_contained) {
+    bool called = false;
+    {
+        auto r = std::make_shared<rpc_responder<BLS_REWARDS_REQUEST, result_type>>(
+                [&called](result_type) {
+                    called = true;
+                    throw std::runtime_error{"connection gone"};
+                },
+                [](rpc_error) {});
+        r->rpc.response["status"] = "OK";
+    }
+    EXPECT_TRUE(called);
+}

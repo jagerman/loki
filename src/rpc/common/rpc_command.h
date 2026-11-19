@@ -7,6 +7,8 @@
 
 #include "command_decorators.h"
 #include "json_bt.h"
+#include "logging/oxen_logger.h"
+#include "rpc/core_rpc_server_error_codes.h"
 
 namespace cryptonote::rpc {
 
@@ -125,20 +127,47 @@ struct rpc_responder : responder {
 
     void cancel() { respond = nullptr; }
 
+    // Nothing may throw out of here (a destructor): that would terminate the daemon.  A response
+    // that can't be encoded (such as one with a value json_to_bt has no bt form for) is answered
+    // with an internal error instead; a callback that throws can only be logged.
     ~rpc_responder() {
         if (!respond)
             return;
-        if (error) {
-            error_resp(std::move(*error));
-            return;
+        std::optional<Result> result;
+        if (!error) {
+            try {
+                if (rpc.response.is_null())
+                    rpc.response = json::object();
+                if (rpc.is_bt())
+                    result.emplace(json_to_bt(std::move(rpc.response)));
+                else
+                    result.emplace(std::move(rpc.response));
+            } catch (const std::exception& e) {
+                oxen::log::warning(
+                        oxen::log::Cat("rpc"),
+                        "Failed to encode the response to RPC '{}': {}",
+                        RPC::names()[0],
+                        e.what());
+                error.emplace(ERROR_INTERNAL, "Internal error: failed to encode the response");
+            }
         }
-        if (rpc.response.is_null())
-            rpc.response = json::object();
-
-        if (rpc.is_bt())
-            respond(json_to_bt(std::move(rpc.response)));
-        else
-            respond(std::move(rpc.response));
+        try {
+            if (error)
+                error_resp(std::move(*error));
+            else
+                respond(std::move(*result));
+        } catch (const std::exception& e) {
+            oxen::log::warning(
+                    oxen::log::Cat("rpc"),
+                    "Failed to send the response to RPC '{}': {}",
+                    RPC::names()[0],
+                    e.what());
+        } catch (...) {
+            oxen::log::warning(
+                    oxen::log::Cat("rpc"),
+                    "Failed to send the response to RPC '{}'",
+                    RPC::names()[0]);
+        }
     }
 };
 
