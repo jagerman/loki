@@ -2177,6 +2177,8 @@ struct GET_SERVICE_NODE_STATUS : NO_ARGS {
 ///     registration.  (Note that this is note the same as the BLS signature, which is verified in
 ///     the contract and not observed by the Oxen chain).
 ///   - `fee` -- the service node fee, as a floating point percentage.  (E.g. 12.34 = 12.34% fee).
+///     In the response to a bt-encoded request, which has no fractional numbers, it is instead an
+///     integer in 10000ths (e.g. 1234 = 12.34% fee).
 ///   - `contributors` -- array of contributor info; each is a dict containing `address`,
 ///     `beneficiary` and `amount` (in atomic units, as a "0x"-prefixed hex string).  The *first*
 ///     element of this array is the service node operator.
@@ -2262,6 +2264,10 @@ struct GET_SERVICE_NODE_STATUS : NO_ARGS {
 ///     outcome.  With backup pulse quorums and some denials, you could however have a still
 ///     unresolved event with +7.375, -3.5 votes that would require an additional 1.125 confirmation
 ///     votes before reaching the acceptance conditions.
+///
+/// - `full_vote` -- only in the response to a bt-encoded request, which has no fractional numbers:
+///   its vote values (`confirmations`, `denials` and `required`) are then integer vote weights
+///   rather than votes, and this is the weight of one whole vote, which divides them into votes.
 ///
 struct GET_PENDING_EVENTS : PUBLIC {
     static constexpr auto names() { return NAMES("get_pending_events"); }

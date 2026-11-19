@@ -86,6 +86,7 @@ add_executable(unit_tests
   rate_votes.cpp
   reward_split.cpp
   reward_weights.cpp
+  rpc_bt_values.cpp
   rpc_history.cpp
   rpc_l2_rates.cpp
   rpc_tx_extra.cpp

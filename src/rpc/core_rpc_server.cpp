@@ -3466,7 +3466,7 @@ void core_rpc_server::add_registration_details(
     res_hex["sn_pubkey"] = newsn.sn_pubkey;
     res_hex["signature"] = newsn.ed_signature;
     res["staking_token"] = "{}"_format(staking_token);
-    res["fee"] = newsn.fee * 0.01;
+    res["fee"] = fee_value(newsn.fee, pending.is_bt());
     res["contributors"] = json::array();
     auto& contr = res["contributors"];
     for (const auto& it : newsn.contributors)
@@ -3526,6 +3526,17 @@ void core_rpc_server::add_event_details(
 }
 
 //------------------------------------------------------------------------------------------------------------------------------
+json vote_value(int64_t weight, bool is_bt) {
+    if (is_bt)
+        return weight;
+    return weight / double{cryptonote::L2_VOTE_FULL_SCORE};
+}
+json fee_value(uint64_t fee, bool is_bt) {
+    if (is_bt)
+        return fee;
+    return fee * 0.01;
+}
+//------------------------------------------------------------------------------------------------------------------------------
 void core_rpc_server::invoke(GET_PENDING_EVENTS& pending, rpc_context) {
     pending.response["status"] = STATUS_OK;
 
@@ -3545,19 +3556,24 @@ void core_rpc_server::invoke(GET_PENDING_EVENTS& pending, rpc_context) {
     const pending_events_chain chain{
             m_core.blockchain.get_tail_id().first, m_core.blockchain.get_removable_nodes()};
 
+    const bool bt = pending.is_bt();
+    if (bt)
+        pending.response["full_vote"] = cryptonote::L2_VOTE_FULL_SCORE;
+
     using conf_info = service_nodes::service_node_list::unconfirmed_l2_tx;
-    auto process_event = [&pending, &chain, this]<typename Event>(
+    auto process_event = [&pending, &chain, bt, this]<typename Event>(
                                  const Event& event, const conf_info& info) {
+        const int64_t required =
+                int64_t{std::max(
+                        info.denials * 2, info.denials + 5 * cryptonote::L2_VOTE_FULL_SCORE)} -
+                info.confirmations;
         json base_entry{
                 {"l2_height", event.l2_height},
                 {"chain_id", event.chain_id},
                 {"height", info.height_added},
-                {"confirmations", info.confirmations / (double)cryptonote::L2_VOTE_FULL_SCORE},
-                {"denials", info.denials / (double)cryptonote::L2_VOTE_FULL_SCORE},
-                {"required",
-                 (std::max(info.denials * 2, info.denials + 5 * cryptonote::L2_VOTE_FULL_SCORE) -
-                  info.confirmations) /
-                         (double)cryptonote::L2_VOTE_FULL_SCORE}};
+                {"confirmations", vote_value(info.confirmations, bt)},
+                {"denials", vote_value(info.denials, bt)},
+                {"required", vote_value(required, bt)}};
         add_event_details(pending, chain, std::move(base_entry), event);
     };
 

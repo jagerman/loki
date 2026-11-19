@@ -76,6 +76,18 @@ void load_tx_extra_data(nlohmann::json& e, const transaction& tx, network_type n
 nlohmann::json l2_rates_json(
         std::span<const oxen::uint128> rates, std::span<const eth::address> tokens);
 
+/// A vote value (a tally or margin of service nodes' votes, as get_pending_events gives them) from
+/// its integer `weight` in L2_VOTE_FULL_SCORE units: in whole votes for a JSON request, which can
+/// be fractional (a backup pulse round's vote counts a fraction of a vote); the integer weight
+/// itself for a bt request, as bt has no fractional numbers (the response then gives `full_vote`,
+/// the weight of a whole vote).
+nlohmann::json vote_value(int64_t weight, bool is_bt);
+
+/// A pending registration's operator fee (as get_pending_events gives it) from `fee`, in 10000ths
+/// (STAKING_FEE_BASIS): a percentage for a JSON request (12.34 for 12.34%); `fee` itself for a bt
+/// request, as bt has no fractional numbers.
+nlohmann::json fee_value(uint64_t fee, bool is_bt);
+
 /// The level at which an RPC server logs a request that failed with `e`: a request for something
 /// this node doesn't have (an unknown id, or history it no longer keeps) is the client's business,
 /// such as an explorer trying a hash as a block, a transaction and a service node in turn, not a
