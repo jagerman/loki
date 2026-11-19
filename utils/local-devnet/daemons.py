@@ -47,6 +47,12 @@ def rpc_amount(value):
     return int(value, 16) if isinstance(value, str) else value
 
 
+def header_rates(header):
+    """A block header's pool rates, {lowercase token address: rate}: a currency at rate 0, and every
+    currency before HF23, has no entry."""
+    return {token.lower(): rpc_amount(rate) for token, rate in header.get('l2_rates', {}).items()}
+
+
 class AccruedRewards:
     def __init__(self):
         self.address = ""

@@ -711,6 +711,10 @@ struct GET_BLOCK_HASH : PUBLIC {
 ///   - `miner_tx_hash` -- The TX hash of the miner transaction
 ///   - `tx_hashes` -- The TX hashes of all non-coinbase transactions (requires `get_tx_hashes`)
 ///   - `service_node_winner` -- Service node that received a reward for this block
+///   - `l2_rates` -- From HF23: the pool rate of each reward currency in this block, as an object
+///     keyed by the currency's token address, with the rate in the currency's atomic units as a
+///     "0x"-prefixed hex string.  A currency whose rate is 0 is left out, so a block in which every
+///     rate is 0 gives `{}`.  (Before HF23 the block instead has `l2_reward`.)
 ///
 /// Example input:
 /// ```json

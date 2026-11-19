@@ -1507,6 +1507,14 @@ static uint64_t get_block_coinbase_payouts(const block& blk) {
     return reward;
 }
 //------------------------------------------------------------------------------------------------------------------------------
+json l2_rates_json(std::span<const oxen::uint128> rates, std::span<const eth::address> tokens) {
+    auto result = json::object();
+    for (size_t i = 0; i < std::min(rates.size(), tokens.size()); i++)
+        if (rates[i] != 0)
+            result["{}"_format(tokens[i])] = rates[i];
+    return result;
+}
+//------------------------------------------------------------------------------------------------------------------------------
 static void fill_block_header_response(
         const block& blk,
         size_t block_size,
@@ -1527,6 +1535,11 @@ static void fill_block_header_response(
     serialize(ar, const_cast<block&>(blk));
     response = std::move(ar).json();
     tools::json_binary_proxy response_hex{response, binfmt};
+    // The block carries its rates by currency index, which a reader can't tell apart without this
+    // node's currency list
+    if (blk.major_version >= feature::CURRENCY_RATES)
+        response["l2_rates"] =
+                l2_rates_json(blk.l2_rates, core.blockchain.rewards_db().currency_tokens());
 
     uint64_t height = maybe_height ? *maybe_height : blk.get_height();
     if (!response.count("height"))

@@ -1,7 +1,7 @@
 #!/usr/bin/python3
 
 import daemons
-from daemons import Daemon, Wallet, rpc_amount
+from daemons import Daemon, Wallet, header_rates, rpc_amount
 import ethereum
 import web3.logs
 from ethereum import (
@@ -1180,7 +1180,7 @@ class SNNetwork:
                 # (Only the --full-history node has every block's payout)
                 rewards = {e['token'].lower(): e for e in self.nodes[0].json_rpc("get_block_rewards", {"height": h}).json()['result'].get('rewards', [])}
                 r = rewards.get(sesh, {})
-                got = (rpc_amount((header.get('l2_rates') or [0])[0]), rpc_amount(r.get('pool_reward', 0)), rpc_amount(r.get('block_payout', 0)))
+                got = (header_rates(header).get(sesh, 0), rpc_amount(r.get('pool_reward', 0)), rpc_amount(r.get('block_payout', 0)))
                 if any(got):
                     nonzero.append((h, got))
             caught = [h for h in heights if h in seen]
@@ -1651,11 +1651,13 @@ class SNNetwork:
         hashes = {d.json_rpc("get_block_header_by_height", {"height": end}).json()['result']['block_header']['hash'] for d in self.all_nodes}
         self.check("every node has the same block at height {}".format(end), len(hashes) == 1)
 
-        # The first HF23 block carries rates [0, 0]
+        # The first HF23 block carries rates [0, 0]: the header lists only non-zero rates, and the
+        # block rewards have an entry for each of its currencies
         header = node.json_rpc("get_block_header_by_height", {"height": hf23_height}).json()['result']['block_header']
-        rates = [rpc_amount(r) for r in header.get('l2_rates', [])]
-        self.check("the first HF23 block's header carries rates [0, 0]", header.get('major_version') == 23 and rates == [0, 0],
-                   "major_version {}, l2_rates {}".format(header.get('major_version'), header.get('l2_rates')))
+        currencies = node.json_rpc("get_block_rewards", {"height": hf23_height}).json()['result'].get('rewards', [])
+        self.check("the first HF23 block's header carries rates [0, 0]",
+                   header.get('major_version') == 23 and header.get('l2_rates') == {} and len(currencies) == 2,
+                   "major_version {}, l2_rates {}, {} currencies".format(header.get('major_version'), header.get('l2_rates'), len(currencies)))
 
         # Pulse blocks under the HF23 quorum rule: each block signed by ceil(2/3) of its quorum's
         # validators, where before HF23 there are 11 of them and 7 sign.
@@ -2149,11 +2151,8 @@ class SNNetwork:
         for lo in range(hf23_height - 16, end + 1, 100):
             for b in full.json_rpc("get_block_header_by_height", {"heights": list(range(lo, min(lo + 100, end + 1)))}).json()['result']['block_headers']:
                 headers[b['height']] = b
-        def rates(h):
-            return [rpc_amount(r) for r in headers[h].get('l2_rates', [])] if h >= hf23_height else []
         def rate(h, idx):
-            r = rates(h)
-            return r[idx] if idx < len(r) else 0
+            return header_rates(headers[h]).get(token_at[idx], 0)
         rewards = {}
         for h in range(hf23_height - 1, end + 1):
             r = full.json_rpc("get_block_rewards", {"height": h}).json()['result']
@@ -2164,28 +2163,30 @@ class SNNetwork:
         # the votes' transaction ids (the SN list's rate_votes order)
         pair_order = sorted(pair, key=lambda t: pair_votes[t][0])
         index = {sesh: 0, fold: 1, new18: 2, t6: 3, **{t: 4 + i for i, t in enumerate(pair_order)}}
+        token_at = {i: t for t, i in index.items()}
 
         # Currencies: NEW18 is index 2 from the block after its vote, T6 index 3 after its own, and
-        # the pair 4 and 5 after theirs
-        lengths = {h: len(rates(h)) for h in range(hf23_height, end + 1)}
+        # the pair 4 and 5 after theirs.  The header lists only non-zero rates, so the block's
+        # currencies are counted from its block rewards, which have one entry per header rate.
+        lengths = {h: len(rewards[h]) for h in range(hf23_height, end + 1)}
         expected_len = {h: 2 + (h > n_new18) + (h > n_t6) + sum(h > n for n in n_pair.values()) for h in lengths}
-        self.check("the header has one rate per currency: NEW18 index 2 from {}, T6 index 3 from {}, the pair 4 and 5 from {}".format(
+        self.check("the block has one rate per currency: NEW18 index 2 from {}, T6 index 3 from {}, the pair 4 and 5 from {}".format(
                        n_new18 + 1, n_t6 + 1, max(n_pair.values()) + 1),
                    lengths == expected_len and n_new18 < n_t6 < min(n_pair.values()),
                    "lengths {}".format(sorted(set((l, min(h for h in lengths if lengths[h] == l)) for l in lengths.values()))))
 
-        # The pair: both creating votes pass in one block N; N+1's header is longer by two; every node
+        # The pair: both creating votes pass in one block N; N+1 has two more currencies; every node
         # lists the new currencies (as its block rewards do, in index order) by their votes' txids
         n_both = n_pair[pair[0]] if len(set(n_pair.values())) == 1 else None
         orders = {}
         for d in self.all_nodes:
             listed = [e['token'].lower() for e in d.json_rpc("get_block_rewards", {"height": end}).json()['result'].get('rewards', [])]
             orders[d.name] = [name[t] for t in listed if t in pair]
-        self.check("PAIRA's and PAIRB's creating votes pass in the same block, the next header has two more rates, and every "
+        self.check("PAIRA's and PAIRB's creating votes pass in the same block, the next block has two more currencies, and every "
                    "node gives the new currencies indices in the order of their votes' txids",
                    n_both is not None and lengths[n_both + 1] == lengths[n_both] + 2
                    and all(o == [name[t] for t in pair_order] for o in orders.values()),
-                   "proposed at {}, passed at {}; header lengths {} at N, {} at N+1; txids {}; index {}; nodes' orders {}".format(
+                   "proposed at {}, passed at {}; currencies {} at N, {} at N+1; txids {}; index {}; nodes' orders {}".format(
                        {name[t]: pair_votes[t][1]['first'] for t in pair}, {name[t]: n for t, n in n_pair.items()},
                        lengths.get(max(n_pair.values())), lengths.get(max(n_pair.values()) + 1),
                        {name[t]: pair_votes[t][0][:16] for t in pair}, {name[t]: index[t] for t in pair},
@@ -3277,7 +3278,7 @@ class SNNetwork:
                         continue
                     header = node.json_rpc("get_block_header_by_height", {"height": top}).json()['result']['block_header']
                     rewards = node.json_rpc("get_block_rewards", {"height": top}).json()['result'].get('rewards', [])
-                    caps[top] = dict(votes=votes['votes'], rates=header.get('l2_rates', []), rewards=rewards)
+                    caps[top] = dict(votes=votes['votes'], rates=header_rates(header), rewards=rewards)
                 except Exception as e:
                     vprint("stage 5 capture: {}".format(e))
         threading.Thread(target=capture, daemon=True).start()
@@ -3321,7 +3322,7 @@ class SNNetwork:
             h = votes['height']
             header = d.json_rpc("get_block_header_by_height", {"height": h}).json()['result']['block_header']
             rewards = d.json_rpc("get_block_rewards", {"height": h}).json()['result'].get('rewards', [])
-            return h, dict(votes=votes['votes'], rates=header.get('l2_rates', []), rewards=rewards)
+            return h, dict(votes=votes['votes'], rates=header_rates(header), rewards=rewards)
         def same_votes(d):
             """Whether `d` has the network's pool rate votes at the height it has them as of."""
             def check():
@@ -3351,8 +3352,8 @@ class SNNetwork:
         self.sn_contract.setPayoutRate(t4, 1000)
         created_at, created = wait_until("T4's vote to pass", lambda: vote_at(t4, 'passed'))
         wait_until("the block after T4's creation", lambda: created_at + 1 in caps)
-        self.check("T4 becomes a currency by a vote in stage 5", len(caps[created_at + 1]['rates']) > len(caps[created_at]['rates']),
-                   "passed at {}; rates {} -> {}".format(created_at, len(caps[created_at]['rates']), len(caps[created_at + 1]['rates'])))
+        self.check("T4 becomes a currency by a vote in stage 5", len(caps[created_at + 1]['rewards']) > len(caps[created_at]['rewards']),
+                   "passed at {}; currencies {} -> {}".format(created_at, len(caps[created_at]['rewards']), len(caps[created_at + 1]['rewards'])))
 
         # A rate vote: NEW18's pool balance up by half
         erc20[new18].transfer(holder[new18], pool_addr, erc20[new18].balanceOf(pool_addr) // 2)
@@ -3391,15 +3392,14 @@ class SNNetwork:
                 d.ping()
                 d.send_uptime_proof()
         wait_until("block {}".format(passed_at + 2), lambda: passed_at + 2 in caps)
-        token_index = next(i for i, e in enumerate(caps[passed_at + 1]['rewards']) if e['token'].lower() == new18)
         after = {}
         for d in (gap_sn, gap_plain):
             synced(d)
             h1 = d.json_rpc("get_block_header_by_height", {"height": passed_at + 1}).json()['result']['block_header']
-            after[d.name] = (h1.get('l2_rates') == caps[passed_at + 1]['rates'],
+            after[d.name] = (header_rates(h1) == caps[passed_at + 1]['rates'],
                              d.json_rpc("get_block_rewards", {"height": passed_at + 2}).json()['result'].get('rewards') == caps[passed_at + 2]['rewards'])
-        # (Block rewards list the currencies in index order, which is also the header rates' order)
-        new_rate = rpc_amount(caps[passed_at + 1]['rates'][token_index]) if token_index < len(caps[passed_at + 1]['rates']) else None
+        new_rate = (caps[passed_at + 1]['rates'].get(new18, 0)
+                    if any(e['token'].lower() == new18 for e in caps[passed_at + 1]['rewards']) else None)
         lo, hi = rate_step_range(rpc_amount(passed['rate']))
         self.check("a service node and a plain node stopped just after a vote passes take the new rate (within a step) in the next "
                    "header and agree after",
@@ -3418,7 +3418,7 @@ class SNNetwork:
                     top = pop_to(d, target)
                     h, st = state_of(d)
                     compared[what] = (top, h, {k: st[k] == caps[target][k] for k in st} if target in caps else {"captured": False})
-                t4_gone = (created_at - 1 in caps and len(st['rates']) == len(caps[created_at - 1]['rates'])
+                t4_gone = (created_at - 1 in caps and len(st['rewards']) == len(caps[created_at - 1]['rewards'])
                            and all(e['token'].lower() != t4 for e in st['rewards']))
             finally:
                 restore()

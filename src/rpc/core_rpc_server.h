@@ -34,9 +34,11 @@
 #include <boost/program_options/options_description.hpp>
 #include <boost/program_options/variables_map.hpp>
 #include <memory>
+#include <span>
 #include <variant>
 
 #include "common/json_binary_proxy.h"
+#include "common/uint128.h"
 #include "core_rpc_server_binary_commands.h"
 #include "core_rpc_server_commands_defs.h"
 #include "crypto/eth.h"
@@ -66,6 +68,13 @@ class core_rpc_server;
 /// `tx_extra` requested: binary values as hex, or as bytes if `is_bt`.  `nettype` is the network
 /// the transaction is from, for its addresses and its registrations' staking requirement.
 void load_tx_extra_data(nlohmann::json& e, const transaction& tx, network_type nettype, bool is_bt);
+
+/// A block header's `l2_rates` as the RPC gives them: an object of each currency's non-zero rate in
+/// `rates`, keyed by the token address that `tokens` gives for its currency index.  A rate with no
+/// token is left out: only a block from an alt chain on which a currency was created that this node
+/// doesn't have can carry one.
+nlohmann::json l2_rates_json(
+        std::span<const oxen::uint128> rates, std::span<const eth::address> tokens);
 
 /// The level at which an RPC server logs a request that failed with `e`: a request for something
 /// this node doesn't have (an unknown id, or history it no longer keeps) is the client's business,
