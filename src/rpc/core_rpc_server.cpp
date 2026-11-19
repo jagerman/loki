@@ -3561,12 +3561,18 @@ void core_rpc_server::invoke(GET_PENDING_EVENTS& pending, rpc_context) {
         pending.response["full_vote"] = cryptonote::L2_VOTE_FULL_SCORE;
 
     using conf_info = service_nodes::service_node_list::unconfirmed_l2_tx;
+    pending.response["pass_margin"] = vote_value(conf_info::MIN_FINALIZED_DIFFERENCE, bt);
     auto process_event = [&pending, &chain, bt, this]<typename Event>(
                                  const Event& event, const conf_info& info) {
-        const int64_t required =
-                int64_t{std::max(
-                        info.denials * 2, info.denials + 5 * cryptonote::L2_VOTE_FULL_SCORE)} -
-                info.confirmations;
+        int64_t required;
+        // A pool rate vote, once in a block, is voted on by get_pool_rate_votes' rule instead
+        if constexpr (std::same_as<Event, eth::event::PoolRateVote>)
+            required = rate_vote::PASS_MARGIN + info.denials - int64_t{info.confirmations};
+        else
+            required = int64_t{std::max(
+                               info.denials * conf_info::MIN_FINALIZED_RATIO,
+                               info.denials + conf_info::MIN_FINALIZED_DIFFERENCE)} -
+                       info.confirmations;
         json base_entry{
                 {"l2_height", event.l2_height},
                 {"chain_id", event.chain_id},
@@ -4233,6 +4239,9 @@ void core_rpc_server::invoke(GET_POOL_RATE_VOTES& rpc, rpc_context) {
     std::unique_lock lock{m_core.blockchain};
     const auto& snl = m_core.service_node_list;
     const auto votes = snl.next_block_rate_votes();
+    const bool bt = rpc.is_bt();
+    if (bt)
+        rpc.response["full_vote"] = L2_VOTE_FULL_SCORE;
     auto& list = rpc.response["votes"];
     list = json::array();
     for (const auto& [txid, vote] : votes)
@@ -4242,12 +4251,11 @@ void core_rpc_server::invoke(GET_POOL_RATE_VOTES& rpc, rpc_context) {
                      {"rate", vote.rate},
                      {"height_added", vote.height_added},
                      {"last_height", vote.height_added + rate_vote::BLOCKS - 1},
-                     {"yes", vote.yes},
-                     {"no", vote.no},
+                     {"confirmations", vote_value(vote.yes, bt)},
+                     {"denials", vote_value(vote.no, bt)},
                      {"passed", vote.passed}});
     rpc.response["height"] = snl.height();
-    rpc.response["full_vote"] = L2_VOTE_FULL_SCORE;
-    rpc.response["pass_margin"] = rate_vote::PASS_MARGIN;
+    rpc.response["pass_margin"] = vote_value(rate_vote::PASS_MARGIN, bt);
     rpc.response["status"] = STATUS_OK;
 }
 }  // namespace cryptonote::rpc

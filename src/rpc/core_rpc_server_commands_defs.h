@@ -2215,7 +2215,9 @@ struct GET_SERVICE_NODE_STATUS : NO_ARGS {
 ///   - common fields (see below)
 ///
 /// - `pool_rate_votes` -- array of pool rate votes (from HF23) in the mempool, each a block
-///   producer's proposal that a currency's reward rate change.  Each element contains fields:
+///   producer's proposal that a currency's reward rate change.  Once in a block, a proposal is
+///   voted on by `get_pool_rate_votes`' rule (with its `pass_margin`) rather than this one, which
+///   is what `required` goes by for these.  Each element contains fields:
 ///   - `token` -- the currency's token address.
 ///   - `rate` -- the proposed reward per block, in the token's atomic units, as a "0x" quantity.
 ///   - common fields (see below)
@@ -2251,23 +2253,28 @@ struct GET_SERVICE_NODE_STATUS : NO_ARGS {
 ///   - `confirmations` -- the number of confirmation vote points.  The block being included in or
 ///     voted on by a primary pulse quorum = 1.0 votes; the first backup quorum = 0.5 votes, the Nth
 ///     backup quorum = 1.0 / (N+1) votes.
-///   - `denial` -- the number of denial vote points received, with the same weight calculations as
+///   - `denials` -- the number of denial vote points received, with the same weight calculations as
 ///     confirmations.
 ///   - `required` -- the number of additional required confirmations for this event to be accepted
 ///     by the network, assuming no additional denials.  Rounding this up to the next integer is the
 ///     expected number of blocks for the event to take effect, assuming no disagreement and the
 ///     network is fully functional.
 ///
-///     In order to be confirmed an event requires both a 2/3 confirmation majority of vote points
-///     *and* a difference of at least 5 points between the confirmations and denials vote points.
-///     For instance, 5 confirmations and 0 denials is the typical everything-working-properly
-///     outcome.  With backup pulse quorums and some denials, you could however have a still
-///     unresolved event with +7.375, -3.5 votes that would require an additional 1.125 confirmation
-///     votes before reaching the acceptance conditions.
+/// - `pass_margin` -- how far an event's `confirmations` must outnumber its `denials` for it to be
+///   confirmed, in the same vote points.
+///
+/// An event is confirmed in the block in which its `confirmations` reach both `denials` +
+/// `pass_margin` and twice its `denials` (a 2/3 majority), and denied in the block in which its
+/// `denials` reach both `confirmations` + `pass_margin` and twice its `confirmations`.  One that is
+/// neither by its 30th block after `height` is denied.  For instance, 5 confirmations and 0 denials
+/// is the typical everything-working-properly outcome.  With backup pulse quorums and some denials,
+/// you could however have a still unresolved event with +7.375, -3.5 votes that would require an
+/// additional 1.125 confirmation votes before reaching the acceptance conditions.
 ///
 /// - `full_vote` -- only in the response to a bt-encoded request, which has no fractional numbers:
-///   its vote values (`confirmations`, `denials` and `required`) are then integer vote weights
-///   rather than votes, and this is the weight of one whole vote, which divides them into votes.
+///   its vote values (`confirmations`, `denials`, `required` and `pass_margin`) are then integer
+///   vote weights rather than votes, and this is the weight of one whole vote, which divides them
+///   into votes.
 ///
 struct GET_PENDING_EVENTS : PUBLIC {
     static constexpr auto names() { return NAMES("get_pending_events"); }
@@ -2472,17 +2479,24 @@ struct GET_BLOCK_REWARDS : PUBLIC {
 ///   - `rate` -- the proposed rate, per block in the currency's atomic units, as a "0x"-prefixed
 ///     hex string.
 ///   - `height_added` -- the height of the block that included the proposal, which counts as its
-///     first yes vote.
-///   - `last_height` -- the height of the last block that votes on it: if it hasn't passed by then,
-///     it fails (as it does as soon as even full yes votes from every block left couldn't make it
-///     pass), and is gone.
-///   - `yes`, `no` -- the weights of its yes and no votes so far (`full_vote` for each block's full
-///     vote).
+///     first confirmation.
+///   - `last_height` -- the height of the last block that votes on it.
+///   - `confirmations`, `denials` -- its yes and no votes so far, in whole votes, as
+///     `get_pending_events` gives them: a block's vote counts 1, except that a pulse block made in
+///     the Nth backup round counts 1/(N+1), so these can be fractional.
 ///   - `passed` -- true if it passed in the block that the votes are as of.  It then sets its
 ///     currency's previous rate for the next block (see `get_block_rewards` for when the rate
 ///     reaches the payouts), and is gone after that block.
-/// - `full_vote` -- the weight of a block's full vote.
-/// - `pass_margin` -- how far a vote's yes votes must outweigh its no votes for it to pass.
+/// - `pass_margin` -- how far a vote's `confirmations` must outnumber its `denials` for it to pass,
+///   in the same whole votes.
+/// - `full_vote` -- only in the response to a bt-encoded request, which has no fractional numbers:
+///   its vote values (`confirmations`, `denials` and `pass_margin`) are then integer vote weights
+///   rather than whole votes, and this is the weight of one whole vote, which divides them into
+///   votes.
+///
+/// A vote passes in the block in which its `confirmations` - `denials` reaches `pass_margin`.  It
+/// fails, and is gone, if it hasn't passed by `last_height`, or as soon as it couldn't reach the
+/// margin even if every block left to `last_height` confirmed it.
 ///
 /// Example output:
 ///
@@ -2496,13 +2510,12 @@ struct GET_BLOCK_REWARDS : PUBLIC {
 ///       "rate": "0x6fc23ac00",
 ///       "height_added": 2399970,
 ///       "last_height": 2400049,
-///       "yes": 70560,
-///       "no": 5040,
+///       "confirmations": 28.0,
+///       "denials": 2.0,
 ///       "passed": false
 ///     }
 ///   ],
-///   "full_vote": 2520,
-///   "pass_margin": 100800,
+///   "pass_margin": 40.0,
 ///   "status": "OK"
 /// }
 /// ```

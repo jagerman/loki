@@ -77,6 +77,13 @@ def rate_step_range(prev):
     previous rate for it (the voted rate, after a vote) is `prev`."""
     return prev - prev // 25_000, prev + prev // 50_000
 
+# oxend's L2_VOTE_FULL_SCORE: the weight of a block's full vote.  get_pool_rate_votes gives votes in
+# full votes, so a weight is its value times this (exactly, rounded back).
+FULL_VOTE = 2520
+
+def vote_weight(full_votes):
+    return round(full_votes * FULL_VOTE)
+
 # Whether stage 5 checks that a service node restarted mid-vote goes on voting, by the vote bits in the
 # blocks it produces.  Off while a restarted node's L2 tracker makes transactions for the events in its
 # L2 history that aren't in the chain (stage 2's registration in the new token before HF23), which no
@@ -2230,7 +2237,7 @@ class SNNetwork:
         # 2. A jump: one proposal, its tally growing, the rate in the next header, the payout after 15
         def tallies(token, txid):
             records = votes_for(token)[txid]['records']
-            return [(h, rpc_amount(r['yes']), rpc_amount(r['no'])) for h, r in sorted(records.items())]
+            return [(h, vote_weight(r['confirmations']), vote_weight(r['denials'])) for h, r in sorted(records.items())]
         jt = tallies(new18, jump_vote)
         new18_votes = votes_for(new18)
         x_jump = passed_at[(n_jump, new18)]
@@ -2279,8 +2286,8 @@ class SNNetwork:
         self.check("T4's vote, undone in the pool after it was proposed, gets no votes, fails and is gone",
                    len(t4_votes) == 1 and 'passed' not in t4_rec and t4_rec.get('last', end) < end
                    and t4_rec['last'] <= int(t4_last.get('last_height', 0)) and lengths == expected_len,
-                   "proposed at {}, undone at {}, last seen at {} (yes {}, no {}, last height {})".format(
-                       t4_rec.get('first'), t4_undone, t4_rec.get('last'), t4_last.get('yes'), t4_last.get('no'), t4_last.get('last_height')))
+                   "proposed at {}, undone at {}, last seen at {} (confirmations {}, denials {}, last height {})".format(
+                       t4_rec.get('first'), t4_undone, t4_rec.get('last'), t4_last.get('confirmations'), t4_last.get('denials'), t4_last.get('last_height')))
 
         # 7. The payment threshold: T6 pays only once a block's amount reaches 1,000,000
         start_t6 = n_t6 + 16
