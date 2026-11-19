@@ -4123,7 +4123,8 @@ void core_rpc_server::invoke(GET_BLOCK_REWARDS& rpc, rpc_context) {
         json entry{
                 {"token", "{}"_format(r.token)},
                 {"pool_emission", r.pool_emission},
-                {"pool_reward", r.pool_reward}};
+                {"pool_reward", r.pool_reward},
+                {"total_reward", r.pool_reward + r.fixed_reward}};
         if (r.fixed_reward != 0)
             entry["fixed_reward"] = r.fixed_reward;
         if (r.split) {

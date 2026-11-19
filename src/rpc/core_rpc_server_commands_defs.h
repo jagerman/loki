@@ -2374,9 +2374,10 @@ struct GET_ACCRUED_BATCHED_EARNINGS : GET_ACCRUED_REWARDS {
 ///   - `pool_emission` -- the pool's rate in the block: the block's `l2_rates` entry (before HF23,
 ///     the block's `l2_reward`).
 ///   - `pool_reward` -- what the pool pays in the block: the lowest `pool_emission` of the 15
-///   blocks
-///     before it (before HF23, the block's reward).
+///     blocks before it (before HF23, the block's reward).
 ///   - `fixed_reward` -- FOLD's fixed emission in the block; omitted when 0 (and so before HF23).
+///   - `total_reward` -- the block's reward in the currency: `pool_reward` + `fixed_reward` (so
+///     `pool_reward` itself when there is no `fixed_reward`).
 ///   - `block_payout` -- what the block's reward split credited to wallets.
 ///   - `carried` -- what the split didn't pay out (its roundings, or everything when there was too
 ///     little to split), which is carried to the next block.  From HF23, `block_payout` =
@@ -2406,6 +2407,7 @@ struct GET_ACCRUED_BATCHED_EARNINGS : GET_ACCRUED_REWARDS {
 ///       "token": "0x10Ea9E5303670331Bdddfa66A4cEA47dae4fcF3b",
 ///       "pool_emission": "0x7d8b8ff3a",
 ///       "pool_reward": "0x7d8b8ff3a",
+///       "total_reward": "0x7d8b8ff3a",
 ///       "block_payout": "0x7d8b8ff31",
 ///       "carried": "0x9"
 ///     },
@@ -2414,6 +2416,7 @@ struct GET_ACCRUED_BATCHED_EARNINGS : GET_ACCRUED_REWARDS {
 ///       "pool_emission": "0x0",
 ///       "pool_reward": "0x0",
 ///       "fixed_reward": "0xde0b6b3a7640000",
+///       "total_reward": "0xde0b6b3a7640000",
 ///       "block_payout": "0xde0b6b3a763fffd",
 ///       "carried": "0x3"
 ///     }
