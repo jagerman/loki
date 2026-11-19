@@ -137,6 +137,7 @@ static constexpr std::array devnet_hard_forks = {
         hard_fork{hf::hf14_blink, 0, 1, 1716310014},
         hard_fork{hf::hf21_eth, 0, 2, 1716310021},
         hard_fork{hf::hf22_eth_fixup, 0, 50, 1795061631},
+        hard_fork{hf::hf23_larger_pulse, 0, 1666, 1795109821},
 };
 
 static constexpr std::array local_devnet_hard_forks = {

@@ -78,7 +78,6 @@ TEST(l2_reward_rates, read_from_just_before_hf23) {
 
     // Never on a network with no HF23 scheduled
     EXPECT_FALSE(eth::reads_currency_rates(network_type::MAINNET, 100'000'000));
-    EXPECT_FALSE(eth::reads_currency_rates(network_type::DEVNET, 100'000'000));
 }
 
 TEST(l2_reward_rates, parse_rejects_malformed) {
