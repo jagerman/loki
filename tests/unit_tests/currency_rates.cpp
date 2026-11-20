@@ -158,8 +158,8 @@ eth::address token(uint8_t i) {
 // A block's reward in each currency: what its pool emits and pays, FOLD's fixed emission, and what
 // its split credited and carried, both or neither as the rewards database holds them.
 TEST(currency_rates, block_rewards) {
-    using cryptonote::FOLD_CURRENCY;
-    using cryptonote::SESH_CURRENCY;
+    using cryptonote::FOLD_INDEX;
+    using cryptonote::SESH_INDEX;
     constexpr auto net = cryptonote::network_type::FAKECHAIN;
     test::fakechain_forks forks{test::hf23_at(1)};
     headers_db db;
@@ -167,39 +167,39 @@ TEST(currency_rates, block_rewards) {
     test::RewardsDBTest rewards{net, ":memory:"};
     for (uint64_t h = 1; h <= 20; h++) {
         db.add({uint128{1000u + h}, uint128{}});
-        rewards.set_pending_credited(SESH_CURRENCY, 10u * h);
-        rewards.set_pending_credited(FOLD_CURRENCY, 20u * h);
-        rewards.set_pending_carry(SESH_CURRENCY, h);
+        rewards.set_pending_credited(SESH_INDEX, 10u * h);
+        rewards.set_pending_credited(FOLD_INDEX, 20u * h);
+        rewards.set_pending_carry(SESH_INDEX, h);
         rewards.publish_block();
     }
     const auto tokens = rewards.currency_tokens();
 
     auto r = cryptonote::block_rewards(db, rewards, net, 20);
     ASSERT_EQ(r.size(), 2u);
-    EXPECT_EQ(r[SESH_CURRENCY].token, tokens[SESH_CURRENCY]);
-    EXPECT_EQ(r[SESH_CURRENCY].pool_emission, uint128{1020u});
+    EXPECT_EQ(r[SESH_INDEX].token, tokens[SESH_INDEX]);
+    EXPECT_EQ(r[SESH_INDEX].pool_emission, uint128{1020u});
     // The lowest rate of blocks 5 to 19
-    EXPECT_EQ(r[SESH_CURRENCY].pool_reward, uint128{1005u});
-    EXPECT_EQ(r[SESH_CURRENCY].fixed_reward, uint128{});
-    ASSERT_TRUE(r[SESH_CURRENCY].split);
-    EXPECT_EQ(r[SESH_CURRENCY].split->credited, uint128{200u});
-    EXPECT_EQ(r[SESH_CURRENCY].split->carried, uint128{20u});
-    EXPECT_EQ(r[FOLD_CURRENCY].token, tokens[FOLD_CURRENCY]);
-    EXPECT_EQ(r[FOLD_CURRENCY].pool_emission, uint128{});
-    EXPECT_EQ(r[FOLD_CURRENCY].pool_reward, uint128{});
-    EXPECT_EQ(r[FOLD_CURRENCY].fixed_reward, oxen::fold_base_emission(19));
-    ASSERT_TRUE(r[FOLD_CURRENCY].split);
-    EXPECT_EQ(r[FOLD_CURRENCY].split->credited, uint128{400u});
-    EXPECT_EQ(r[FOLD_CURRENCY].split->carried, uint128{});
+    EXPECT_EQ(r[SESH_INDEX].pool_reward, uint128{1005u});
+    EXPECT_EQ(r[SESH_INDEX].fixed_reward, uint128{});
+    ASSERT_TRUE(r[SESH_INDEX].split);
+    EXPECT_EQ(r[SESH_INDEX].split->credited, uint128{200u});
+    EXPECT_EQ(r[SESH_INDEX].split->carried, uint128{20u});
+    EXPECT_EQ(r[FOLD_INDEX].token, tokens[FOLD_INDEX]);
+    EXPECT_EQ(r[FOLD_INDEX].pool_emission, uint128{});
+    EXPECT_EQ(r[FOLD_INDEX].pool_reward, uint128{});
+    EXPECT_EQ(r[FOLD_INDEX].fixed_reward, oxen::fold_base_emission(19));
+    ASSERT_TRUE(r[FOLD_INDEX].split);
+    EXPECT_EQ(r[FOLD_INDEX].split->credited, uint128{400u});
+    EXPECT_EQ(r[FOLD_INDEX].split->carried, uint128{});
 
     // Below the heights the rewards hold in memory (13 to 20), with no full history: no record
     auto old = cryptonote::block_rewards(db, rewards, net, 12);
     ASSERT_EQ(old.size(), 2u);
-    EXPECT_FALSE(old[SESH_CURRENCY].split);
-    EXPECT_FALSE(old[FOLD_CURRENCY].split);
+    EXPECT_FALSE(old[SESH_INDEX].split);
+    EXPECT_FALSE(old[FOLD_INDEX].split);
     // (Its pool reward counts block 0, from before HF23, as a rate of 0)
-    EXPECT_EQ(old[SESH_CURRENCY].pool_reward, uint128{});
-    EXPECT_EQ(old[SESH_CURRENCY].pool_emission, uint128{1012u});
+    EXPECT_EQ(old[SESH_INDEX].pool_reward, uint128{});
+    EXPECT_EQ(old[SESH_INDEX].pool_emission, uint128{1012u});
 
     EXPECT_THROW(cryptonote::block_rewards(db, rewards, net, 21), std::out_of_range);
     EXPECT_THROW(cryptonote::block_rewards(db, rewards, net, 0), std::invalid_argument);

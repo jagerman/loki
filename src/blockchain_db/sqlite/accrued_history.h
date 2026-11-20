@@ -36,7 +36,7 @@ struct rewards_address_less {
 // The address and currency that a lifetime row belongs to.
 struct lifetime_key {
     rewards_address address;
-    currency_index currency = SESH_CURRENCY;
+    uint32_t currency = SESH_INDEX;
 
     bool operator==(const lifetime_key&) const = default;
 };
@@ -194,7 +194,7 @@ using lifetime_history = accrued_history<lifetime_key, lifetime_row, lifetime_ke
 using oxen_history = accrued_history<rewards_address, oxen_row, rewards_address_less>;
 // Each currency's carry: the part of its rewards not yet paid out (see RewardsDB), which only
 // nonzero ones have a row for.
-using carry_history = accrued_history<currency_index, oxen::uint128, std::less<currency_index>>;
+using carry_history = accrued_history<uint32_t, oxen::uint128, std::less<uint32_t>>;
 
 using lifetime_rows = lifetime_history::rows;
 using oxen_rows = oxen_history::rows;

@@ -712,7 +712,7 @@ TEST(rate_votes, unlisted_end_to_end) {
 // any other currency.
 TEST(rate_votes, sesh_window_reading) {
     vote_driver d;
-    const auto sesh = d.tokens[cryptonote::SESH_CURRENCY];
+    const auto sesh = d.tokens[cryptonote::SESH_INDEX];
     const uint128 R{1'000'000'000'000u};
     const reading rd{{sesh, R * 3}, {d.fold(), 0u}};
     cryptonote::rate_context in{d.tokens, {R, 0u}, {}, true}, out{d.tokens, {R, 0u}, {}, false};
@@ -737,7 +737,7 @@ TEST(rate_votes, sesh_window_reading) {
 // not even one of exactly 0, which its reading would be; out of it, one of exactly its reading.
 TEST(rate_votes, sesh_window_signing) {
     vote_driver d;
-    const auto sesh = d.tokens[cryptonote::SESH_CURRENCY];
+    const auto sesh = d.tokens[cryptonote::SESH_INDEX];
     const uint128 R{1'000'000'000'000u};
     const cryptonote::rate_context in{d.tokens, {0u, 0u}, {}, true},
             out{d.tokens, {0u, 0u}, {}, false};
@@ -764,7 +764,7 @@ TEST(rate_votes, sesh_window_boundaries) {
     EXPECT_FALSE(cryptonote::in_sesh_window(nettype, HF23_HEIGHT - 1));
     EXPECT_TRUE(cryptonote::in_sesh_window(nettype, HF23_HEIGHT));
     d.add_until(end - 3);
-    const auto sesh = d.tokens[cryptonote::SESH_CURRENCY];
+    const auto sesh = d.tokens[cryptonote::SESH_INDEX];
     const uint128 R{1'000'000'000'000u};
     const reading rd{{sesh, R}};
     const auto chain_id = cryptonote::get_config(nettype).ETHEREUM_CHAIN_ID;
@@ -784,7 +784,7 @@ TEST(rate_votes, sesh_window_boundaries) {
             EXPECT_NO_THROW(d.add_to(state, d.block(true, {vote_tx}), {vote_tx}));
 
         auto nonzero = b;
-        nonzero.l2_rates[cryptonote::SESH_CURRENCY] = 1u;
+        nonzero.l2_rates[cryptonote::SESH_INDEX] = 1u;
         state = d.state;
         EXPECT_THROW(d.add_to(state, nonzero), std::runtime_error);
 

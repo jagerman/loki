@@ -102,7 +102,7 @@ bool in_sesh_window(network_type nettype, uint64_t height) {
 }
 
 bool rate_context::sesh_overridden(const eth::address& token) const {
-    return sesh_window && tokens.size() > SESH_CURRENCY && token == tokens[SESH_CURRENCY];
+    return sesh_window && tokens.size() > SESH_INDEX && token == tokens[SESH_INDEX];
 }
 
 oxen::uint128 rate_context::prev_of(const eth::address& token) const {

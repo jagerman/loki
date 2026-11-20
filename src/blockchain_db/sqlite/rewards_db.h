@@ -67,7 +67,7 @@ using stake_returns = std::map<lifetime_key, stake_return, lifetime_key_less>;
 // to the contributor.  Amounts are atomic.
 struct delayed_payment {
     eth::address addr;
-    currency_index currency = SESH_CURRENCY;
+    uint32_t currency = SESH_INDEX;
     oxen::uint128 amount;
     oxen::uint128 liquidation;
     uint64_t payout_height;
@@ -250,7 +250,7 @@ class RewardsDB {
 
     // An ETH address's accrued values in one reward currency, all atomic.
     struct currency_wallet_info {
-        currency_index currency = SESH_CURRENCY;
+        uint32_t currency = SESH_INDEX;
         eth::address token;
         // Whether the address has a row in the currency (every value is 0 if not)
         bool found = false;
@@ -297,7 +297,7 @@ class RewardsDB {
     // What a block's reward split did in one currency: what it credited to wallets, and the
     // currency's carry after it.
     struct block_reward_record {
-        currency_index currency = 0;
+        uint32_t currency = 0;
         oxen::uint128 credited;
         oxen::uint128 carried;
 
@@ -398,14 +398,14 @@ class RewardsDB {
     stake_returns delayed_payments_due(uint64_t payout_height) const;
     // The currency of a stake in a node with `staking_token`: SESH for a null one (a node from
     // before HF23).  Throws if the token isn't a currency.
-    currency_index stake_currency(const eth::address& staking_token) const;
+    uint32_t stake_currency(const eth::address& staking_token) const;
 
     // The carry of `currency` (the part of its rewards that the reward split hasn't paid out yet)
     // with the changes so far of the block being added; and a change to it.
-    oxen::uint128 pending_carry(currency_index currency) const;
-    void set_pending_carry(currency_index currency, const oxen::uint128& amount);
+    oxen::uint128 pending_carry(uint32_t currency) const;
+    void set_pending_carry(uint32_t currency, const oxen::uint128& amount);
     // What the reward split of the block being added credited in `currency`.
-    void set_pending_credited(currency_index currency, const oxen::uint128& amount);
+    void set_pending_credited(uint32_t currency, const oxen::uint128& amount);
 
     // The HF23 reward split of the block at `block_height`: for each currency, its payout
     // (`payouts` by currency index; none for a currency beyond its end), plus the base emission for
@@ -422,7 +422,7 @@ class RewardsDB {
         lifetime_changes lifetime;
         oxen_changes oxen;
         carry_changes carry;
-        std::map<currency_index, oxen::uint128> credited;
+        std::map<uint32_t, oxen::uint128> credited;
         std::vector<delayed_payment> delayed;
         // The currencies that the block's passing pool rate votes create, in index order.
         std::vector<currency_row> currencies;

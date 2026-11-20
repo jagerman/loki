@@ -14,12 +14,11 @@
 
 namespace {
 
-using cryptonote::currency_index;
-using cryptonote::FOLD_CURRENCY;
+using cryptonote::FOLD_INDEX;
 using cryptonote::REWARD_WEIGHT_WHOLE;
 using cryptonote::reward_weights;
 using cryptonote::rewards_address;
-using cryptonote::SESH_CURRENCY;
+using cryptonote::SESH_INDEX;
 using oxen::uint128;
 
 constexpr auto HF23 = cryptonote::hf::hf23_fold;
@@ -39,11 +38,11 @@ rewards_address wallet(uint8_t i) {
     return a;
 }
 
-using balances = std::map<std::pair<std::string, currency_index>, uint128>;
+using balances = std::map<std::pair<std::string, uint32_t>, uint128>;
 
 struct state {
     balances rows;
-    std::map<currency_index, uint128> carries;
+    std::map<uint32_t, uint128> carries;
     bool operator==(const state&) const = default;
 };
 
@@ -83,13 +82,13 @@ struct harness {
             if (row.lifetime_rewards > 0)
                 s.rows[{"{}"_format(std::get<eth::address>(key.address)), key.currency}] =
                         row.lifetime_rewards;
-        for (currency_index c : {SESH_CURRENCY, FOLD_CURRENCY})
+        for (uint32_t c : {SESH_INDEX, FOLD_INDEX})
             if (auto carry = db->pending_carry(c); carry > 0)
                 s.carries[c] = carry;
         return s;
     }
 
-    uint128 credited(currency_index c) const {
+    uint128 credited(uint32_t c) const {
         uint128 total;
         for (const auto& [key, row] : db->get_accrued_rows().lifetime)
             if (key.currency == c)
@@ -118,9 +117,9 @@ TEST(reward_split, one_wallet_gets_everything) {
     EXPECT_EQ(
             h.current(),
             (state{.rows = {
-                           {{"{}"_format(std::get<eth::address>(wallet(1))), SESH_CURRENCY},
+                           {{"{}"_format(std::get<eth::address>(wallet(1))), SESH_INDEX},
                             uint128{160'000'000'000u}},
-                           {{"{}"_format(std::get<eth::address>(wallet(1))), FOLD_CURRENCY},
+                           {{"{}"_format(std::get<eth::address>(wallet(1))), FOLD_INDEX},
                             fold}}}));
 }
 
@@ -130,18 +129,18 @@ TEST(reward_split, below_the_minimum_is_carried) {
     const auto halves =
             weights({{wallet(1), REWARD_WEIGHT_WHOLE >> 1}, {wallet(2), REWARD_WEIGHT_WHOLE >> 1}});
     ASSERT_TRUE(h.add(400'000, halves));
-    EXPECT_EQ(h.db->pending_carry(SESH_CURRENCY), uint128{400'000u});
-    EXPECT_EQ(h.credited(SESH_CURRENCY), uint128{});
+    EXPECT_EQ(h.db->pending_carry(SESH_INDEX), uint128{400'000u});
+    EXPECT_EQ(h.credited(SESH_INDEX), uint128{});
     ASSERT_TRUE(h.add(400'000, halves));
-    EXPECT_EQ(h.db->pending_carry(SESH_CURRENCY), uint128{800'000u});
+    EXPECT_EQ(h.db->pending_carry(SESH_INDEX), uint128{800'000u});
     // 1,200,000 reaches the minimum: all of it is paid, half each
     ASSERT_TRUE(h.add(400'000, halves));
-    EXPECT_EQ(h.db->pending_carry(SESH_CURRENCY), uint128{});
-    EXPECT_EQ(h.credited(SESH_CURRENCY), uint128{1'200'000u});
+    EXPECT_EQ(h.db->pending_carry(SESH_INDEX), uint128{});
+    EXPECT_EQ(h.credited(SESH_INDEX), uint128{1'200'000u});
     // An odd amount leaves its rounding in the carry
     ASSERT_TRUE(h.add(1'000'001, halves));
-    EXPECT_EQ(h.db->pending_carry(SESH_CURRENCY), uint128{1u});
-    EXPECT_EQ(h.credited(SESH_CURRENCY), uint128{2'200'000u});
+    EXPECT_EQ(h.db->pending_carry(SESH_INDEX), uint128{1u});
+    EXPECT_EQ(h.credited(SESH_INDEX), uint128{2'200'000u});
 }
 
 TEST(reward_split, no_payable_nodes_carries_everything) {
@@ -152,16 +151,16 @@ TEST(reward_split, no_payable_nodes_carries_everything) {
         ASSERT_TRUE(h.add(7'000'000'000, weights({})));
         fold += emission(h.db->height, 100);
     }
-    EXPECT_EQ(h.db->pending_carry(SESH_CURRENCY), uint128{35'000'000'000u});
-    EXPECT_EQ(h.db->pending_carry(FOLD_CURRENCY), fold);
+    EXPECT_EQ(h.db->pending_carry(SESH_INDEX), uint128{35'000'000'000u});
+    EXPECT_EQ(h.db->pending_carry(FOLD_INDEX), fold);
     EXPECT_TRUE(h.current().rows.empty());
 
     ASSERT_TRUE(h.add(7'000'000'000, weights({{wallet(3), REWARD_WEIGHT_WHOLE}})));
     fold += emission(h.db->height, 100);
-    EXPECT_EQ(h.db->pending_carry(SESH_CURRENCY), uint128{});
-    EXPECT_EQ(h.db->pending_carry(FOLD_CURRENCY), uint128{});
-    EXPECT_EQ(h.credited(SESH_CURRENCY), uint128{42'000'000'000u});
-    EXPECT_EQ(h.credited(FOLD_CURRENCY), fold);
+    EXPECT_EQ(h.db->pending_carry(SESH_INDEX), uint128{});
+    EXPECT_EQ(h.db->pending_carry(FOLD_INDEX), uint128{});
+    EXPECT_EQ(h.credited(SESH_INDEX), uint128{42'000'000'000u});
+    EXPECT_EQ(h.credited(FOLD_INDEX), fold);
 }
 
 TEST(reward_split, base_emission_ends) {
@@ -176,8 +175,8 @@ TEST(reward_split, base_emission_ends) {
         fold += emission(h.db->height, 1000);
     }
     EXPECT_GT(fold, uint128{});
-    EXPECT_EQ(h.credited(FOLD_CURRENCY), fold);
-    EXPECT_EQ(h.db->pending_carry(FOLD_CURRENCY), uint128{});
+    EXPECT_EQ(h.credited(FOLD_INDEX), fold);
+    EXPECT_EQ(h.db->pending_carry(FOLD_INDEX), uint128{});
     EXPECT_EQ(emission(h.db->height, 1000), uint128{});
 }
 
@@ -259,18 +258,18 @@ TEST(reward_split, randomized_conservation_rewind_and_reload) {
     auto add_block = [&](uint64_t height) {
         const auto& in = inputs.at(height);
         const auto before = h.current();
-        const uint128 sesh_before = h.credited(SESH_CURRENCY),
-                      fold_before = h.credited(FOLD_CURRENCY);
-        const uint128 sesh_carry = h.db->pending_carry(SESH_CURRENCY);
-        const uint128 fold_carry = h.db->pending_carry(FOLD_CURRENCY);
+        const uint128 sesh_before = h.credited(SESH_INDEX),
+                      fold_before = h.credited(FOLD_INDEX);
+        const uint128 sesh_carry = h.db->pending_carry(SESH_INDEX);
+        const uint128 fold_carry = h.db->pending_carry(FOLD_INDEX);
         ASSERT_TRUE(h.add(in.reward, in.weights)) << height;
         ASSERT_EQ(h.db->height, height);
         ASSERT_EQ(
-                h.credited(SESH_CURRENCY) - sesh_before + h.db->pending_carry(SESH_CURRENCY),
+                h.credited(SESH_INDEX) - sesh_before + h.db->pending_carry(SESH_INDEX),
                 uint128{in.reward} + sesh_carry)
                 << height;
         ASSERT_EQ(
-                h.credited(FOLD_CURRENCY) - fold_before + h.db->pending_carry(FOLD_CURRENCY),
+                h.credited(FOLD_INDEX) - fold_before + h.db->pending_carry(FOLD_INDEX),
                 emission(height, H23) + fold_carry)
                 << height;
         const auto after = h.current();

@@ -116,9 +116,8 @@ inline constexpr uint64_t L2_REWARD_CONSENSUS_BLOCKS = 15;
 inline constexpr uint32_t L2_VOTE_FULL_SCORE = 2 * 3 * 2 * 5 * 7 * 2 * 3;
 
 // A reward currency's consensus index (see the `currencies` table): SESH is 0, FOLD 1.
-using currency_index = uint32_t;
-inline constexpr currency_index SESH_CURRENCY = 0;
-inline constexpr currency_index FOLD_CURRENCY = 1;
+inline constexpr uint32_t SESH_INDEX = 0;
+inline constexpr uint32_t FOLD_INDEX = 1;
 
 // For this many blocks from the first HF23 block (30 days), SESH reads as 0 whatever the pool
 // reports, and no pool rate vote for it is valid: a stop-gap against a vote bringing SESH rewards

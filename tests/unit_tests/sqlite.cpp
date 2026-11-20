@@ -172,7 +172,7 @@ PRAGMA user_version = 1;
   auto rows = rewardsDB.get_accrued_rows();
   EXPECT_TRUE(rows.oxen.empty());
   ASSERT_EQ(rows.lifetime.size(), 1);
-  EXPECT_EQ(rows.lifetime[0].first.currency, cryptonote::SESH_CURRENCY);
+  EXPECT_EQ(rows.lifetime[0].first.currency, cryptonote::SESH_INDEX);
   EXPECT_EQ(rows.lifetime[0].second.lifetime_rewards, oxen::uint128{42});
 }
 
@@ -242,14 +242,14 @@ TEST(SQLITE, RewardsV1Upgrade)
   const auto& [key, row] = rows.lifetime[0];
   using namespace crypto::literals;
   EXPECT_EQ(std::get<eth::address>(key.address), "0x0123456789012345678901234567890123456789"_eth);
-  EXPECT_EQ(key.currency, cryptonote::SESH_CURRENCY);
+  EXPECT_EQ(key.currency, cryptonote::SESH_INDEX);
   EXPECT_EQ(row, (cryptonote::lifetime_row{.lifetime_locked_stakes = 300,
                                             .lifetime_unlocked_stakes = 100,
                                             .lifetime_liquidated_stakes = 0,
                                             .lifetime_rewards = 50}));
   auto delayed = rewardsDB.get_delayed_payments();
   ASSERT_EQ(delayed.size(), 1);
-  EXPECT_EQ(delayed[0].currency, cryptonote::SESH_CURRENCY);
+  EXPECT_EQ(delayed[0].currency, cryptonote::SESH_INDEX);
   EXPECT_EQ(delayed[0].amount, 200u);
   EXPECT_EQ(delayed[0].liquidation, 20u);
 
@@ -364,50 +364,50 @@ std::map<int64_t, std::string> stored_carries(session::sqlite::Database& sql, in
 // (in memory, and in a snapshot), and a rewind or a load from a snapshot restores it.
 TEST(SQLITE, RewardsCarry)
 {
-  using cryptonote::FOLD_CURRENCY;
-  using cryptonote::SESH_CURRENCY;
+  using cryptonote::FOLD_INDEX;
+  using cryptonote::SESH_INDEX;
   session::sqlite::Database sql{":memory:"};
   std::optional<carry_rewards> rewardsDB;
   rewardsDB.emplace(cryptonote::network_type::FAKECHAIN, sql);
   const oxen::uint128 big{3u, 7u};  // 3*2^64 + 7
 
-  EXPECT_EQ(rewardsDB->pending_carry(FOLD_CURRENCY), oxen::uint128{});
-  rewardsDB->set_pending_carry(FOLD_CURRENCY, big);
-  rewardsDB->set_pending_carry(SESH_CURRENCY, oxen::uint128{5u});
-  EXPECT_EQ(rewardsDB->pending_carry(FOLD_CURRENCY), big);
+  EXPECT_EQ(rewardsDB->pending_carry(FOLD_INDEX), oxen::uint128{});
+  rewardsDB->set_pending_carry(FOLD_INDEX, big);
+  rewardsDB->set_pending_carry(SESH_INDEX, oxen::uint128{5u});
+  EXPECT_EQ(rewardsDB->pending_carry(FOLD_INDEX), big);
   rewardsDB->publish_block();  // 1
-  EXPECT_EQ(rewardsDB->pending_carry(SESH_CURRENCY), oxen::uint128{5u});
-  rewardsDB->set_pending_carry(SESH_CURRENCY, oxen::uint128{});
+  EXPECT_EQ(rewardsDB->pending_carry(SESH_INDEX), oxen::uint128{5u});
+  rewardsDB->set_pending_carry(SESH_INDEX, oxen::uint128{});
   rewardsDB->publish_block();  // 2
-  EXPECT_EQ(rewardsDB->pending_carry(SESH_CURRENCY), oxen::uint128{});
-  EXPECT_EQ(rewardsDB->pending_carry(FOLD_CURRENCY), big);
+  EXPECT_EQ(rewardsDB->pending_carry(SESH_INDEX), oxen::uint128{});
+  EXPECT_EQ(rewardsDB->pending_carry(FOLD_INDEX), big);
 
   while (rewardsDB->height < 60)
     rewardsDB->publish_block();
   EXPECT_EQ(stored_carries(sql, 60), (std::map<int64_t, std::string>{{1, "030000000000000007"}}));
 
   // A rewind within the in-memory heights
-  rewardsDB->set_pending_carry(SESH_CURRENCY, oxen::uint128{9u});
+  rewardsDB->set_pending_carry(SESH_INDEX, oxen::uint128{9u});
   rewardsDB->publish_block();  // 61
-  EXPECT_EQ(rewardsDB->pending_carry(SESH_CURRENCY), oxen::uint128{9u});
+  EXPECT_EQ(rewardsDB->pending_carry(SESH_INDEX), oxen::uint128{9u});
   rewardsDB->blockchain_detached(60);
-  EXPECT_EQ(rewardsDB->pending_carry(SESH_CURRENCY), oxen::uint128{});
-  EXPECT_EQ(rewardsDB->pending_carry(FOLD_CURRENCY), big);
+  EXPECT_EQ(rewardsDB->pending_carry(SESH_INDEX), oxen::uint128{});
+  EXPECT_EQ(rewardsDB->pending_carry(FOLD_INDEX), big);
 
   // Further back than the in-memory heights, from the stored snapshot
-  rewardsDB->set_pending_carry(FOLD_CURRENCY, oxen::uint128{});
+  rewardsDB->set_pending_carry(FOLD_INDEX, oxen::uint128{});
   while (rewardsDB->height < 100)
     rewardsDB->publish_block();
-  EXPECT_EQ(rewardsDB->pending_carry(FOLD_CURRENCY), oxen::uint128{});
+  EXPECT_EQ(rewardsDB->pending_carry(FOLD_INDEX), oxen::uint128{});
   ASSERT_TRUE(rewardsDB->can_restore(60));
   rewardsDB->blockchain_detached(60);
-  EXPECT_EQ(rewardsDB->pending_carry(FOLD_CURRENCY), big);
+  EXPECT_EQ(rewardsDB->pending_carry(FOLD_INDEX), big);
 
   // And on opening the database again
   rewardsDB.emplace(cryptonote::network_type::FAKECHAIN, sql);
   EXPECT_EQ(rewardsDB->height, 60);
-  EXPECT_EQ(rewardsDB->pending_carry(FOLD_CURRENCY), big);
-  EXPECT_EQ(rewardsDB->pending_carry(SESH_CURRENCY), oxen::uint128{});
+  EXPECT_EQ(rewardsDB->pending_carry(FOLD_INDEX), big);
+  EXPECT_EQ(rewardsDB->pending_carry(SESH_INDEX), oxen::uint128{});
   rewardsDB.reset();
 
   // A stored zero carry isn't how a zero carry is stored
@@ -455,7 +455,7 @@ std::vector<int64_t> snapshot_heights(session::sqlite::Database& sql) {
 
 // Publishes the next block (before HF23), whose split credits its own height in SESH.
 void publish_crediting_height(record_rewards& r) {
-  r.set_pending_credited(cryptonote::SESH_CURRENCY, r.height + 1);
+  r.set_pending_credited(cryptonote::SESH_INDEX, r.height + 1);
   r.publish_block();
 }
 }  // namespace
@@ -465,8 +465,8 @@ void publish_crediting_height(record_rewards& r) {
 // at HF21 (where they are milli-atomic).  From HF23 every currency has one, zeros included.
 TEST(SQLITE, RewardsBlockRecordEras)
 {
-  using cryptonote::FOLD_CURRENCY;
-  using cryptonote::SESH_CURRENCY;
+  using cryptonote::FOLD_INDEX;
+  using cryptonote::SESH_INDEX;
   using cryptonote::hf;
   test::fakechain_forks forks{record_forks(true)};
   session::sqlite::Database sql{":memory:"};
@@ -487,9 +487,9 @@ TEST(SQLITE, RewardsBlockRecordEras)
   pay[b].amount = cryptonote::reward_money::from_intermediate(1'700);
   const auto credited21 = r.add_sn_rewards(hf::hf21_eth, pay);
   EXPECT_EQ(credited21, oxen::uint128{3u});
-  r.set_pending_credited(SESH_CURRENCY, credited21);
+  r.set_pending_credited(SESH_INDEX, credited21);
   r.publish_block();  // 10
-  EXPECT_EQ(r.block_record(10), (block_record{{SESH_CURRENCY, 3u, 0u}}));
+  EXPECT_EQ(r.block_record(10), (block_record{{SESH_INDEX, 3u, 0u}}));
 
   // A block whose split credits nothing has a record of nothing, as do credits from outside the
   // split (such as the HF21 transition's)
@@ -497,7 +497,7 @@ TEST(SQLITE, RewardsBlockRecordEras)
   pay[a].amount = cryptonote::reward_money::from_coin(100);
   r.add_sn_rewards(hf::hf21_eth, pay);
   r.publish_block();  // 11
-  EXPECT_EQ(r.block_record(11), (block_record{{SESH_CURRENCY, 0u, 0u}}));
+  EXPECT_EQ(r.block_record(11), (block_record{{SESH_INDEX, 0u, 0u}}));
 
   // HF22: atomic credits
   while (r.height < 19)
@@ -505,12 +505,12 @@ TEST(SQLITE, RewardsBlockRecordEras)
   pay.clear();
   pay[a].amount = cryptonote::reward_money::from_coin(7);
   pay[b].amount = cryptonote::reward_money::from_coin(5);
-  r.set_pending_credited(SESH_CURRENCY, r.add_sn_rewards(hf::hf22_eth_fixup, pay));
+  r.set_pending_credited(SESH_INDEX, r.add_sn_rewards(hf::hf22_eth_fixup, pay));
   r.publish_block();  // 20
-  EXPECT_EQ(r.block_record(20), (block_record{{SESH_CURRENCY, 12u, 0u}}));
+  EXPECT_EQ(r.block_record(20), (block_record{{SESH_INDEX, 12u, 0u}}));
   // FOLD, a currency throughout, has no part in a block before HF23
   EXPECT_EQ(sql.conn().prepared_get<int>("SELECT COUNT(*) FROM rewards_block WHERE currency = ?",
-                                         static_cast<int>(FOLD_CURRENCY)), 0);
+                                         static_cast<int>(FOLD_INDEX)), 0);
 
   // HF23: split_rewards' credits, a third of each currency's amount to each of a and b, the rest
   // (and the roundings) carried
@@ -519,27 +519,27 @@ TEST(SQLITE, RewardsBlockRecordEras)
   const cryptonote::reward_weights weights{{a, cryptonote::REWARD_WEIGHT_WHOLE / 3u},
                                            {b, cryptonote::REWARD_WEIGHT_WHOLE / 3u}};
   const std::vector<oxen::uint128> payouts{oxen::uint128{3'000'000'000u}};
-  auto lifetime_rewards = [&](cryptonote::currency_index c) {
+  auto lifetime_rewards = [&](uint32_t c) {
     oxen::uint128 total;
     for (const auto& addr : {a, b})
       total += r.currency_wallet_infos(addr).second[c].lifetime_rewards;
     return total;
   };
-  block_record previous{{SESH_CURRENCY, 0u, 0u}, {FOLD_CURRENCY, 0u, 0u}};
+  block_record previous{{SESH_INDEX, 0u, 0u}, {FOLD_INDEX, 0u, 0u}};
   for (uint64_t h = 30; h <= 31; h++) {
-    const oxen::uint128 rewards_before[2]{lifetime_rewards(SESH_CURRENCY), lifetime_rewards(FOLD_CURRENCY)};
+    const oxen::uint128 rewards_before[2]{lifetime_rewards(SESH_INDEX), lifetime_rewards(FOLD_INDEX)};
     r.split_rewards(h, payouts, weights);
     r.publish_block();
     auto record = r.block_record(h);
     ASSERT_TRUE(record);
     ASSERT_EQ(record->size(), 2u);
-    for (cryptonote::currency_index c : {SESH_CURRENCY, FOLD_CURRENCY}) {
+    for (uint32_t c : {SESH_INDEX, FOLD_INDEX}) {
       const auto& rec = (*record)[c];
       EXPECT_EQ(rec.currency, c);
       EXPECT_GT(rec.credited, oxen::uint128{});
       EXPECT_EQ(rec.credited, lifetime_rewards(c) - rewards_before[c]);
-      const oxen::uint128 fixed = c == FOLD_CURRENCY ? oxen::fold_base_emission(h - 30) : oxen::uint128{};
-      const oxen::uint128 payout = c == SESH_CURRENCY ? payouts[0] : oxen::uint128{};
+      const oxen::uint128 fixed = c == FOLD_INDEX ? oxen::fold_base_emission(h - 30) : oxen::uint128{};
+      const oxen::uint128 payout = c == SESH_INDEX ? payouts[0] : oxen::uint128{};
       EXPECT_EQ(rec.credited, payout + fixed + previous[c].carried - rec.carried) << "currency " << static_cast<int>(c);
     }
     previous = *record;
@@ -548,8 +548,8 @@ TEST(SQLITE, RewardsBlockRecordEras)
   // A block that pays nothing still has every currency's record, its carry unchanged
   r.publish_block();  // 32
   EXPECT_EQ(r.block_record(32),
-            (block_record{{SESH_CURRENCY, 0u, previous[SESH_CURRENCY].carried},
-                          {FOLD_CURRENCY, 0u, previous[FOLD_CURRENCY].carried}}));
+            (block_record{{SESH_INDEX, 0u, previous[SESH_INDEX].carried},
+                          {FOLD_INDEX, 0u, previous[FOLD_INDEX].carried}}));
   EXPECT_EQ(record_rows(sql), 20 + 3 * 2);
 }
 
@@ -558,7 +558,7 @@ TEST(SQLITE, RewardsBlockRecordEras)
 // snapshot are kept, until a rewind takes them, or a start without it.
 TEST(SQLITE, RewardsBlockRecordHistory)
 {
-  using cryptonote::SESH_CURRENCY;
+  using cryptonote::SESH_INDEX;
   test::fakechain_forks forks{record_forks(false)};
   {
     session::sqlite::Database sql{":memory:"};
@@ -568,15 +568,15 @@ TEST(SQLITE, RewardsBlockRecordHistory)
       publish_crediting_height(*r);
     EXPECT_EQ(record_rows(sql), 0);
     EXPECT_EQ(snapshot_heights(sql), (std::vector<int64_t>{60, 120, 180}));
-    EXPECT_EQ(r->block_record(200), (block_record{{SESH_CURRENCY, 200u, 0u}}));
-    EXPECT_EQ(r->block_record(193), (block_record{{SESH_CURRENCY, 193u, 0u}}));
+    EXPECT_EQ(r->block_record(200), (block_record{{SESH_INDEX, 200u, 0u}}));
+    EXPECT_EQ(r->block_record(193), (block_record{{SESH_INDEX, 193u, 0u}}));
     EXPECT_FALSE(r->block_record(192));
 
     // Restored from a snapshot, which has the carry but not what its own block credited
     r->blockchain_detached(180);
     EXPECT_FALSE(r->block_record(180));
     publish_crediting_height(*r);
-    EXPECT_EQ(r->block_record(181), (block_record{{SESH_CURRENCY, 181u, 0u}}));
+    EXPECT_EQ(r->block_record(181), (block_record{{SESH_INDEX, 181u, 0u}}));
 
     r.emplace(cryptonote::network_type::FAKECHAIN, sql);
     EXPECT_EQ(r->height, 180);
@@ -592,8 +592,8 @@ TEST(SQLITE, RewardsBlockRecordHistory)
   EXPECT_EQ(record_rows(sql), 400 - 9);
   EXPECT_EQ(snapshot_heights(sql), (std::vector<int64_t>{60, 120, 180, 240, 300, 360}));
   EXPECT_FALSE(r->block_record(9));
-  EXPECT_EQ(r->block_record(10), (block_record{{SESH_CURRENCY, 10u, 0u}}));
-  EXPECT_EQ(r->block_record(250), (block_record{{SESH_CURRENCY, 250u, 0u}}));
+  EXPECT_EQ(r->block_record(10), (block_record{{SESH_INDEX, 10u, 0u}}));
+  EXPECT_EQ(r->block_record(250), (block_record{{SESH_INDEX, 250u, 0u}}));
 
   // A rewind deletes the records above where it goes to, within memory or to a snapshot
   r->blockchain_detached(395);
@@ -602,12 +602,12 @@ TEST(SQLITE, RewardsBlockRecordHistory)
   r->blockchain_detached(240);
   EXPECT_EQ(record_rows(sql), 240 - 9);
   EXPECT_EQ(snapshot_heights(sql), (std::vector<int64_t>{60, 120, 180, 240}));
-  EXPECT_EQ(r->block_record(240), (block_record{{SESH_CURRENCY, 240u, 0u}}));
+  EXPECT_EQ(r->block_record(240), (block_record{{SESH_INDEX, 240u, 0u}}));
   EXPECT_FALSE(r->block_record(241));
 
   r.emplace(cryptonote::network_type::FAKECHAIN, sql);
   r->full_history = true;
-  EXPECT_EQ(r->block_record(240), (block_record{{SESH_CURRENCY, 240u, 0u}}));
+  EXPECT_EQ(r->block_record(240), (block_record{{SESH_INDEX, 240u, 0u}}));
 
   // Run without it, the stored history goes at the next snapshot
   r->full_history = false;
@@ -616,7 +616,7 @@ TEST(SQLITE, RewardsBlockRecordHistory)
   EXPECT_EQ(record_rows(sql), 0);
   EXPECT_EQ(snapshot_heights(sql), (std::vector<int64_t>{180, 240, 300}));
   EXPECT_FALSE(r->block_record(240));
-  EXPECT_EQ(r->block_record(300), (block_record{{SESH_CURRENCY, 300u, 0u}}));
+  EXPECT_EQ(r->block_record(300), (block_record{{SESH_INDEX, 300u, 0u}}));
 }
 
 // The fixup's checksum at the hard-coded snapshot's height is that of the hard-coded snapshot.
@@ -913,7 +913,7 @@ TEST(SQLITE, RewardsLifetimeValuesStopAtZero)
   test::RewardsDBTest rewardsDB(cryptonote::network_type::FAKECHAIN, ":memory:");
   const eth::address addr{};
   cryptonote::stake_returns returns;
-  auto& r = returns[{addr, cryptonote::SESH_CURRENCY}];
+  auto& r = returns[{addr, cryptonote::SESH_INDEX}];
   r.amount = 5;
   r.liquidation = 2;
   rewardsDB.add_stake_returns(returns);
@@ -942,13 +942,13 @@ TEST(SQLITE, RewardsLifetimeValuesStopAtZero)
 // rows and the (SESH) wallet info of the same address are untouched.
 TEST(SQLITE, RewardsStakesInTheirCurrency)
 {
-  using cryptonote::FOLD_CURRENCY;
-  using cryptonote::SESH_CURRENCY;
+  using cryptonote::FOLD_INDEX;
+  using cryptonote::SESH_INDEX;
   test::RewardsDBTest rewardsDB(cryptonote::network_type::FAKECHAIN, ":memory:");
   const auto fold = tools::make_from_hex_guts<eth::address>(
           cryptonote::get_config(cryptonote::network_type::FAKECHAIN).ETHEREUM_FOLD_TOKEN);
-  ASSERT_EQ(rewardsDB.stake_currency(fold), FOLD_CURRENCY);
-  ASSERT_EQ(rewardsDB.stake_currency(eth::address{}), SESH_CURRENCY);
+  ASSERT_EQ(rewardsDB.stake_currency(fold), FOLD_INDEX);
+  ASSERT_EQ(rewardsDB.stake_currency(eth::address{}), SESH_INDEX);
   eth::address unknown{};
   unknown.data_[0] = 0x99;
   EXPECT_THROW(rewardsDB.stake_currency(unknown), std::logic_error);
@@ -956,7 +956,7 @@ TEST(SQLITE, RewardsStakesInTheirCurrency)
   eth::address addr{};
   addr.data_[0] = 0x42;
   const oxen::uint128 e18 = 1'000'000'000'000'000'000u;
-  auto row = [&](cryptonote::currency_index c) -> std::optional<cryptonote::lifetime_row> {
+  auto row = [&](uint32_t c) -> std::optional<cryptonote::lifetime_row> {
     for (const auto& [key, r] : rewardsDB.get_accrued_rows().lifetime)
       if (key == cryptonote::lifetime_key{addr, c})
         return r;
@@ -968,10 +968,10 @@ TEST(SQLITE, RewardsStakesInTheirCurrency)
   locked.locked_stakes.push_back({.addr = addr, .amount = 7'000'000'000u});
   rewardsDB.submit_stakes_metadata(locked);
   rewardsDB.publish_block();
-  ASSERT_TRUE(row(FOLD_CURRENCY));
-  EXPECT_EQ(row(FOLD_CURRENCY)->lifetime_locked_stakes, e18 * 25'000u);
-  ASSERT_TRUE(row(SESH_CURRENCY));
-  EXPECT_EQ(row(SESH_CURRENCY)->lifetime_locked_stakes, 7'000'000'000u);
+  ASSERT_TRUE(row(FOLD_INDEX));
+  EXPECT_EQ(row(FOLD_INDEX)->lifetime_locked_stakes, e18 * 25'000u);
+  ASSERT_TRUE(row(SESH_INDEX));
+  EXPECT_EQ(row(SESH_INDEX)->lifetime_locked_stakes, 7'000'000'000u);
   // The wallet info is of SESH alone, and so never sees the FOLD amounts
   auto info = rewardsDB.get_accrued_rewards(addr);
   EXPECT_TRUE(info.found);
@@ -981,8 +981,8 @@ TEST(SQLITE, RewardsStakesInTheirCurrency)
   purged.purged_stakes.push_back({.addr = addr, .staking_token = fold, .amount = e18 * 5'000u});
   rewardsDB.submit_stakes_metadata(purged);
   rewardsDB.publish_block();
-  EXPECT_EQ(row(FOLD_CURRENCY)->lifetime_locked_stakes, e18 * 20'000u);
-  EXPECT_EQ(row(SESH_CURRENCY)->lifetime_locked_stakes, 7'000'000'000u);
+  EXPECT_EQ(row(FOLD_INDEX)->lifetime_locked_stakes, e18 * 20'000u);
+  EXPECT_EQ(row(SESH_INDEX)->lifetime_locked_stakes, 7'000'000'000u);
 
   // The FOLD stake's exit, with a liquidation, waits as a FOLD delayed payment
   const oxen::uint128 slash = e18 * 1'234u + 5u;
@@ -999,7 +999,7 @@ TEST(SQLITE, RewardsStakesInTheirCurrency)
   rewardsDB.publish_block();
   auto delayed = rewardsDB.get_delayed_payments(addr);
   ASSERT_EQ(delayed.size(), 1);
-  EXPECT_EQ(delayed[0].currency, FOLD_CURRENCY);
+  EXPECT_EQ(delayed[0].currency, FOLD_INDEX);
   EXPECT_EQ(delayed[0].amount, e18 * 20'000u);
   EXPECT_EQ(delayed[0].liquidation, slash);
   EXPECT_EQ(rewardsDB.get_accrued_rewards(addr).timelocked_stakes, cryptonote::reward_money{});
@@ -1007,13 +1007,13 @@ TEST(SQLITE, RewardsStakesInTheirCurrency)
   // Its payout returns it to the FOLD row, less the liquidation, which is liquidated there
   auto due = rewardsDB.delayed_payments_due(100);
   ASSERT_EQ(due.size(), 1);
-  EXPECT_EQ(due.begin()->first, (cryptonote::lifetime_key{addr, FOLD_CURRENCY}));
+  EXPECT_EQ(due.begin()->first, (cryptonote::lifetime_key{addr, FOLD_INDEX}));
   rewardsDB.add_stake_returns(due);
   rewardsDB.publish_block();
-  EXPECT_EQ(row(FOLD_CURRENCY)->lifetime_unlocked_stakes, e18 * 20'000u - slash);
-  EXPECT_EQ(row(FOLD_CURRENCY)->lifetime_liquidated_stakes, slash);
-  EXPECT_EQ(row(SESH_CURRENCY)->lifetime_unlocked_stakes, 0u);
-  EXPECT_EQ(row(SESH_CURRENCY)->lifetime_liquidated_stakes, 0u);
+  EXPECT_EQ(row(FOLD_INDEX)->lifetime_unlocked_stakes, e18 * 20'000u - slash);
+  EXPECT_EQ(row(FOLD_INDEX)->lifetime_liquidated_stakes, slash);
+  EXPECT_EQ(row(SESH_INDEX)->lifetime_unlocked_stakes, 0u);
+  EXPECT_EQ(row(SESH_INDEX)->lifetime_liquidated_stakes, 0u);
   EXPECT_EQ(rewardsDB.get_accrued_rewards(addr).amount, cryptonote::reward_money{});
 }
 
@@ -1022,8 +1022,8 @@ TEST(SQLITE, RewardsStakesInTheirCurrency)
 // SESH's).
 TEST(SQLITE, RewardsClaimBalances)
 {
-  using cryptonote::FOLD_CURRENCY;
-  using cryptonote::SESH_CURRENCY;
+  using cryptonote::FOLD_INDEX;
+  using cryptonote::SESH_INDEX;
   test::RewardsDBTest rewardsDB(cryptonote::network_type::FAKECHAIN, ":memory:");
   const auto& netconf = cryptonote::get_config(cryptonote::network_type::FAKECHAIN);
   const auto sesh = tools::make_from_hex_guts<eth::address>(netconf.ETHEREUM_SESH_TOKEN);
@@ -1039,8 +1039,8 @@ TEST(SQLITE, RewardsClaimBalances)
   rewards[a].amount = cryptonote::reward_money::from_coin(70);
   rewardsDB.add_sn_rewards(cryptonote::hf::hf22_eth_fixup, rewards);
   cryptonote::stake_returns returns;
-  returns[{a, SESH_CURRENCY}].amount = 30;
-  returns[{a, FOLD_CURRENCY}] = {.amount = e18 * 5u, .liquidation = 7u};
+  returns[{a, SESH_INDEX}].amount = 30;
+  returns[{a, FOLD_INDEX}] = {.amount = e18 * 5u, .liquidation = 7u};
   rewardsDB.add_stake_returns(returns);
   // Locked stakes alone are nothing to claim
   service_nodes::block_add_result locked{};
@@ -1063,8 +1063,8 @@ TEST(SQLITE, RewardsClaimBalances)
 // wallet_info.
 TEST(SQLITE, RewardsCurrencyWalletInfos)
 {
-  using cryptonote::FOLD_CURRENCY;
-  using cryptonote::SESH_CURRENCY;
+  using cryptonote::FOLD_INDEX;
+  using cryptonote::SESH_INDEX;
   // At HF22 throughout, where rewards are atomic (before it, milli-atomic)
   test::fakechain_forks forks{{{cryptonote::hf::hf22_eth_fixup, 0, 0, 0}}};
   test::RewardsDBTest rewardsDB(cryptonote::network_type::FAKECHAIN, ":memory:");
@@ -1085,7 +1085,7 @@ TEST(SQLITE, RewardsCurrencyWalletInfos)
   rewards[a].amount = cryptonote::reward_money::from_coin(70);
   rewardsDB.add_sn_rewards(cryptonote::hf::hf22_eth_fixup, rewards);
   cryptonote::stake_returns returns;
-  returns[{a, FOLD_CURRENCY}] = {.amount = e18 * 5'000u, .liquidation = 3u};
+  returns[{a, FOLD_INDEX}] = {.amount = e18 * 5'000u, .liquidation = 3u};
   rewardsDB.add_stake_returns(returns);
   std::vector<service_nodes::delayed_stake> exits(1);
   exits[0].stake = {.addr = a, .staking_token = fold, .amount = e18 * 20'000u,
@@ -1101,8 +1101,8 @@ TEST(SQLITE, RewardsCurrencyWalletInfos)
   auto infos = rewardsDB.currency_wallet_infos(a, rewardsDB.height);
   ASSERT_TRUE(infos);
   ASSERT_EQ(infos->size(), 2u);
-  const auto& s = (*infos)[SESH_CURRENCY];
-  const auto& f = (*infos)[FOLD_CURRENCY];
+  const auto& s = (*infos)[SESH_INDEX];
+  const auto& f = (*infos)[FOLD_INDEX];
   EXPECT_EQ(s.token, sesh);
   EXPECT_EQ(s.claimable, 70u);
   EXPECT_EQ(s.lifetime_locked_stakes, 20'000'000'000'000u);
@@ -1125,13 +1125,13 @@ TEST(SQLITE, RewardsCurrencyWalletInfos)
   // A currency it has nothing in is all zeros
   auto infos_b = rewardsDB.currency_wallet_infos(b, rewardsDB.height);
   ASSERT_TRUE(infos_b);
-  EXPECT_EQ((*infos_b)[SESH_CURRENCY].claimable, 5u);
-  EXPECT_EQ((*infos_b)[FOLD_CURRENCY],
-            (cryptonote::RewardsDB::currency_wallet_info{.currency = FOLD_CURRENCY, .token = fold}));
+  EXPECT_EQ((*infos_b)[SESH_INDEX].claimable, 5u);
+  EXPECT_EQ((*infos_b)[FOLD_INDEX],
+            (cryptonote::RewardsDB::currency_wallet_info{.currency = FOLD_INDEX, .token = fold}));
 
   EXPECT_TRUE(s.found);
   EXPECT_TRUE(f.found);
-  EXPECT_TRUE((*infos_b)[SESH_CURRENCY].found);
+  EXPECT_TRUE((*infos_b)[SESH_INDEX].found);
 
   auto [h, current] = rewardsDB.currency_wallet_infos(a);
   EXPECT_EQ(h, rewardsDB.height);
@@ -1160,8 +1160,8 @@ TEST(SQLITE, RewardsCurrencyWalletInfosBeforeHF22)
   rewardsDB.publish_block();
   auto infos = rewardsDB.currency_wallet_infos(a, rewardsDB.height);
   ASSERT_TRUE(infos);
-  EXPECT_EQ((*infos)[cryptonote::SESH_CURRENCY].lifetime_rewards, 70u);
-  EXPECT_EQ((*infos)[cryptonote::SESH_CURRENCY].claimable,
+  EXPECT_EQ((*infos)[cryptonote::SESH_INDEX].lifetime_rewards, 70u);
+  EXPECT_EQ((*infos)[cryptonote::SESH_INDEX].claimable,
             rewardsDB.get_accrued_rewards(a).amount.to_coin());
 }
 

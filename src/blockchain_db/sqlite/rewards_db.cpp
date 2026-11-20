@@ -195,7 +195,7 @@ static oxen::uint128 nonnegative_amount(
         int64_t amount,
         std::string_view what,
         const rewards_address& addr,
-        currency_index currency,
+        uint32_t currency,
         network_type nettype) {
     if (amount >= 0)
         return static_cast<uint64_t>(amount);
@@ -422,7 +422,7 @@ static std::optional<int64_t> snapshot_checksum(Connection& conn, int64_t height
                  "SELECT lifetime_unlocked_stakes, lifetime_rewards FROM rewards_snapshots"
                  " WHERE height = ? AND currency = ?",
                  height,
-                 SESH_CURRENCY)) {
+                 SESH_INDEX)) {
         constexpr auto table = "rewards_snapshots"sv;
         auto unlocked = stored_amount(unlocked_blob, table, "lifetime_unlocked_stakes");
         if (pre_hf22)
@@ -501,9 +501,9 @@ static void create_schema(Connection& conn, network_type nettype) {
     conn.prepared_exec(
             "INSERT INTO currencies (id, address, height) VALUES (?, ?, 0), (?, ?, 0)"
             " ON CONFLICT (id) DO NOTHING",
-            SESH_CURRENCY,
+            SESH_INDEX,
             span_guts(tools::make_from_hex_guts<eth::address>(netconf.ETHEREUM_SESH_TOKEN)),
-            FOLD_CURRENCY,
+            FOLD_INDEX,
             span_guts(tools::make_from_hex_guts<eth::address>(netconf.ETHEREUM_FOLD_TOKEN)));
 
     conn.prepared_exec(
@@ -1035,7 +1035,7 @@ static void migrate_v1_tables(Connection& conn, network_type nettype) {
                     " lifetime_rewards) VALUES (?, ?, ?, ?, ?, ?, ?)",
                     h,
                     address_id(conn, addr),
-                    SESH_CURRENCY,
+                    SESH_INDEX,
                     oxen::to_be_minimal(from_v1_int(locked, table, "lifetime_locked_stakes"))
                             .span(),
                     oxen::to_be_minimal(from_v1_int(unlocked, table, "lifetime_unlocked_stakes"))
@@ -1058,7 +1058,7 @@ static void migrate_v1_tables(Connection& conn, network_type nettype) {
                 " payout_height, height, block_height, block_tx_index, contributor_index)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 address_id(conn, addr),
-                SESH_CURRENCY,
+                SESH_INDEX,
                 oxen::to_be_minimal(from_v1_int(amount, table, "amount")).span(),
                 oxen::to_be_minimal(from_v1_int(liquidation, table, "liquidation_amount")).span(),
                 payout_h,
@@ -1125,7 +1125,7 @@ void RewardsDB::load_stored(Connection& conn, uint64_t new_height) {
                  as_i64(new_height))) {
         constexpr auto table = "rewards_snapshots"sv;
         lifetime_loaded.emplace_back(
-                lifetime_key{address_from_blob(addr), static_cast<currency_index>(currency)},
+                lifetime_key{address_from_blob(addr), static_cast<uint32_t>(currency)},
                 lifetime_row{
                         .lifetime_locked_stakes =
                                 stored_amount(locked, table, "lifetime_locked_stakes"),
@@ -1158,7 +1158,7 @@ void RewardsDB::load_stored(Connection& conn, uint64_t new_height) {
             throw std::runtime_error{
                     "Invalid stored carry of currency {} at height {}: a zero carry has no row"_format(
                             currency, new_height)};
-        carry_loaded.emplace_back(static_cast<currency_index>(currency), value);
+        carry_loaded.emplace_back(static_cast<uint32_t>(currency), value);
     }
 
     std::vector<delayed_payment> pending_payments;
@@ -1181,7 +1181,7 @@ void RewardsDB::load_stored(Connection& conn, uint64_t new_height) {
         constexpr auto table = "delayed_payments"sv;
         pending_payments.push_back(
                 {.addr = addr,
-                 .currency = static_cast<currency_index>(currency),
+                 .currency = static_cast<uint32_t>(currency),
                  .amount = stored_amount(amount, table, "amount"),
                  .liquidation = stored_amount(liquidation, table, "liquidation_amount"),
                  .payout_height = as_u64(payout_h),
@@ -1300,7 +1300,7 @@ std::vector<RewardsDB::block_reward_record> RewardsDB::record_in_memory(uint64_t
                                ? static_cast<size_t>(std::ranges::count_if(
                                          currencies, [h](const auto& c) { return c.height <= h; }))
                                : 1;
-    for (currency_index c = 0; c < count; c++)
+    for (uint32_t c = 0; c < count; c++)
         record.push_back(
                 {.currency = c,
                  .credited = credits.lookup(c, h).row.value_or(oxen::uint128{}),
@@ -1326,7 +1326,7 @@ std::optional<std::vector<RewardsDB::block_reward_record>> RewardsDB::block_reco
                  " ORDER BY currency",
                  as_i64(h)))
         record.push_back(
-                {.currency = static_cast<currency_index>(currency),
+                {.currency = static_cast<uint32_t>(currency),
                  .credited = stored_amount(credited_blob, "rewards_block", "credited"),
                  .carried = stored_amount(carried_blob, "rewards_block", "carried")});
     if (record.empty())
@@ -1373,7 +1373,7 @@ std::optional<oxen_row> RewardsDB::pending_lookup(const rewards_address& addr) c
 }
 
 RewardsDB::address_rows RewardsDB::pending_rows(const rewards_address& addr) const {
-    return {pending_lookup(lifetime_key{addr, SESH_CURRENCY}), pending_lookup(addr)};
+    return {pending_lookup(lifetime_key{addr, SESH_INDEX}), pending_lookup(addr)};
 }
 
 lifetime_row& RewardsDB::pending_row(const lifetime_key& key) {
@@ -1398,14 +1398,14 @@ oxen_row& RewardsDB::pending_row(const rewards_address& addr, int32_t payout_off
     return *it->second;
 }
 
-oxen::uint128 RewardsDB::pending_carry(currency_index currency) const {
+oxen::uint128 RewardsDB::pending_carry(uint32_t currency) const {
     if (pending)
         if (auto it = pending->carry.find(currency); it != pending->carry.end())
             return it->second.value_or(oxen::uint128{});
     return current_row(carry, currency, height).value_or(oxen::uint128{});
 }
 
-void RewardsDB::set_pending_carry(currency_index currency, const oxen::uint128& amount) {
+void RewardsDB::set_pending_carry(uint32_t currency, const oxen::uint128& amount) {
     if (!pending)
         pending.emplace();
     auto& change = pending->carry[currency];
@@ -1415,7 +1415,7 @@ void RewardsDB::set_pending_carry(currency_index currency, const oxen::uint128& 
         change = amount;
 }
 
-void RewardsDB::set_pending_credited(currency_index currency, const oxen::uint128& amount) {
+void RewardsDB::set_pending_credited(uint32_t currency, const oxen::uint128& amount) {
     if (!pending)
         pending.emplace();
     pending->credited[currency] = amount;
@@ -1486,7 +1486,7 @@ RewardsDB::wallet_info RewardsDB::make_wallet_info(
     // NOTE: Delayed payments is only supported on ETH addresses
     if (const auto* eth_addr = std::get_if<eth::address>(&addr)) {
         for (const auto& d : delayed) {
-            if (d.addr != *eth_addr || d.currency != SESH_CURRENCY || d.height > at_height ||
+            if (d.addr != *eth_addr || d.currency != SESH_INDEX || d.height > at_height ||
                 d.payout_height <= at_height)
                 continue;
             if (d.amount >= d.liquidation)
@@ -1522,7 +1522,7 @@ oxen::uint128 RewardsDB::add_sn_rewards(hf hf_version, const block_payments& pay
                 amount);
 
         if (hf_version >= hf::hf21_eth) {
-            const lifetime_key key{vaddr, SESH_CURRENCY};
+            const lifetime_key key{vaddr, SESH_INDEX};
             const auto reward = nonnegative_amount(
                     amount.to_db_amount(hf_version), "reward", vaddr, key.currency, nettype);
             pending_row(key).lifetime_rewards += reward;
@@ -1666,7 +1666,7 @@ std::vector<batch_sn_payment> RewardsDB::get_sn_payments(uint64_t block_height) 
 
 std::optional<RewardsDB::address_rows> RewardsDB::rows_at(
         const rewards_address& addr, uint64_t at_height) const {
-    auto l = lifetime.lookup(lifetime_key{addr, SESH_CURRENCY}, at_height);
+    auto l = lifetime.lookup(lifetime_key{addr, SESH_INDEX}, at_height);
     auto o = oxen.lookup(addr, at_height);
     if (!l.known || !o.known)
         return std::nullopt;
@@ -1723,7 +1723,7 @@ std::vector<std::pair<rewards_address, RewardsDB::wallet_info>> RewardsDB::get_a
     auto h = lifetime.newest();
     std::map<rewards_address, address_rows, rewards_address_less> rows;
     lifetime.for_each(h, [&rows](const lifetime_key& key, const lifetime_row& row) {
-        if (key.currency == SESH_CURRENCY)
+        if (key.currency == SESH_INDEX)
             rows[key.address].lifetime = row;
     });
     oxen.for_each(h, [&rows](const rewards_address& addr, const oxen_row& row) {
@@ -1751,7 +1751,7 @@ std::vector<RewardsDB::currency_wallet_info> RewardsDB::make_currency_wallet_inf
         const std::vector<std::optional<lifetime_row>>& rows) const {
     const bool milli_rewards = get_network_version(nettype, at_height) < hf::hf22_eth_fixup;
     std::vector<currency_wallet_info> result(currencies.size());
-    for (currency_index c = 0; c < currencies.size(); c++) {
+    for (uint32_t c = 0; c < currencies.size(); c++) {
         auto& info = result[c];
         info.currency = c;
         info.token = currencies[c].token;
@@ -1790,7 +1790,7 @@ std::optional<std::vector<RewardsDB::currency_wallet_info>> RewardsDB::currency_
         const eth::address& address, uint64_t at_height) const {
     std::shared_lock lock{mutex};
     std::vector<std::optional<lifetime_row>> rows(currencies.size());
-    for (currency_index c = 0; c < currencies.size(); c++) {
+    for (uint32_t c = 0; c < currencies.size(); c++) {
         auto l = lifetime.lookup(lifetime_key{address, c}, at_height);
         if (!l.known)
             return std::nullopt;
@@ -1804,7 +1804,7 @@ std::pair<uint64_t, std::vector<RewardsDB::currency_wallet_info>> RewardsDB::cur
     std::shared_lock lock{mutex};
     const auto h = lifetime.newest();
     std::vector<std::optional<lifetime_row>> rows(currencies.size());
-    for (currency_index c = 0; c < currencies.size(); c++)
+    for (uint32_t c = 0; c < currencies.size(); c++)
         rows[c] = current_row(lifetime, lifetime_key{address, c}, h);
     return {h, make_currency_wallet_infos(address, h, rows)};
 }
@@ -1822,7 +1822,7 @@ RewardsDB::all_accrued RewardsDB::all_accrued_values() const {
             r.resize(currencies.size());
             if (key.currency < r.size())
                 r[key.currency] = row;
-        } else if (key.currency == SESH_CURRENCY)
+        } else if (key.currency == SESH_INDEX)
             oxen_rows[key.address].lifetime = row;
     });
     oxen.for_each(result.height, [&](const rewards_address& addr, const oxen_row& row) {
@@ -1842,7 +1842,7 @@ std::optional<std::vector<claim_balance>> RewardsDB::claim_balances(
         const eth::address& address, uint64_t at_height) const {
     std::shared_lock lock{mutex};
     std::vector<claim_balance> result;
-    for (currency_index c = 0; c < currencies.size(); c++) {
+    for (uint32_t c = 0; c < currencies.size(); c++) {
         auto l = lifetime.lookup(lifetime_key{address, c}, at_height);
         if (!l.known)
             return std::nullopt;
@@ -2010,7 +2010,7 @@ void RewardsDB::reward_handler(
     // and so aren't in its record.)
     const auto credited = add_sn_rewards(block.major_version, payments);
     if (block.major_version >= hf::hf21_eth)
-        set_pending_credited(SESH_CURRENCY, credited);
+        set_pending_credited(SESH_INDEX, credited);
 }
 
 void RewardsDB::split_rewards(
@@ -2018,15 +2018,14 @@ void RewardsDB::split_rewards(
         std::span<const oxen::uint128> payouts,
         const reward_weights& weights) {
     ZoneScoped;
-    std::map<currency_index, oxen::uint128> amounts;
-    for (currency_index c = 0; c < payouts.size(); c++)
+    std::map<uint32_t, oxen::uint128> amounts;
+    for (uint32_t c = 0; c < payouts.size(); c++)
         amounts[c] = payouts[c];
     const auto hf23 = hard_fork_begins(nettype, feature::WEIGHTED_REWARD_SPLIT);
     if (!hf23 || block_height < *hf23)
         throw std::logic_error{"Internal error: HF23 reward split before HF23"};
-    amounts[FOLD_CURRENCY] += oxen::fold_base_emission(block_height - *hf23);
-    carry.for_each(
-            height, [&amounts](const currency_index& c, const oxen::uint128&) { amounts[c]; });
+    amounts[FOLD_INDEX] += oxen::fold_base_emission(block_height - *hf23);
+    carry.for_each(height, [&amounts](const uint32_t& c, const oxen::uint128&) { amounts[c]; });
 
     for (auto& [currency, amount] : amounts) {
         amount += pending_carry(currency);
@@ -2090,10 +2089,10 @@ stake_returns RewardsDB::delayed_payments_due(uint64_t payout_height) const {
     return result;
 }
 
-currency_index RewardsDB::stake_currency(const eth::address& staking_token) const {
+uint32_t RewardsDB::stake_currency(const eth::address& staking_token) const {
     if (!staking_token)
-        return SESH_CURRENCY;
-    for (currency_index c = 0; c < currencies.size(); c++)
+        return SESH_INDEX;
+    for (uint32_t c = 0; c < currencies.size(); c++)
         if (currencies[c].token == staking_token)
             return c;
     throw std::logic_error{
@@ -2311,7 +2310,7 @@ void RewardsDB::publish_block(
 
     // Every block's credits replace the previous block's, rather than carrying forward from it.
     carry_changes credited_changes;
-    credits.for_each(height, [&](const currency_index& c, const oxen::uint128&) {
+    credits.for_each(height, [&](const uint32_t& c, const oxen::uint128&) {
         credited_changes[c] = std::nullopt;
     });
     for (const auto& [c, amount] : changes.credited)
@@ -2702,7 +2701,7 @@ std::optional<uint64_t> RewardsDB::fixup(bool recheck, SQLite::Transaction* acti
                         " VALUES (?, ?, ?, ?, ?, ?, ?)",
                         snapshots::height,
                         address_id(conn, span_guts(r.addr)),
-                        SESH_CURRENCY,
+                        SESH_INDEX,
                         oxen::to_be_minimal(oxen::uint128{r.lifetime_locked_stakes}).span(),
                         oxen::to_be_minimal(oxen::uint128{r.lifetime_unlocked_stakes}).span(),
                         oxen::to_be_minimal(oxen::uint128{r.lifetime_liquidated_stakes}).span(),

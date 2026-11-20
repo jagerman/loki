@@ -394,10 +394,10 @@ static void verify_rewards_db_values(
         const auto tokens = db.currency_tokens();
         auto currency_of = [&tokens](const eth::address& staking_token) {
             if (!staking_token)
-                return cryptonote::SESH_CURRENCY;
+                return cryptonote::SESH_INDEX;
             auto it = std::ranges::find(tokens, staking_token);
             assert(it != tokens.end());
-            return static_cast<cryptonote::currency_index>(it - tokens.begin());
+            return static_cast<uint32_t>(it - tokens.begin());
         };
 
         // NOTE: Enumerate all the stakes that each ETH address has locked up in the network, by
@@ -4086,7 +4086,7 @@ static void apply_fixups(
             // Exits, purges and registration will be recorded as block payments which correctly
             // update the amount that address is due as well as update the total lifetime
             // unlocked stakes count
-            returns[cryptonote::lifetime_key{entry.addr, cryptonote::SESH_CURRENCY}].amount +=
+            returns[cryptonote::lifetime_key{entry.addr, cryptonote::SESH_INDEX}].amount +=
                     entry.amount;
             total_credited_sesh += entry.amount;
             // Override the hard fork version for get_accrued_rewards before we're still in the

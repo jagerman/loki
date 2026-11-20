@@ -171,6 +171,6 @@ auto accrued_history<Key, Row, KeyLess>::snapshot_rows(uint64_t height) const ->
 
 template class accrued_history<lifetime_key, lifetime_row, lifetime_key_less>;
 template class accrued_history<rewards_address, oxen_row, rewards_address_less>;
-template class accrued_history<currency_index, oxen::uint128, std::less<currency_index>>;
+template class accrued_history<uint32_t, oxen::uint128, std::less<uint32_t>>;
 
 }  // namespace cryptonote

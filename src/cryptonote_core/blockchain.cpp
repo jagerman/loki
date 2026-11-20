@@ -2147,7 +2147,7 @@ std::vector<cryptonote::currency_block_reward> cryptonote::block_rewards(
     std::vector<currency_block_reward> result;
     if (header.major_version < feature::CURRENCY_RATES) {
         result.push_back(
-                {.token = tokens.at(SESH_CURRENCY),
+                {.token = tokens.at(SESH_INDEX),
                  .pool_emission = header.l2_reward,
                  .pool_reward = eth_consensus_reward(db, nettype, height)});
     } else {
@@ -2159,7 +2159,7 @@ std::vector<cryptonote::currency_block_reward> cryptonote::block_rewards(
                     {.token = tokens.at(c),
                      .pool_emission = header.l2_rates[c],
                      .pool_reward = pool[c],
-                     .fixed_reward = c == FOLD_CURRENCY && hf23
+                     .fixed_reward = c == FOLD_INDEX && hf23
                                            ? oxen::fold_base_emission(height - *hf23)
                                            : oxen::uint128{}});
     }
