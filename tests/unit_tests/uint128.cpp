@@ -111,6 +111,8 @@ concept const_mul_assign = requires { typename std::bool_constant<((T{} *= V) ==
 template <typename T, auto V>
 concept const_div = requires { typename std::bool_constant<((T{} / V) == T{})>; };
 template <typename T, auto V>
+concept const_div_assign = requires { typename std::bool_constant<((T{} /= V) == T{})>; };
+template <typename T, auto V>
 concept const_mod = requires { typename std::bool_constant<((T{} % V) == 0u)>; };
 template <typename T, auto V>
 concept const_shl = requires { typename std::bool_constant<((T{} << V) == T{})>; };
@@ -126,13 +128,13 @@ template <typename T, auto V>
 concept const_everywhere =
         const_construct<T, V> && const_hi<T, V> && const_lo<T, V> && const_add<T, V> &&
         const_eq<T, V> && const_mul<T, V> && const_mul_assign<T, V> && const_div<T, V> &&
-        const_mod<T, V> && const_shl<T, V> && const_shr<T, V> && const_shift_assign<T, V> &&
+        const_div_assign<T, V> && const_mod<T, V> && const_shl<T, V> && const_shr<T, V> && const_shift_assign<T, V> &&
         const_mul_frac<T, V>;
 template <typename T, auto V>
 concept const_nowhere =
         !const_construct<T, V> && !const_hi<T, V> && !const_lo<T, V> && !const_add<T, V> &&
         !const_eq<T, V> && !const_mul<T, V> && !const_mul_assign<T, V> && !const_div<T, V> &&
-        !const_mod<T, V> && !const_shl<T, V> && !const_shr<T, V> && !const_shift_assign<T, V> &&
+        !const_div_assign<T, V> && !const_mod<T, V> && !const_shl<T, V> && !const_shr<T, V> && !const_shift_assign<T, V> &&
         !const_mul_frac<T, V>;
 
 TYPED_TEST(uint128_impl, construction) {
@@ -569,7 +571,7 @@ struct results {
     bool eq, ne, lt;
     std::strong_ordering cmp = std::strong_ordering::equal;
     u128 shl, shr, shl_assign, shr_assign;
-    u128 mul, mul_assign, div, mul_frac;
+    u128 mul, mul_assign, div, div_assign, mul_frac;
     uint64_t mod, hi, lo, to_u64;
     std::array<std::byte, 16> be;
     u128 from_be;
@@ -614,6 +616,9 @@ results compute(u128 a, u128 b, uint64_t f, uint64_t d, unsigned n) {
     t *= f;
     r.mul_assign = raw(t);
     r.div = raw(x / d);
+    t = x;
+    t /= d;
+    r.div_assign = raw(t);
     r.mod = x % d;
     r.mul_frac = raw(x.mul_frac(f));
     r.hi = x.hi();
@@ -639,7 +644,7 @@ results expected(u128 a, u128 b, uint64_t f, uint64_t d, unsigned n) {
     r.shl = r.shl_assign = n >= 128 ? 0 : a << n;
     r.shr = r.shr_assign = n >= 128 ? 0 : a >> n;
     r.mul = r.mul_assign = a * f;
-    r.div = a / d;
+    r.div = r.div_assign = a / d;
     r.mod = static_cast<uint64_t>(a % d);
     r.mul_frac = (a >> 64) * f + (static_cast<u128>(static_cast<uint64_t>(a)) * f >> 64);
     r.hi = static_cast<uint64_t>(a >> 64);

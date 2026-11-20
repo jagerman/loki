@@ -114,6 +114,7 @@ namespace detail {
             assert(d.value() != 0);
             return raw(v_ / d.value());
         }
+        constexpr uint128_native& operator/=(u64_operand d) { return *this = *this / d; }
         constexpr uint64_t operator%(u64_operand d) const {
             assert(d.value() != 0);
             return static_cast<uint64_t>(v_ % d.value());

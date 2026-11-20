@@ -168,6 +168,7 @@ class uint128_portable {
         uint64_t rem;
         return divmod(*this, d.value(), rem);
     }
+    constexpr uint128_portable& operator/=(u64_operand d) { return *this = *this / d; }
     constexpr uint64_t operator%(u64_operand d) const {
         uint64_t rem;
         divmod(*this, d.value(), rem);
