@@ -35,7 +35,8 @@ inline constexpr size_t PULSE_QUORUM_MAX_VALIDATORS = PULSE_QUORUM_MAX_SIZE - 1;
 // PULSE_MIN_SERVICE_NODES value, and takes precedence if higher than the 12/8 minimum.
 inline constexpr size_t PULSE_MIN_ACTIVE_NODES(
         cryptonote::hf hf, size_t netconf_pulse_network_minimum) {
-    return std::max<size_t>(hf < cryptonote::hf::hf23_fold ? 12 : 8, netconf_pulse_network_minimum);
+    return std::max<size_t>(
+            hf >= cryptonote::hf::hf23_fold ? 8 : 12, netconf_pulse_network_minimum);
 }
 
 // Before HF23, pulse quorums always use 11 validators (for a quorum size of 12, including the block
@@ -43,9 +44,9 @@ inline constexpr size_t PULSE_MIN_ACTIVE_NODES(
 // can drop as low as 7 validators if there aren't enough active nodes on the network (which happens
 // sometimes on the much smaller testnet/devnet).
 inline constexpr size_t PULSE_QUORUM_NUM_VALIDATORS(cryptonote::hf hf, size_t active_nodes) {
-    if (hf < cryptonote::hf::hf23_fold)
-        return 11;
-    return std::max<size_t>(7, std::min(active_nodes - 1, PULSE_QUORUM_MAX_SIZE - 1));
+    if (hf >= cryptonote::hf::hf23_fold)
+        return std::max<size_t>(7, std::min(active_nodes - 1, PULSE_QUORUM_MAX_SIZE - 1));
+    return 11;
 }
 inline constexpr size_t PULSE_QUORUM_SIZE(cryptonote::hf hf, int active_nodes) {
     return PULSE_QUORUM_NUM_VALIDATORS(hf, active_nodes) + 1 /*Leader*/;
@@ -57,10 +58,10 @@ inline constexpr size_t PULSE_QUORUM_SIZE(cryptonote::hf hf, int active_nodes) {
 // could ignore the block producer's block and substitute their own).
 inline constexpr size_t PULSE_BLOCK_REQUIRED_SIGNATURES(cryptonote::hf hf, size_t num_validators) {
     assert(num_validators <= PULSE_QUORUM_MAX_VALIDATORS);
-    if (hf < cryptonote::hf::hf23_fold)
-        return 7;
-    // Round up:
-    return (num_validators * 2 + 2) / 3;
+    if (hf >= cryptonote::hf::hf23_fold)
+        // 2/3, rounded up:
+        return (num_validators * 2 + 2) / 3;
+    return 7;
 }
 
 // Returns the bitmask for a pulse validator quorum of `num_validators` validators.  (In other
@@ -323,10 +324,10 @@ constexpr size_t min_votes_for_quorum_type(quorum_type q) {
 };
 
 constexpr quorum_type max_quorum_type_for_hf(cryptonote::hf version) {
-    return version <= cryptonote::hf::hf12_checkpointing ? quorum_type::obligations
-         : version < cryptonote::hf::hf14_blink          ? quorum_type::checkpointing
-         : version < cryptonote::hf::hf16_pulse          ? quorum_type::blink
-                                                         : quorum_type::pulse;
+    return version >= cryptonote::hf::hf16_pulse        ? quorum_type::pulse
+         : version >= cryptonote::hf::hf14_blink        ? quorum_type::blink
+         : version > cryptonote::hf::hf12_checkpointing ? quorum_type::checkpointing
+                                                        : quorum_type::obligations;
 }
 
 // The number of blocks a stake lasts for, for pre-HF11 infinite staking when stakes were fixed

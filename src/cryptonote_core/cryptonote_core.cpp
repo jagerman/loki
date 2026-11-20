@@ -499,7 +499,13 @@ bool core::handle_command_line(const boost::program_options::variables_map& vm) 
         if (command_line::get_arg(vm, arg_l2_provider).empty() &&
             command_line::get_arg(vm, arg_l2_oxend).empty()) {
             auto latest_hf_known = get_latest_hard_fork(m_nettype);
-            if (latest_hf_known.version < hf::hf21_eth) {
+            if (latest_hf_known.version >= hf::hf21_eth) {
+                log::error(
+                        logcat,
+                        "At least one ethereum L2 provider (or L2 oxend proxy) must be specified "
+                        "for a service node");
+                args_okay = false;
+            } else {
                 // If HF21 is not yet scheduled on this chain then show an error in the logs because
                 // we won't send proofs, but don't make it fatal.  This is needed, in particular, to
                 // help with HF20 package migration where oxend might get restarted with
@@ -509,12 +515,6 @@ bool core::handle_command_line(const boost::program_options::variables_map& vm) 
                         globallogcat,
                         "At least one L2 provider URL (or L2 oxend proxy) is REQUIRED. Uptime "
                         "proofs will not be sent until this is corrected!");
-            } else {
-                log::error(
-                        logcat,
-                        "At least one ethereum L2 provider (or L2 oxend proxy) must be specified "
-                        "for a service node");
-                args_okay = false;
             }
         }
 

@@ -2846,19 +2846,7 @@ bool service_node_list::state_t::process_contribution_tx(
 
     // Check that the contribution is large enough
     uint64_t min_contribution;
-    if (!new_contributor &&
-        hf_version < hf::hf11_infinite_staking) {  // Follow-up contributions from an existing
-                                                   // contributor could be any size before HF11
-        min_contribution = 1;
-    } else if (hf_version < hf::hf16_pulse) {
-        // The implementation before HF16 was a bit broken w.r.t. properly handling reserved amounts
-        min_contribution = get_min_node_contribution(
-                hf_version,
-                curinfo.staking_requirement.to_u64(),
-                curinfo.total_reserved.to_u64(),
-                existing_contributions);
-    } else  // HF16+:
-    {
+    if (hf_version >= hf::hf16_pulse) {
         if (contr_unfilled_reserved > 0)
             // We've got a reserved spot: require that it be filled in one go.  (Reservation
             // contribution rules are already enforced in the registration).
@@ -2869,6 +2857,16 @@ bool service_node_list::state_t::process_contribution_tx(
                     curinfo.staking_requirement.to_u64(),
                     curinfo.total_reserved.to_u64(),
                     existing_contributions + other_reservations);
+    } else if (new_contributor || hf_version >= hf::hf11_infinite_staking) {
+        // The implementation before HF16 was a bit broken w.r.t. properly handling reserved amounts
+        min_contribution = get_min_node_contribution(
+                hf_version,
+                curinfo.staking_requirement.to_u64(),
+                curinfo.total_reserved.to_u64(),
+                existing_contributions);
+    } else {
+        // Follow-up contributions from an existing contributor could be any size before HF11
+        min_contribution = 1;
     }
 
     if (stake.transferred < min_contribution) {
@@ -3424,9 +3422,7 @@ void service_node_list::block_add(
     if (auto* sql_db = blockchain.maybe_rewards_db())
         sql_db->discard_pending();
 
-    if (block.major_version < hf::hf9_service_nodes) {
-        m_state.height = block.get_height();
-    } else {
+    if (block.major_version >= hf::hf9_service_nodes) {
         // NOTE: Verify that the heights are currently consistent between the SNL and SQL DB
         if (m_state.height != blockchain.rewards_db().height) {
             throw std::runtime_error(
@@ -3482,6 +3478,8 @@ void service_node_list::block_add(
                 }
             }
         }
+    } else {
+        m_state.height = block.get_height();
     }
 
     // NOTE: Add block to SQL in lock-step with SNL

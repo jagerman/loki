@@ -747,7 +747,9 @@ bool add_service_node_state_change_to_tx_extra(
         const tx_extra_service_node_state_change& state_change,
         const hf hf_version) {
     tx_extra_field field;
-    if (hf_version < hf::hf12_checkpointing) {
+    if (hf_version >= hf::hf12_checkpointing) {
+        field = state_change;
+    } else {
         if (state_change.state != service_nodes::new_state::deregister) {
             log::error(
                     logcat,
@@ -757,8 +759,6 @@ bool add_service_node_state_change_to_tx_extra(
             return false;
         }
         field = tx_extra_service_node_deregister_old{state_change};
-    } else {
-        field = state_change;
     }
 
     bool r = add_tx_extra_field_to_tx_extra(tx_extra, field);

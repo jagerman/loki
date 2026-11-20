@@ -1918,7 +1918,15 @@ bool tx_memory_pool::fill_block_template(
     raw_fee = 0;
     uint64_t best_reward = 0;
     size_t max_total_weight;
-    if (version < feature::ETH_BLS) {
+    if (version >= feature::ETH_BLS) {
+        // Before SESH, there was the "full reward" limit (300kB) and then a hard limit of double
+        // that (600kB), but over 300kB a quadratic penalty applied that reduced the miner (or pulse
+        // leader) tx fee reward.
+        //
+        // Under SESH we don't have any Oxen rewards to subtract *from* so all OXEN tx fees just get
+        // burned and the 300kB block weight soft limit (before HF21) just becomes a hard limit.
+        max_total_weight = BLOCK_GRANTED_FULL_REWARD_ZONE - COINBASE_BLOB_RESERVED_SIZE;
+    } else {
         // NOTE: Calculate base line empty block reward
         oxen_block_reward_context block_reward_context = {};
         block_reward_context.nettype = m_blockchain.nettype();
@@ -1938,14 +1946,6 @@ bool tx_memory_pool::fill_block_template(
         best_reward = version >= hf::hf16_pulse ? 0 /*Empty block, starts with 0 fee*/
                                                 : reward_parts.base_miner;
         max_total_weight = BLOCK_WEIGHT_LIMIT - COINBASE_BLOB_RESERVED_SIZE;
-    } else {  // HF21+
-        // Before SESH, there was the "full reward" limit (300kB) and then a hard limit of double
-        // that (600kB), but over 300kB a quadratic penalty applied that reduced the miner (or pulse
-        // leader) tx fee reward.
-        //
-        // Under SESH we don't have any Oxen rewards to subtract *from* so all OXEN tx fees just get
-        // burned and the 300kB block weight soft limit (before HF21) just becomes a hard limit.
-        max_total_weight = BLOCK_GRANTED_FULL_REWARD_ZONE - COINBASE_BLOB_RESERVED_SIZE;
     }
 
     std::unordered_set<crypto::key_image> k_images;

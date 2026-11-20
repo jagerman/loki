@@ -2040,14 +2040,7 @@ bool Blockchain::validate_block_rewards(
         return false;
     }
 
-    if (version < hf::hf19_reward_batching) {
-        if (money_in_use < reward_parts.miner_fee) {
-            log::error(logcat, "base reward calculation bug");
-            return false;
-        }
-        base_reward = money_in_use - reward_parts.miner_fee;
-
-    } else {  // HF19-20
+    if (version >= hf::hf19_reward_batching) {  // HF19-20
         if (b.reward != reward_parts.miner_fee + reward_parts.service_node_total) {
             log::error(
                     logverify,
@@ -2058,6 +2051,12 @@ bool Blockchain::validate_block_rewards(
                     print_money(reward_parts.miner_fee));
             return false;
         }
+    } else {
+        if (money_in_use < reward_parts.miner_fee) {
+            log::error(logcat, "base reward calculation bug");
+            return false;
+        }
+        base_reward = money_in_use - reward_parts.miner_fee;
     }
 
     return true;
@@ -2145,12 +2144,7 @@ std::vector<cryptonote::currency_block_reward> cryptonote::block_rewards(
 
     const auto tokens = rewards.currency_tokens();
     std::vector<currency_block_reward> result;
-    if (header.major_version < feature::CURRENCY_RATES) {
-        result.push_back(
-                {.token = tokens.at(SESH_INDEX),
-                 .pool_emission = header.l2_reward,
-                 .pool_reward = eth_consensus_reward(db, nettype, height)});
-    } else {
+    if (header.major_version >= feature::CURRENCY_RATES) {
         const size_t count = header.l2_rates.size();
         const auto pool = pool_rewards(db, height, count);
         const auto hf23 = hard_fork_begins(nettype, feature::WEIGHTED_REWARD_SPLIT);
@@ -2162,6 +2156,11 @@ std::vector<cryptonote::currency_block_reward> cryptonote::block_rewards(
                      .fixed_reward = c == FOLD_INDEX && hf23
                                            ? oxen::fold_base_emission(height - *hf23)
                                            : oxen::uint128{}});
+    } else {
+        result.push_back(
+                {.token = tokens.at(SESH_INDEX),
+                 .pool_emission = header.l2_reward,
+                 .pool_reward = eth_consensus_reward(db, nettype, height)});
     }
     if (auto record = rewards.block_record(height))
         for (const auto& r : *record)
@@ -2375,7 +2374,10 @@ bool Blockchain::create_block_template_internal(
     }
 
     if (hf_version >= cryptonote::feature::ETH_BLS) {
-        if (hf_version < feature::CURRENCY_RATES) {
+        if (hf_version >= feature::CURRENCY_RATES) {
+            b.l2_rates = rates->expected_rates(*reading);
+            b.l2_rate_votes = rates->vote_bits(*reading);
+        } else {
             auto actual_reward = m_l2_tracker->get_reward_rate(b.l2_height);
             if (!actual_reward) {
                 log::error(
@@ -2391,9 +2393,6 @@ bool Blockchain::create_block_template_internal(
             auto l2r_range = l2_reward_range(height);
             b.l2_reward = std::clamp(*actual_reward, l2r_range.first, l2r_range.second);
             b.reward = eth_consensus_reward(db(), m_nettype, height);
-        } else {
-            b.l2_rates = rates->expected_rates(*reading);
-            b.l2_rate_votes = rates->vote_bits(*reading);
         }
         b.l2_votes = service_node_list.l2_pending_state_votes();
         b._height = height;

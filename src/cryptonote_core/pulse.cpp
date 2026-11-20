@@ -398,15 +398,15 @@ crypto::hash msg_signature_hash(
             // were set: 16 bits before HF23 (as nodes from before bitset_t was widened sign and
             // check it), the full bitset_t from HF23 on.
             const bitset_t bitset = msg.get<message_type::handshake_bitset>();
-            if (hf < cryptonote::hf::hf23_fold) {
+            if (hf >= cryptonote::hf::hf23_fold) {
+                auto buf = tools::memcpy_le(bitset, top_block_hash, msg.quorum_position, msg.round);
+                result = blake2b_hash(buf.data(), buf.size());
+            } else {
                 auto buf = tools::memcpy_le(
                         static_cast<uint16_t>(bitset),
                         top_block_hash,
                         msg.quorum_position,
                         msg.round);
-                result = blake2b_hash(buf.data(), buf.size());
-            } else {
-                auto buf = tools::memcpy_le(bitset, top_block_hash, msg.quorum_position, msg.round);
                 result = blake2b_hash(buf.data(), buf.size());
             }
         } break;
@@ -1938,10 +1938,10 @@ namespace {
     bool pulse_impl::l2_reward_acceptable(const cryptonote::block& block) {
         const auto& l2 = core.l2_tracker();
         const auto l2_heights = l2.get_l2_heights();
-        const bool has_l2_reward = block.major_version < cryptonote::feature::CURRENCY_RATES;
+        const bool l2_rates = block.major_version >= cryptonote::feature::CURRENCY_RATES;
         uint64_t min_reward = 0, max_reward = 0;
         std::optional<uint64_t> rate;
-        if (has_l2_reward) {
+        if (!l2_rates) {
             try {
                 std::tie(min_reward, max_reward) =
                         core.blockchain.l2_reward_range(block.get_height());
@@ -1958,7 +1958,7 @@ namespace {
 
         const uint64_t max_lag = core.get_net_config().L2_MAX_PRODUCER_LAG_BLOCKS;
         const uint64_t safe_height = l2.get_safe_height();
-        const auto verdict = (has_l2_reward ? check_l2_reward : check_l2_height)({
+        const auto verdict = (l2_rates ? check_l2_height : check_l2_reward)({
                 .block_l2_height = block.l2_height,
                 .block_l2_reward = block.l2_reward,
                 .synced_height = l2_heights.synced,

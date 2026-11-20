@@ -1762,9 +1762,9 @@ std::vector<RewardsDB::currency_wallet_info> RewardsDB::make_currency_wallet_inf
             info.lifetime_liquidated_stakes = row->lifetime_liquidated_stakes;
             // Rewards are milli-atomic before HF22 (as wallet_info's amounts take them, the
             // subatomic part dropped)
-            info.lifetime_rewards = milli_rewards
-                                          ? row->lifetime_rewards / uint64_t{BATCH_REWARD_FACTOR}
-                                          : row->lifetime_rewards;
+            info.lifetime_rewards = row->lifetime_rewards;
+            if (milli_rewards)
+                info.lifetime_rewards /= uint64_t{BATCH_REWARD_FACTOR};
             info.claimable = info.lifetime_unlocked_stakes + info.lifetime_rewards;
             info.locked_stakes = locked_stakes(*row);
         }
