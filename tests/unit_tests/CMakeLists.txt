@@ -133,7 +133,6 @@ target_link_libraries(unit_tests
     p2p
     levin_kv
     version
-    sqlitedb
     Boost::thread
     gtest
     logging

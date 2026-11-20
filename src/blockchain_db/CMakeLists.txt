@@ -41,7 +41,7 @@ oxen_add_library(blockchain_db
 target_link_libraries(blockchain_db
   PUBLIC
     sesh_transition_data
-    sqlitedb
+    session::SQLite
   PRIVATE
     common
     ringct

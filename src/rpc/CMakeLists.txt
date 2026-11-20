@@ -68,7 +68,6 @@ target_link_libraries(rpc
     cryptonote_protocol
     p2p
     Boost::thread
-    sqlitedb
     logging
     extra)
 
@@ -78,7 +77,6 @@ target_link_libraries(daemon_rpc_server
     rpc_common
     rpc
     Boost::thread
-    sqlitedb
     logging
     extra)
 

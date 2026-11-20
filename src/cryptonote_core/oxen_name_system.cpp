@@ -15,6 +15,7 @@
 #include <variant>
 #include <vector>
 
+#include "blockchain_db/sqlite/blockchain_sqlite.h"
 #include "common/guts.h"
 #include "common/oxen.h"
 #include "common/string_util.h"
@@ -26,7 +27,6 @@
 #include "cryptonote_config.h"
 #include "cryptonote_core/blockchain.h"
 #include "oxen_economy.h"
-#include "sqlitedb/sqlite.hpp"
 
 extern "C" {
 #include <sodium/crypto_aead_xchacha20poly1305.h>

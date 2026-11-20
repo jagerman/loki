@@ -29,6 +29,7 @@
 
 #include <SQLiteCpp/Savepoint.h>
 #include <blockchain_db/history.h>
+#include <blockchain_db/sqlite/blockchain_sqlite.h>
 #include <common/formattable.h>
 #include <common/guts.h>
 #include <cryptonote_basic/hardfork.h>

@@ -44,6 +44,5 @@ target_link_libraries(p2p
     version
     net
     Boost::serialization
-    sqlitedb
     logging
     extra)

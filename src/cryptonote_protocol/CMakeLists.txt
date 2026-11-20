@@ -39,6 +39,5 @@ target_link_libraries(cryptonote_protocol
     cryptonote_core
   PRIVATE
     net
-    sqlitedb
     logging
     extra)

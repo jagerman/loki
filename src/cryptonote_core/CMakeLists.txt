@@ -66,7 +66,6 @@ target_link_libraries(cryptonote_core
     levin_kv
     network_config
   PRIVATE
-    sqlitedb
     systemd
     logging
     extra
