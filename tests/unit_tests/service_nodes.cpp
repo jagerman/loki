@@ -593,7 +593,7 @@ TEST(pulse, handshake_bitset_signature_hash)
 
   EXPECT_EQ(pulse::msg_signature_hash(cryptonote::hf::hf21_eth, top_hash, msg), expected(2));
   EXPECT_EQ(pulse::msg_signature_hash(cryptonote::hf::hf22_eth_fixup, top_hash, msg), expected(2));
-  EXPECT_EQ(pulse::msg_signature_hash(cryptonote::hf::hf23_larger_pulse, top_hash, msg), expected(4));
+  EXPECT_EQ(pulse::msg_signature_hash(cryptonote::hf::hf23_fold, top_hash, msg), expected(4));
   EXPECT_NE(expected(2), expected(4));
 
   // Other messages are signed the same whatever the hard fork.
@@ -601,7 +601,7 @@ TEST(pulse, handshake_bitset_signature_hash)
   msg.payload = std::monostate{};
   EXPECT_EQ(
       pulse::msg_signature_hash(cryptonote::hf::hf22_eth_fixup, top_hash, msg),
-      pulse::msg_signature_hash(cryptonote::hf::hf23_larger_pulse, top_hash, msg));
+      pulse::msg_signature_hash(cryptonote::hf::hf23_fold, top_hash, msg));
 }
 
 // A block already known to be valid (one in the compiled-in hash list) can have the checks of its

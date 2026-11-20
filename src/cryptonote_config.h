@@ -270,7 +270,7 @@ enum class hf : uint8_t {
     hf20_eth_transition,  // Temp period: registrations disabled, BLS pubkeys in proofs
     hf21_eth,             // Full transition: registrations from ETH
     hf22_eth_fixup,       // Re-enforce BLS in proofs, fixup reward payments
-    hf23_larger_pulse,    // Increases pulse quorum size; consensus decomm/dereg
+    hf23_fold,            // FOLD, multi-currency rewards, larger pulse, consensus decomm/dereg
 
     _next,
     none = 0
@@ -306,24 +306,24 @@ namespace feature {
     constexpr auto ETH_TRANSITION = hf::hf20_eth_transition;
     constexpr auto ETH_BLS = hf::hf21_eth;
     constexpr auto SN_PK_IS_ED25519 = hf::hf21_eth;
-    constexpr auto CONCENSUS_DEREG_CHECK = hf::hf23_larger_pulse;
+    constexpr auto CONCENSUS_DEREG_CHECK = hf::hf23_fold;
     // Registration policy (stake amounts, contributor count, operator share, the staking
     // requirement itself) lives only in the contract: oxend takes a node's staking requirement
     // from its contributions and no longer tracks the network-wide requirement.
-    constexpr auto CONTRACT_REGISTRATION_POLICY = hf::hf23_larger_pulse;
+    constexpr auto CONTRACT_REGISTRATION_POLICY = hf::hf23_fold;
     // The reward split by precomputed wallet weights, in every reward currency, with carry-forward
-    constexpr auto WEIGHTED_REWARD_SPLIT = hf::hf23_larger_pulse;
+    constexpr auto WEIGHTED_REWARD_SPLIT = hf::hf23_fold;
     // Operator fees in basis points (out of STAKING_FEE_BASIS) rather than old::STAKING_PORTIONS
-    constexpr auto OPERATOR_FEE_BASIS_POINTS = hf::hf23_larger_pulse;
+    constexpr auto OPERATOR_FEE_BASIS_POINTS = hf::hf23_fold;
     // Every reward currency's rate in every block header (l2_rates), from which the reward split
     // pays each currency
-    constexpr auto CURRENCY_RATES = hf::hf23_larger_pulse;
+    constexpr auto CURRENCY_RATES = hf::hf23_fold;
     // Registrations staked in the new token (NewServiceNodeV3), and every service node's stake
     // currency recorded by its token address
-    constexpr auto STAKE_CURRENCIES = hf::hf23_larger_pulse;
+    constexpr auto STAKE_CURRENCIES = hf::hf23_fold;
     // A claim of rewards is signed as every currency's balance (the contract's
     // updateRewardsBalances), no longer as a single SESH amount (updateRewardsBalance)
-    constexpr auto MULTI_CURRENCY_CLAIMS = hf::hf23_larger_pulse;
+    constexpr auto MULTI_CURRENCY_CLAIMS = hf::hf23_fold;
 }  // namespace feature
 
 enum class network_type : uint8_t {

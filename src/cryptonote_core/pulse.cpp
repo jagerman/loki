@@ -398,7 +398,7 @@ crypto::hash msg_signature_hash(
             // were set: 16 bits before HF23 (as nodes from before bitset_t was widened sign and
             // check it), the full bitset_t from HF23 on.
             const bitset_t bitset = msg.get<message_type::handshake_bitset>();
-            if (hf < cryptonote::hf::hf23_larger_pulse) {
+            if (hf < cryptonote::hf::hf23_fold) {
                 auto buf = tools::memcpy_le(
                         static_cast<uint16_t>(bitset),
                         top_block_hash,

@@ -22,7 +22,7 @@ struct fakechain_forks {
 
 // HF7 from the start, then HF23 from `hf23_height`.
 inline std::vector<cryptonote::hard_fork> hf23_at(uint64_t hf23_height) {
-    return {{cryptonote::hf::hf7, 0, 0, 0}, {cryptonote::hf::hf23_larger_pulse, 0, hf23_height, 0}};
+    return {{cryptonote::hf::hf7, 0, 0, 0}, {cryptonote::hf::hf23_fold, 0, hf23_height, 0}};
 }
 
 }  // namespace test

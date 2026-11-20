@@ -206,7 +206,7 @@ ethyl::LogEntry registration_log(
     return log;
 }
 
-constexpr auto HF23 = cryptonote::hf::hf23_larger_pulse;
+constexpr auto HF23 = cryptonote::hf::hf23_fold;
 
 TEST(stake_amounts, decoder_takes_amounts_below_2_128) {
     const uint128 max{~uint64_t{0}, ~uint64_t{0}};

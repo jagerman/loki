@@ -569,7 +569,7 @@ void serialize_object(Archive& ar, block_header& b) {
         // From HF23 we encode the bitset as a varint; in earlier HFs its a fixed-width 16-bit
         // little-endian blob, and we select between the two by serializing either the actual
         // pulse_header reference (new) or the pulse_header_base base class reference (old).
-        if (b.major_version >= hf::hf23_larger_pulse)
+        if (b.major_version >= hf::hf23_fold)
             field(ar, "pulse", b.pulse);
         else
             field(ar, "pulse", static_cast<pulse_header_base&>(b.pulse));

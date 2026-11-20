@@ -66,7 +66,7 @@ TEST(sn_state_updates, fork_crossing) {
     EXPECT_EQ(
             d.state.quorums.pulse->validators.size(),
             service_nodes::PULSE_QUORUM_NUM_VALIDATORS(
-                    cryptonote::hf::hf23_larger_pulse, d.nodes.size()));
+                    cryptonote::hf::hf23_fold, d.nodes.size()));
 
     EXPECT_EQ(service_nodes::serialize_state(d.state)[0], version);
 }

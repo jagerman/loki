@@ -22,7 +22,7 @@ using cryptonote::rewards_address;
 using cryptonote::SESH_CURRENCY;
 using oxen::uint128;
 
-constexpr auto HF23 = cryptonote::hf::hf23_larger_pulse;
+constexpr auto HF23 = cryptonote::hf::hf23_fold;
 
 using test::fakechain_forks;
 using test::hf23_at;

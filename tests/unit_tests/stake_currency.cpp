@@ -25,7 +25,7 @@ using eth::event::NewServiceNodeV3;
 using service_nodes::service_node_list;
 
 constexpr auto HF22 = hf::hf22_eth_fixup;
-constexpr auto HF23 = hf::hf23_larger_pulse;
+constexpr auto HF23 = hf::hf23_fold;
 // Not FAKECHAIN, whose registrations still go through the stake rules of before the contract's
 constexpr auto NET = cryptonote::network_type::LOCALDEV;
 

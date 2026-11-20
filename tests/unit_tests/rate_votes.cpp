@@ -28,7 +28,7 @@ cryptonote::transaction proposal(const eth::address& token, const uint128& rate)
     vote.token = token;
     vote.rate = rate;
     cryptonote::transaction tx;
-    tx.version = cryptonote::transaction::get_max_version_for_hf(cryptonote::hf::hf23_larger_pulse);
+    tx.version = cryptonote::transaction::get_max_version_for_hf(cryptonote::hf::hf23_fold);
     tx.type = cryptonote::txtype::ethereum_pool_rate_vote;
     cryptonote::add_l2_event_to_tx_extra(tx.extra, vote);
     return tx;

@@ -39,7 +39,7 @@ CORE_SYNC_DATA sync_data() {
     d.current_height = 2'231'344;
     d.cumulative_difficulty = 123'456'789'012;
     d.top_id = filled<crypto::hash>(1);
-    d.top_version = hf::hf23_larger_pulse;
+    d.top_version = hf::hf23_fold;
     d.blink_blocks = {2'231'000, 2'231'100};
     d.blink_hash = {filled<crypto::hash>(2), filled<crypto::hash>(3)};
     d.history = 0x8000'0000'0000'0001;

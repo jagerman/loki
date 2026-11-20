@@ -437,7 +437,7 @@ std::vector<cryptonote::hard_fork> record_forks(bool with_hf23) {
   std::vector<cryptonote::hard_fork> forks{
       {hf::hf7, 0, 0, 0}, {hf::hf21_eth, 0, 10, 0}, {hf::hf22_eth_fixup, 0, 20, 0}};
   if (with_hf23)
-    forks.push_back({hf::hf23_larger_pulse, 0, 30, 0});
+    forks.push_back({hf::hf23_fold, 0, 30, 0});
   return forks;
 }
 

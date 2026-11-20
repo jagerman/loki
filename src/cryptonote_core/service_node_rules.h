@@ -35,8 +35,7 @@ inline constexpr size_t PULSE_QUORUM_MAX_VALIDATORS = PULSE_QUORUM_MAX_SIZE - 1;
 // PULSE_MIN_SERVICE_NODES value, and takes precedence if higher than the 12/8 minimum.
 inline constexpr size_t PULSE_MIN_ACTIVE_NODES(
         cryptonote::hf hf, size_t netconf_pulse_network_minimum) {
-    return std::max<size_t>(
-            hf < cryptonote::hf::hf23_larger_pulse ? 12 : 8, netconf_pulse_network_minimum);
+    return std::max<size_t>(hf < cryptonote::hf::hf23_fold ? 12 : 8, netconf_pulse_network_minimum);
 }
 
 // Before HF23, pulse quorums always use 11 validators (for a quorum size of 12, including the block
@@ -44,7 +43,7 @@ inline constexpr size_t PULSE_MIN_ACTIVE_NODES(
 // can drop as low as 7 validators if there aren't enough active nodes on the network (which happens
 // sometimes on the much smaller testnet/devnet).
 inline constexpr size_t PULSE_QUORUM_NUM_VALIDATORS(cryptonote::hf hf, size_t active_nodes) {
-    if (hf < cryptonote::hf::hf23_larger_pulse)
+    if (hf < cryptonote::hf::hf23_fold)
         return 11;
     return std::max<size_t>(7, std::min(active_nodes - 1, PULSE_QUORUM_MAX_SIZE - 1));
 }
@@ -58,7 +57,7 @@ inline constexpr size_t PULSE_QUORUM_SIZE(cryptonote::hf hf, int active_nodes) {
 // could ignore the block producer's block and substitute their own).
 inline constexpr size_t PULSE_BLOCK_REQUIRED_SIGNATURES(cryptonote::hf hf, size_t num_validators) {
     assert(num_validators <= PULSE_QUORUM_MAX_VALIDATORS);
-    if (hf < cryptonote::hf::hf23_larger_pulse)
+    if (hf < cryptonote::hf::hf23_fold)
         return 7;
     // Round up:
     return (num_validators * 2 + 2) / 3;
@@ -278,30 +277,18 @@ inline constexpr std::array MIN_UPTIME_PROOF_VERSIONS_MAINNET = {
         proof_version{
                 {cryptonote::hf::hf22_eth_fixup, 1}, {11, 5, 0}, {0, 9, 14}, {2, 11, 0}, {0, 0, 0}},
         proof_version{
-                {cryptonote::hf::hf23_larger_pulse, 0},
-                {12, 0, 0},
-                {0, 9, 16},
-                {2, 13, 0},
-                {1, 1, 1}},
+                {cryptonote::hf::hf23_fold, 0}, {12, 0, 0}, {0, 9, 16}, {2, 13, 0}, {1, 1, 1}},
 };
 inline constexpr std::array MIN_UPTIME_PROOF_VERSIONS_STAGENET = {
         proof_version{{cryptonote::hf::hf21_eth, 0}, {11, 0, 7}, {0, 9, 13}, {2, 10, 0}, {0, 0, 0}},
         proof_version{
-                {cryptonote::hf::hf23_larger_pulse, 0},
-                {12, 0, 0},
-                {0, 9, 16},
-                {2, 13, 0},
-                {1, 1, 1}},
+                {cryptonote::hf::hf23_fold, 0}, {12, 0, 0}, {0, 9, 16}, {2, 13, 0}, {1, 1, 1}},
 };
 inline constexpr std::array MIN_UPTIME_PROOF_VERSIONS_TESTNET = {
         proof_version{
                 {cryptonote::hf::hf22_eth_fixup, 0}, {11, 6, 0}, {0, 0, 0}, {2, 11, 1}, {1, 0, 0}},
         proof_version{
-                {cryptonote::hf::hf23_larger_pulse, 0},
-                {12, 0, 0},
-                {0, 9, 16},
-                {2, 13, 0},
-                {1, 1, 1}},
+                {cryptonote::hf::hf23_fold, 0}, {12, 0, 0}, {0, 9, 16}, {2, 13, 0}, {1, 1, 1}},
 };
 
 inline constexpr std::span<const proof_version> MIN_UPTIME_PROOF_VERSIONS(

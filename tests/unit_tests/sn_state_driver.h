@@ -82,7 +82,7 @@ struct sn_state_driver {
             const std::function<void(service_nodes::service_node_info&, size_t)>& customize = {}) :
             forks{{{cryptonote::hf::hf7, 0, 0, 0},
                    {cryptonote::hf::hf22_eth_fixup, 0, 1, 0},
-                   {cryptonote::hf::hf23_larger_pulse, 0, hf23_height, 0}}} {
+                   {cryptonote::hf::hf23_fold, 0, hf23_height, 0}}} {
         cryptonote::block b = next_block();
         b._height = 0;
         while (true) {

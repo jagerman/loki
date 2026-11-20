@@ -22,7 +22,7 @@ using service_nodes::service_node_info;
 
 // The weighted split is from HF23; PRE_HF23 is only for the cache's change of hard fork, and for
 // what a fee in portions does.
-constexpr auto HF23 = cryptonote::hf::hf23_larger_pulse;
+constexpr auto HF23 = cryptonote::hf::hf23_fold;
 constexpr auto PRE_HF23 = cryptonote::hf::hf22_eth_fixup;
 constexpr auto NET = cryptonote::network_type::FAKECHAIN;
 constexpr uint64_t REQ = 25'000'000'000'000;
