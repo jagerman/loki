@@ -10,6 +10,7 @@
 #include "crypto/eth.h"
 #include "crypto/hash.h"
 #include "cryptonote_config.h"
+#include "network_config/mainnet.h"
 #include "serialization/crypto.h"
 #include "serialization/map.h"
 #include "serialization/serialization.h"
@@ -157,6 +158,11 @@ bool rate_vote_valid(
 // every currency's token as of the block before.  Throws std::runtime_error if one isn't.  (Run on
 // the main chain only, where `tokens` follows the chain: an alt chain may have its own currencies.)
 void check_rate_vote_txs(std::span<const transaction> txs, std::span<const eth::address> tokens);
+
+// The number of blocks of SESH_OVERRIDE_DURATION, at mainnet's block time, which every network uses
+// so that the window is the same number of blocks everywhere.
+inline constexpr uint64_t SESH_OVERRIDE_BLOCKS =
+        SESH_OVERRIDE_DURATION / config::mainnet::TARGET_BLOCK_TIME;
 
 // Whether the block at `height` is in the SESH window: one of the first SESH_OVERRIDE_BLOCKS from
 // the first HF23 block.

@@ -744,13 +744,17 @@ TEST(rate_votes, sesh_window_signing) {
     EXPECT_TRUE(acceptable(out, reading{}, 0u));
 }
 
-// The SESH window covers the first SESH_OVERRIDE_BLOCKS HF23 blocks: in its last two blocks a pool
-// rate vote for SESH is invalid, a nonzero SESH rate fails the ordinary rate check, and the policy
-// makes no SESH proposal (nor does a pulse validator sign one); in the first block after it, the
-// vote is valid and the policy proposes it.
+// The SESH window covers the first SESH_OVERRIDE_BLOCKS HF23 blocks, 180 days of them: in its last
+// two blocks a pool rate vote for SESH is invalid, a nonzero SESH rate fails the ordinary rate
+// check, and the policy makes no SESH proposal (nor does a pulse validator sign one); in the first
+// block after it, the vote is valid and the policy proposes it.
 TEST(rate_votes, sesh_window_boundaries) {
     vote_driver d;
     constexpr auto nettype = cryptonote::network_type::FAKECHAIN;
+    static_assert(cryptonote::SESH_OVERRIDE_DURATION == 180 * 24h);
+    EXPECT_EQ(
+            cryptonote::get_config(nettype).BLOCKS_IN(cryptonote::SESH_OVERRIDE_DURATION),
+            cryptonote::SESH_OVERRIDE_BLOCKS);
     const uint64_t end = HF23_HEIGHT + cryptonote::SESH_OVERRIDE_BLOCKS;
     EXPECT_FALSE(cryptonote::in_sesh_window(nettype, HF23_HEIGHT - 1));
     EXPECT_TRUE(cryptonote::in_sesh_window(nettype, HF23_HEIGHT));

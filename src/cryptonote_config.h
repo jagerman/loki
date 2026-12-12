@@ -119,12 +119,12 @@ inline constexpr uint32_t L2_VOTE_FULL_SCORE = 2 * 3 * 2 * 5 * 7 * 2 * 3;
 inline constexpr uint32_t SESH_INDEX = 0;
 inline constexpr uint32_t FOLD_INDEX = 1;
 
-// For this many blocks from the first HF23 block (30 days), SESH reads as 0 whatever the pool
-// reports, and no pool rate vote for it is valid: a stop-gap against a vote bringing SESH rewards
-// back should they not be disabled in the pool at HF23 as intended.  It ends only so that a pool
-// still not fixed by then makes itself obvious.  The same on every network (the test networks test
-// with other currencies).
-inline constexpr uint64_t SESH_OVERRIDE_BLOCKS = 21'600;
+// For this long from the first HF23 block, SESH reads as 0 whatever the pool reports, and no pool
+// rate vote for it is valid: a stop-gap against a vote bringing SESH rewards back should they not
+// be disabled in the pool at HF23 as intended, long enough for a problem that takes a while to
+// resolve.  It ends only so that a pool still not fixed by then makes itself obvious.  The same on
+// every network (the test networks test with other currencies): see SESH_OVERRIDE_BLOCKS.
+inline constexpr auto SESH_OVERRIDE_DURATION = 180 * 24h;
 
 // The maximum relative increase in l2_reward allowed from one block to the next.  If the true
 // l2_reward of a block is higher than this (relative to the previous block) then this cap applies
