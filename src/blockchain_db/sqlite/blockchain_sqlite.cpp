@@ -64,7 +64,7 @@ using tools::span_guts;
 namespace {
 
     // PRAGMA user_version of the current schema.
-    constexpr int SCHEMA_VERSION = 8;
+    constexpr int SCHEMA_VERSION = 7;
 
     // The hashes of the transactions without inputs (other than miner txs) whose rows a limited
     // history has dropped.  Unlike a transaction with inputs, whose spent key images (kept for
@@ -122,9 +122,6 @@ DELETE FROM properties WHERE key = 'max_block_size';
         if (version < 7)
             conn.sql.exec(R"(
 ALTER TABLE sn_proofs ADD COLUMN pubkey_bls381 BLOB CHECK(pubkey_bls381 IS NULL OR length(pubkey_bls381) = 48);
-)");
-        if (version < 8)
-            conn.sql.exec(R"(
 ALTER TABLE sn_proofs ADD COLUMN proof BLOB;
 ALTER TABLE sn_proofs ADD COLUMN ed_sig BLOB CHECK(ed_sig IS NULL OR length(ed_sig) = 64);
 )");
