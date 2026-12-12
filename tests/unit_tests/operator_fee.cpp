@@ -88,6 +88,13 @@ eth::address sample_token() {
     return token;
 }
 
+eth::bls381_public_key sample_bls381_key() {
+    eth::bls381_public_key key{};
+    key.data_[0] = 0xa4;
+    key.data_[47] = 0x81;
+    return key;
+}
+
 service_nodes::service_node_info sample_info(service_nodes::operator_fee fee) {
     service_nodes::service_node_info info;
     info.registration_height = 1'234'567;
@@ -99,88 +106,84 @@ service_nodes::service_node_info sample_info(service_nodes::operator_fee fee) {
     info.bls_public_key.data_[3] = 0x42;
     info.operator_ethereum_address.data_[5] = 0x17;
     info.fee = fee;
-    if (std::holds_alternative<fee_basis_points>(fee))
-        info.staking_token = sample_token();
     return info;
 }
 
-// A record with a fee in portions is written as before HF23, at v8, and reads back the same.
-TEST(operator_fee, portions_record_is_v8) {
+// A v8 record, which has no fee kind, reads as a fee in portions, with no staking token or
+// BLS12-381 key, held at the newest format, which it is written at from then on.
+TEST(operator_fee, v8_record_reads_as_portions) {
     auto info = sample_info(fee_portions{P / 10 + 12345});
+    info.version = version_t::v8_ethereum_address;
     const auto blob = serialization::dump_binary(info);
     ASSERT_FALSE(blob.empty());
     EXPECT_EQ(blob[0], static_cast<char>(version_t::v8_ethereum_address));
 
     service_nodes::service_node_info loaded;
     serialization::parse_binary(blob, loaded);
-    EXPECT_EQ(loaded.version, version_t::v8_ethereum_address);
+    EXPECT_EQ(loaded.version, version_t::v9_fee_kind_staking_token_bls381);
     EXPECT_EQ(loaded.fee, service_nodes::operator_fee{fee_portions{P / 10 + 12345}});
-    EXPECT_EQ(loaded, info);
-    EXPECT_EQ(serialization::dump_binary(loaded), blob);
-}
-
-TEST(operator_fee, basis_points_record_is_v9) {
-    auto info = sample_info(fee_basis_points{1234});
-    const auto blob = serialization::dump_binary(info);
-    ASSERT_FALSE(blob.empty());
-    EXPECT_EQ(blob[0], static_cast<char>(version_t::v9_hf23));
-
-    service_nodes::service_node_info loaded;
-    serialization::parse_binary(blob, loaded);
-    EXPECT_EQ(loaded.version, version_t::v9_hf23);
-    EXPECT_EQ(loaded.fee, service_nodes::operator_fee{fee_basis_points{1234}});
-    EXPECT_EQ(loaded.staking_token, sample_token());
-    EXPECT_EQ(serialization::dump_binary(loaded), blob);
-}
-
-// The fee kind is in the version alone: with the same fee value, the two records differ only in the
-// version byte, and in the staking token that ends the HF23 record.
-TEST(operator_fee, fee_kind_is_only_the_version) {
-    auto portions = sample_info(fee_portions{1234});
-    auto bp = sample_info(fee_basis_points{1234});
-    const auto blob8 = serialization::dump_binary(portions);
-    auto blob9 = serialization::dump_binary(bp);
-    ASSERT_EQ(blob9.size(), blob8.size() + sizeof(eth::address));
-    EXPECT_NE(blob9[0], blob8[0]);
-    const auto token = sample_token();
-    EXPECT_EQ(
-            blob9.substr(blob8.size()),
-            std::string(reinterpret_cast<const char*>(token.data_.data()), sizeof(token)));
-    blob9.resize(blob8.size());
-    blob9[0] = blob8[0];
-    EXPECT_EQ(blob9, blob8);
-}
-
-// A record with a fee in basis points is written whole at the newest version even when its info
-// was read at an older one (as a recently removed node's frozen info can be).
-TEST(operator_fee, basis_points_record_from_an_old_version) {
-    auto info = sample_info(fee_basis_points{500});
-    info.version = version_t::v7_decommission_reason;
-    const auto blob = serialization::dump_binary(info);
-    service_nodes::service_node_info loaded;
-    serialization::parse_binary(blob, loaded);
-    EXPECT_EQ(loaded.version, version_t::v9_hf23);
-    EXPECT_EQ(loaded.fee, service_nodes::operator_fee{fee_basis_points{500}});
-    EXPECT_EQ(loaded.staking_token, sample_token());
+    EXPECT_FALSE(loaded.staking_token);
+    EXPECT_FALSE(loaded.bls381_public_key);
     EXPECT_EQ(loaded.bls_public_key, info.bls_public_key);
     EXPECT_EQ(loaded.operator_ethereum_address, info.operator_ethereum_address);
+
+    const auto blob9 = serialization::dump_binary(loaded);
+    EXPECT_EQ(blob9[0], static_cast<char>(version_t::v9_fee_kind_staking_token_bls381));
+    service_nodes::service_node_info reloaded;
+    serialization::parse_binary(blob9, reloaded);
+    EXPECT_EQ(reloaded, loaded);
 }
 
-TEST(operator_fee, portions_record_past_v8_does_not_serialize) {
-    auto info = sample_info(fee_portions{1234});
-    info.version = version_t::v9_hf23;
-    EXPECT_THROW(serialization::dump_binary(info), std::logic_error);
+// A v9 record round-trips with either kind of fee, with or without a staking token and a BLS12-381
+// key: none of them depends on another.
+TEST(operator_fee, v9_record_round_trips) {
+    for (auto fee : {service_nodes::operator_fee{fee_portions{P / 3}},
+                     service_nodes::operator_fee{fee_basis_points{1234}}})
+        for (bool token : {false, true})
+            for (bool bls381 : {false, true}) {
+                SCOPED_TRACE("fee kind {}, token {}, bls381 {}"_format(fee.index(), token, bls381));
+                auto info = sample_info(fee);
+                if (token)
+                    info.staking_token = sample_token();
+                if (bls381)
+                    info.bls381_public_key = sample_bls381_key();
+                const auto blob = serialization::dump_binary(info);
+                ASSERT_FALSE(blob.empty());
+                EXPECT_EQ(blob[0], static_cast<char>(version_t::v9_fee_kind_staking_token_bls381));
+
+                service_nodes::service_node_info loaded;
+                serialization::parse_binary(blob, loaded);
+                EXPECT_EQ(loaded, info);
+                EXPECT_EQ(serialization::dump_binary(loaded), blob);
+            }
 }
 
-// The staking token goes with the HF23 record: one without it, or a record from before HF23 with
-// one, is an internal error.
-TEST(operator_fee, staking_token_only_in_hf23_records) {
-    auto bp = sample_info(fee_basis_points{1234});
-    bp.staking_token = {};
-    EXPECT_THROW(serialization::dump_binary(bp), std::logic_error);
-    auto portions = sample_info(fee_portions{1234});
-    portions.staking_token = sample_token();
-    EXPECT_THROW(serialization::dump_binary(portions), std::logic_error);
+// The fee kind is its flag alone: two records with the same fee value differ only in that byte.
+TEST(operator_fee, fee_kind_is_the_flag) {
+    auto portions_info = sample_info(fee_portions{1234});
+    auto bp_info = sample_info(fee_basis_points{1234});
+    const auto portions = serialization::dump_binary(portions_info);
+    const auto bp = serialization::dump_binary(bp_info);
+    ASSERT_EQ(portions.size(), bp.size());
+    size_t differences = 0;
+    for (size_t i = 0; i < bp.size(); i++)
+        differences += portions[i] != bp[i];
+    EXPECT_EQ(differences, 1);
+}
+
+// A fee kind flag other than 0 or 1 is invalid.
+TEST(operator_fee, invalid_fee_kind) {
+    auto bp_info = sample_info(fee_basis_points{1234});
+    auto portions_info = sample_info(fee_portions{1234});
+    auto blob = serialization::dump_binary(bp_info);
+    const auto portions = serialization::dump_binary(portions_info);
+    for (size_t i = 0; i < blob.size(); i++)
+        if (blob[i] != portions[i]) {
+            blob[i] = 2;
+            break;
+        }
+    service_nodes::service_node_info loaded;
+    EXPECT_THROW(serialization::parse_binary(blob, loaded), std::exception);
 }
 
 }  // namespace

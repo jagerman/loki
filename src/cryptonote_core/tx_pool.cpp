@@ -1811,7 +1811,6 @@ bool tx_memory_pool::is_transaction_ready_to_go(
             return reading &&
                    pulse::rate_proposal_acceptable(
                            *vote,
-                           get_config(m_blockchain.nettype()).ETHEREUM_CHAIN_ID,
                            *l2_max,
                            m_blockchain.next_block_rate_context().token_readings(*reading));
         }

@@ -464,10 +464,9 @@ l2_reward_verdict check_l2_height(const l2_reward_check& c) {
 
 bool rate_proposal_acceptable(
         const eth::event::PoolRateVote& vote,
-        uint64_t chain_id,
         uint64_t block_l2_height,
         std::span<const eth::currency_rate> reading) {
-    if (vote.chain_id != chain_id || vote.l2_height != block_l2_height)
+    if (vote.l2_height != block_l2_height)
         return false;
     auto it = std::find_if(
             reading.begin(), reading.end(), [&](const auto& r) { return r.token == vote.token; });
@@ -475,11 +474,11 @@ bool rate_proposal_acceptable(
 }
 
 std::vector<eth::event::PoolRateVote> rate_proposal_candidates(
-        uint64_t chain_id, uint64_t block_l2_height, std::span<const eth::currency_rate> reading) {
+        uint64_t block_l2_height, std::span<const eth::currency_rate> reading) {
     std::vector<eth::event::PoolRateVote> votes;
     votes.reserve(reading.size());
     for (const auto& [token, rate] : reading) {
-        auto& vote = votes.emplace_back(chain_id, block_l2_height);
+        auto& vote = votes.emplace_back(block_l2_height);
         vote.token = token;
         vote.rate = rate;
     }
@@ -2024,8 +2023,7 @@ namespace {
         const auto eth_txs = std::span{block.tx_hashes}.first(
                 std::min<size_t>(block.tx_eth_count, block.tx_hashes.size()));
         auto& pool = core.blockchain.tx_pool;
-        for (const auto& vote : rate_proposal_candidates(
-                     core.get_net_config().ETHEREUM_CHAIN_ID, block.l2_height, reading)) {
+        for (const auto& vote : rate_proposal_candidates(block.l2_height, reading)) {
             auto tx = eth::make_event_tx(block.major_version, vote);
             const auto txid = cryptonote::get_transaction_hash(tx);
             if (std::find(eth_txs.begin(), eth_txs.end(), txid) == eth_txs.end() ||
@@ -2152,10 +2150,7 @@ namespace {
                                                               eth::event::PoolRateVote>)
                                             return reading &&
                                                    rate_proposal_acceptable(
-                                                           e,
-                                                           core.get_net_config().ETHEREUM_CHAIN_ID,
-                                                           block.l2_height,
-                                                           token_readings);
+                                                           e, block.l2_height, token_readings);
                                         else
                                             return core.blockchain.l2_tracker().get_vote_for(e);
                                     },

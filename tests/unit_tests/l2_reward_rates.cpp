@@ -124,12 +124,9 @@ TEST(l2_reward_rates, state_serialization) {
     EXPECT_EQ(v2.reward_rate, s.reward_rate);
     EXPECT_EQ(v2.reward_rates, s.reward_rates);
 
-    // A version 1 state (as an older proxy sends) has no readings of the currencies: they are
-    // unknown, not none
-    auto v1 = round_trip(s, 1);
-    EXPECT_EQ(v1.version, 1);
-    EXPECT_EQ(v1.reward_rate, s.reward_rate);
-    EXPECT_TRUE(v1.reward_rates.empty());
+    // A version 1 state, as a proxy of a version from before HF23 sends, is refused: it has no
+    // readings of the currencies, nor the events from HF23.
+    EXPECT_THROW(round_trip(s, 1), std::runtime_error);
 
     auto future = s;
     future.version = eth::L2State::MAX_VERSION + 1;

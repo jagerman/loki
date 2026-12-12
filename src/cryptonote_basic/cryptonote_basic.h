@@ -740,10 +740,12 @@ inline txversion transaction_prefix::get_max_version_for_hf(hf hf_version) {
 
 constexpr txtype transaction_prefix::get_max_type_for_hf(hf hf_version) {
     txtype result = txtype::standard;
-    // One threshold for both HF23 types (pool rate votes come just before V3 registrations)
-    static_assert(cryptonote::feature::STAKE_CURRENCIES == cryptonote::feature::CURRENCY_RATES);
-    if (hf_version >= cryptonote::feature::STAKE_CURRENCIES)
-        result = txtype::ethereum_new_service_node_v3;
+    // One threshold for every type after ethereum_new_service_node_v2
+    static_assert(
+            cryptonote::feature::BLS381_EVENTS == cryptonote::feature::STAKE_CURRENCIES &&
+            cryptonote::feature::BLS381_EVENTS == cryptonote::feature::CURRENCY_RATES);
+    if (hf_version >= cryptonote::feature::BLS381_EVENTS)
+        result = txtype::ethereum_pool_rate_vote;
     else if (hf_version >= cryptonote::feature::ETH_BLS)
         result = txtype::ethereum_new_service_node_v2;
     else if (hf_version >= hf::hf15_ons)

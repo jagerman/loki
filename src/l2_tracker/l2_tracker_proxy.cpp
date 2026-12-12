@@ -689,11 +689,9 @@ void L2Tracker::proxy_update_state(L2State&& new_state, std::string_view from) {
     state = std::move(new_state);
 
     auto add_to_pool = [this](const auto& event) { add_to_mempool(event); };
-    state.recent_regs.for_each(add_to_pool);
-    state.recent_regs_v3.for_each(add_to_pool);
-    state.recent_exits.for_each(add_to_pool);
-    state.recent_unlocks.for_each(add_to_pool);
-    state.recent_req_changes.for_each(add_to_pool);
+    std::apply(
+            [&add_to_pool](auto&... recent) { (recent.for_each(add_to_pool), ...); },
+            state.recent_events);
 
     latest_height_ts = std::chrono::steady_clock::now();
 }

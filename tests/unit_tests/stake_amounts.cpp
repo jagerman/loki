@@ -1,6 +1,5 @@
 // The stake amounts that are 128-bit from HF23 (contributions, the staking requirement and its
-// totals, returned stakes): their serialization, and the L2 log decoder's limits; and the decoding
-// of a registration in the new token (NewServiceNodeV3), which has the same fields.
+// totals, returned stakes): their serialization, and the L2 log decoder's limits.
 
 #include <gtest/gtest.h>
 #include <oxenc/hex.h>
@@ -85,17 +84,6 @@ constexpr std::string_view INFO_V8_HEX =
         "0000000000000000000000000000000000000000000000000000000000000000000000000000000015000000"
         "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
         "00000000000000000000000000000000000000000000aa00000000000000000000000000000000000000";
-constexpr std::string_view INFO_V9_HEX =
-        "0987ad4b0000000000000202ffffffffffffffffff0185808080808080808001000000000000000000000000"
-        "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
-        "000000000000000000aa00000000000000000000000000000000000000aa0000000000000000000000000000"
-        "0000000000027f80010000000000000000000000000000000000000000000000000000000000000000000000"
-        "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
-        "0000000000070000000000000000000000000000000000000008feffffffffffffffff018080808080808080"
-        "800180a0faa0ccd705d209000000000000000000000000000000000000000000000000000000000000000000"
-        "0000000000000000000000000000000000000000000000000000000000000000001500000000000000000000"
-        "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
-        "000000000000000000000000000000aa00000000000000000000000000000000000000";
 constexpr std::string_view REGISTRATION_HEX =
         "00eedd1963010000000000000000000000000000000000000000000000000000000000000002000000000000"
         "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
@@ -117,14 +105,11 @@ void expect_reads_and_rewrites(std::string_view hex, const T& expected) {
 }
 
 TEST(stake_amounts, pre_change_blobs_read_and_rewrite_identically) {
-    expect_reads_and_rewrites(INFO_V8_HEX, sample_info(false));
-    // The HF23 record (unreleased then) has since gained the staking token at its end
-    auto v9 = sample_info(true);
-    v9.version = service_nodes::service_node_info::version_t::v9_hf23;
-    expect_reads_and_rewrites(
-            std::string{INFO_V9_HEX} +
-                    oxenc::to_hex(v9.staking_token.data_.begin(), v9.staking_token.data_.end()),
-            v9);
+    // A v8 record reads the same, but is written back at the newest format (see
+    // operator_fee.v8_record_reads_as_portions).
+    service_nodes::service_node_info info;
+    ASSERT_NO_THROW(serialization::parse_binary(oxenc::from_hex(INFO_V8_HEX), info));
+    EXPECT_TRUE(info == sample_info(false));
     expect_reads_and_rewrites(REGISTRATION_HEX, sample_registration());
     expect_reads_and_rewrites(EXIT_HEX, sample_exit());
 }
@@ -150,8 +135,6 @@ TEST(stake_amounts, values_above_2_64_round_trip) {
         info.total_contributed = max;
         info.total_reserved = just_over;
         info.staking_requirement = fold_scale;
-        if (bp)
-            info.version = service_nodes::service_node_info::version_t::v9_hf23;
         expect_round_trip(info);
     }
 
@@ -234,23 +217,7 @@ TEST(stake_amounts, decoder_refuses_amounts_from_2_128) {
 TEST(stake_amounts, new_token_registration_topic) {
     EXPECT_EQ(
             topic(eth::contract::event::NewServiceNodeV3),
-            "0x9ce2341b3f9b345d84e697ffba4ce6d7205901b2744309789c50636e01511abb");
-}
-
-TEST(stake_amounts, decoder_reads_new_token_registrations) {
-    const uint128 amount = uint128{25'000u} * 1'000'000'000'000'000'000u;
-    auto v3 = eth::get_log_event(
-            1, registration_log(amount, 0, eth::contract::event::NewServiceNodeV3), HF23);
-    ASSERT_TRUE(std::holds_alternative<eth::event::NewServiceNodeV3>(v3));
-    auto v2 = eth::get_log_event(1, registration_log(amount), HF23);
-    ASSERT_TRUE(std::holds_alternative<eth::event::NewServiceNodeV2>(v2));
-    // The same fields, from the same data
-    EXPECT_TRUE(
-            static_cast<const eth::event::NewServiceNodeBase&>(
-                    std::get<eth::event::NewServiceNodeV3>(v3)) ==
-            static_cast<const eth::event::NewServiceNodeBase&>(
-                    std::get<eth::event::NewServiceNodeV2>(v2)));
-    EXPECT_EQ(std::get<eth::event::NewServiceNodeV3>(v3).contributors.at(0).amount, amount);
+            "0x8ffbcf71ba46cf8a28f18f8c427fcfddf49c3d5e9e90bf8bf6e6112364d98b69");
 }
 
 // A deregistered node staked in an 18-decimal token: its exit returns every contribution in full

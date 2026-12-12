@@ -162,8 +162,8 @@ TEST(BLS, rewards_balances_message) {
              oxen::uint128{25'000u} * 1'000'000'000'000'000'000u},
             {tools::make_from_hex_guts<eth::address>("10Ea9E5303670331Bdddfa66A4cEA47dae4fcF3b"sv),
              123'456'789'012u}};
-    const auto msg =
-            eth::rewards_balances_msg_to_sign(cryptonote::network_type::MAINNET, recipient, balances);
+    const auto msg = eth::bn254_scheme::rewards_balances_message(
+            cryptonote::network_type::MAINNET, recipient, balances);
     EXPECT_EQ(
             oxenc::to_hex(msg.begin(), msg.end()),
             "824f3f0349e03cef3d1d92c17fa08d33efbeed9372cee49a60d01258b05bb5e6"
@@ -221,8 +221,8 @@ TEST(BLS, rewards_balances_malformed) {
     }
 }
 
-// A bls.get_rewards_balances reply, as a service node builds it, parses back to what the aggregator
-// compares it with: the address, balances and height that it signed.
+// A bls.get_rewards_balances reply, as a service node builds it, is accepted for the request of the
+// address, balances and height that it signed, and for no other.
 TEST(BLS, rewards_balances_reply) {
     const auto recipient = tools::make_from_guts<eth::address>(
             "0123456789abcdef0123456789abcdef01234567"_hex);
@@ -234,11 +234,23 @@ TEST(BLS, rewards_balances_reply) {
     for (size_t i = 0; i < sizeof(sig.data_); i++)
         sig.data_[i] = static_cast<unsigned char>(i);
 
-    const auto reply = eth::rewards_balances_reply(recipient, balances, 339, sig);
-    const auto parsed = eth::parse_rewards_reply(reply, true);
-    EXPECT_EQ(parsed.addr, recipient);
-    EXPECT_EQ(parsed.balances, balances);
-    EXPECT_EQ(parsed.height, 339u);
-    EXPECT_EQ(parsed.signature, sig);
-    EXPECT_EQ(parsed.amount, 0u);
+    oxenc::bt_dict_producer d;
+    d.append("address", tools::view_guts(recipient));
+    eth::append_balances(d, balances);
+    d.append("height", 339);
+    d.append("signature", tools::view_guts(sig));
+    const auto reply = std::move(d).str();
+
+    eth::rewards_response<eth::bn254_scheme> request{};
+    request.addr = recipient;
+    request.balances = balances;
+    request.height = 339;
+    EXPECT_EQ(eth::parse_reward_reply(request, reply), sig);
+
+    auto other = request;
+    other.balances[1].amount += 1u;
+    EXPECT_THROW(eth::parse_reward_reply(other, reply), std::runtime_error);
+    other = request;
+    other.height = 340;
+    EXPECT_THROW(eth::parse_reward_reply(other, reply), std::runtime_error);
 }

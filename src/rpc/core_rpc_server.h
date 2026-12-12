@@ -151,6 +151,28 @@ namespace detail {
  * reference, and defers sending a reply; a caller can thus stash the shared_ptr until a reply is
  * ready at a later point, without blocking the RPC server.
  */
+// Sets the BLS12-381 pubkey fields of a service node's entry in get_service_nodes (and the other
+// requests that return such entries), as `requested` selects them: `pubkey_bls381` to the node's
+// key, `pubkey_bls381_uncompressed` to the same key as X || Y, and `pubkey_bls381_proofonly` to
+// true if that key is from the node's latest proof because it has no recorded key.  The key is
+// `recorded_pubkey`, the key from the rewards contract, if the node has one, and otherwise
+// `proof_pubkey`, the key from its latest proof; with neither, no fields are set.
+void set_bls381_pubkey_fields(
+        nlohmann::json& entry,
+        tools::json_binary_proxy::fmt format,
+        const std::unordered_set<std::string>& requested,
+        const eth::bls381_public_key& recorded_pubkey,
+        const eth::bls381_public_key& proof_pubkey);
+
+// Sets the fields of a BLS12-381 signing response that carry the signature: `message` (the signed
+// bytes), `aggregate_pubkey` and `signature` (each as its uncompressed coordinates, the form the
+// rewards contract takes) and `non_signer_indices`.
+void set_signature_fields(
+        nlohmann::json& response,
+        tools::json_binary_proxy& response_hex,
+        const std::vector<uint8_t>& message,
+        const eth::contract_signature<eth::bls381_scheme>& sig);
+
 class core_rpc_server {
   public:
     core_rpc_server(core& cr, nodetool::node_server& p2p);
@@ -228,6 +250,10 @@ class core_rpc_server {
             BLS_EXIT_LIQUIDATION_REQUEST& rpc,
             rpc_context context,
             std::shared_ptr<responder> keepalive);
+    void invoke(
+            BLS381_REWARDS_REQUEST& rpc, rpc_context context, std::shared_ptr<responder> keepalive);
+    void invoke(
+            BLS381_EXIT_REQUEST& rpc, rpc_context context, std::shared_ptr<responder> keepalive);
     void invoke(CONTRACT_REGISTRATION& rpc, rpc_context context);
     void invoke(RELAY_TX& relay_tx, rpc_context context);
     void invoke(GET_BLOCK_HEADERS_RANGE& get_block_headers_range, rpc_context context);
@@ -306,6 +332,20 @@ class core_rpc_server {
             bool is_bt,
             const pending_events_chain& chain,
             std::function<void(const service_nodes::service_node_info&)> extra_call = nullptr);
+    // Like the above, for an event that names the node by its pubkey: sets the "sn_pubkey" field,
+    // and the "registered" or "recently_removed" key if the node is one of those.
+    void add_event_sn_info(
+            json& entry,
+            const crypto::public_key& pubkey,
+            bool is_bt,
+            const pending_events_chain& chain,
+            std::function<void(const service_nodes::service_node_info&)> extra_call = nullptr);
+    void add_event_sn_details(
+            json& entry,
+            const crypto::public_key& pubkey,
+            bool is_bt,
+            const pending_events_chain& chain,
+            std::function<void(const service_nodes::service_node_info&)> extra_call);
     void add_event_details(
             GET_PENDING_EVENTS& pending,
             const pending_events_chain& chain,
@@ -316,12 +356,13 @@ class core_rpc_server {
             const pending_events_chain& chain,
             json&& entry,
             const eth::event::NewServiceNodeV3& newsn);
-    // A registration, of a node to be staked in `staking_token`
+    // The fields of a V2 or V3 registration other than its key, of a node to be staked in
+    // `staking_token`; adds the entry to the registrations.
+    template <typename Registration>
     void add_registration_details(
             GET_PENDING_EVENTS& pending,
-            const pending_events_chain& chain,
             json&& entry,
-            const eth::event::NewServiceNodeBase& newsn,
+            const Registration& newsn,
             const eth::address& staking_token);
     void add_event_details(
             GET_PENDING_EVENTS& pending,
@@ -343,6 +384,31 @@ class core_rpc_server {
             const pending_events_chain& chain,
             json&& entry,
             const eth::event::ServiceNodePurge& purge);
+    void add_event_details(
+            GET_PENDING_EVENTS& pending,
+            const pending_events_chain& chain,
+            json&& entry,
+            const eth::event::ServiceNodeExitRequestV2& exit_req);
+    void add_event_details(
+            GET_PENDING_EVENTS& pending,
+            const pending_events_chain& chain,
+            json&& entry,
+            const eth::event::ServiceNodeExitV2& exit);
+    void add_event_details(
+            GET_PENDING_EVENTS& pending,
+            const pending_events_chain& chain,
+            json&& entry,
+            const eth::event::ServiceNodePurgeV2& purge);
+    void add_event_details(
+            GET_PENDING_EVENTS& pending,
+            const pending_events_chain& chain,
+            json&& entry,
+            const eth::event::BLS381PubkeysLoaded& loaded);
+    void add_event_details(
+            GET_PENDING_EVENTS& pending,
+            const pending_events_chain& chain,
+            json&& entry,
+            const eth::event::BLS381Activated& activation);
     void add_event_details(
             GET_PENDING_EVENTS& pending,
             const pending_events_chain& chain,

@@ -31,6 +31,8 @@ add_subdirectory(sesh_transition)
 
 oxen_add_library(cryptonote_core
   blockchain.cpp
+  bls381_registration.cpp
+  node_removal.cpp
   cryptonote_core.cpp
   currency_rates.cpp
   sesh_transition/sesh_transition.cpp

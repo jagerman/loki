@@ -185,20 +185,19 @@ l2_reward_verdict check_l2_height(const l2_reward_check& check);
 // rate vote `vote`, given `reading`, the cryptonote::rate_context::token_readings for its reading
 // of the pool at that height's slot: only for an exact proposal of one of them (so 0 for a currency
 // the pool doesn't list, nothing for a token that is neither listed nor a currency, and never 0 for
-// a token that isn't a currency), from our chain, for the block's own l2_height (which keeps a
-// later proposal of the same rate a different transaction).
+// a token that isn't a currency), for the block's own l2_height (which keeps a later proposal of
+// the same rate a different transaction).
 bool rate_proposal_acceptable(
         const eth::event::PoolRateVote& vote,
-        uint64_t chain_id,
         uint64_t block_l2_height,
         std::span<const eth::currency_rate> reading);
 
 // The pool rate votes that a pulse validator, given `reading` as for rate_proposal_acceptable,
 // adds to its mempool when a block at l2_height `block_l2_height` includes them: one per entry of
-// `reading`, from our chain (`chain_id`), for that l2_height.  The producer doesn't relay its
+// `reading`, for that l2_height.  The producer doesn't relay its
 // proposals, so this has to include every one it makes that rate_proposal_acceptable accepts.
 std::vector<eth::event::PoolRateVote> rate_proposal_candidates(
-        uint64_t chain_id, uint64_t block_l2_height, std::span<const eth::currency_rate> reading);
+        uint64_t block_l2_height, std::span<const eth::currency_rate> reading);
 
 }  // namespace pulse
 

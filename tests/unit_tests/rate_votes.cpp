@@ -24,7 +24,7 @@ constexpr size_t WINDOW = cryptonote::L2_REWARD_CONSENSUS_BLOCKS;
 
 // A pool rate vote transaction proposing that `token`'s rate become `rate`.
 cryptonote::transaction proposal(const eth::address& token, const uint128& rate) {
-    eth::event::PoolRateVote vote{0, 1'000};
+    eth::event::PoolRateVote vote{1'000};
     vote.token = token;
     vote.rate = rate;
     cryptonote::transaction tx;
@@ -71,15 +71,13 @@ struct vote_driver : sn_state_driver {
     cryptonote::block policy_block(
             const std::vector<eth::currency_rate>& reading,
             std::vector<cryptonote::transaction>& txs) const {
-        const auto chain_id =
-                cryptonote::get_config(cryptonote::network_type::FAKECHAIN).ETHEREUM_CHAIN_ID;
         const auto rc = ctx();
         auto b = next_block();
         b.l2_rates = rc.expected_rates(reading);
         b.l2_rate_votes = rc.vote_bits(reading);
         txs.clear();
         for (const auto& [t, x] : rc.proposals(reading, 30)) {
-            eth::event::PoolRateVote vote{chain_id, b.l2_height};
+            eth::event::PoolRateVote vote{b.l2_height};
             vote.token = t;
             vote.rate = x;
             txs.push_back(eth::make_event_tx(b.major_version, vote));
@@ -485,28 +483,27 @@ TEST(rate_votes, proposals) {
     EXPECT_EQ(rc.proposals(r{{fold, 3'000'000u}}, 30), r{});
 }
 
-// A pulse validator signs a proposal only if it is exactly one of the rates given, from our chain,
-// for the block's l2_height.
+// A pulse validator signs a proposal only if it is exactly one of the rates given, for the block's
+// l2_height.
 TEST(rate_votes, signing_rule) {
     const reading rd{{token(1), 100u}, {token(2), 200u}, {token(1), 300u}};
-    auto vote = [](uint64_t chain, uint64_t l2_height, uint8_t t, uint64_t x) {
-        eth::event::PoolRateVote v{chain, l2_height};
+    auto vote = [](uint64_t l2_height, uint8_t t, uint64_t x) {
+        eth::event::PoolRateVote v{l2_height};
         v.token = token(t);
         v.rate = x;
         return v;
     };
-    EXPECT_TRUE(pulse::rate_proposal_acceptable(vote(42, 1000, 1, 100), 42, 1000, rd));
-    EXPECT_TRUE(pulse::rate_proposal_acceptable(vote(42, 1000, 2, 200), 42, 1000, rd));
-    EXPECT_FALSE(pulse::rate_proposal_acceptable(vote(41, 1000, 1, 100), 42, 1000, rd));
-    EXPECT_FALSE(pulse::rate_proposal_acceptable(vote(42, 999, 1, 100), 42, 1000, rd));
-    EXPECT_FALSE(pulse::rate_proposal_acceptable(vote(42, 1000, 1, 101), 42, 1000, rd));
-    EXPECT_FALSE(pulse::rate_proposal_acceptable(vote(42, 1000, 1, 300), 42, 1000, rd));
-    EXPECT_FALSE(pulse::rate_proposal_acceptable(vote(42, 1000, 3, 0), 42, 1000, rd));
+    EXPECT_TRUE(pulse::rate_proposal_acceptable(vote(1000, 1, 100), 1000, rd));
+    EXPECT_TRUE(pulse::rate_proposal_acceptable(vote(1000, 2, 200), 1000, rd));
+    EXPECT_FALSE(pulse::rate_proposal_acceptable(vote(999, 1, 100), 1000, rd));
+    EXPECT_FALSE(pulse::rate_proposal_acceptable(vote(1000, 1, 101), 1000, rd));
+    EXPECT_FALSE(pulse::rate_proposal_acceptable(vote(1000, 1, 300), 1000, rd));
+    EXPECT_FALSE(pulse::rate_proposal_acceptable(vote(1000, 3, 0), 1000, rd));
 }
 
 eth::event::PoolRateVote rate_vote_event(
-        uint64_t chain_id, uint64_t l2_height, const eth::address& t, const uint128& x) {
-    eth::event::PoolRateVote v{chain_id, l2_height};
+        uint64_t l2_height, const eth::address& t, const uint128& x) {
+    eth::event::PoolRateVote v{l2_height};
     v.token = t;
     v.rate = x;
     return v;
@@ -547,7 +544,7 @@ TEST(rate_votes, signing_rule_unlisted) {
                           const uint128& x,
                           uint64_t l2_height = 1000) {
         return pulse::rate_proposal_acceptable(
-                rate_vote_event(42, l2_height, t, x), 42, 1000, rc.token_readings(rd));
+                rate_vote_event(l2_height, t, x), 1000, rc.token_readings(rd));
     };
     const reading rd{{token(1), 5u}, {sesh, 0u}, {token(2), 0u}};
     // FOLD, unlisted: 0 only
@@ -572,8 +569,6 @@ TEST(rate_votes, signing_rule_unlisted) {
 // valid transaction; and no block gets two for one token (which consensus forbids).
 TEST(rate_votes, proposals_are_signed) {
     vote_driver d;
-    const auto chain_id =
-            cryptonote::get_config(cryptonote::network_type::FAKECHAIN).ETHEREUM_CHAIN_ID;
     std::mt19937_64 rng{42};
     auto random_rate = [&](const uint128& near) -> uint128 {
         switch (rng() % 4) {
@@ -621,11 +616,11 @@ TEST(rate_votes, proposals_are_signed) {
 
         const uint64_t l2_height = rng() % 1'000'000;
         const auto readings = rc.token_readings(rd);
-        const auto candidates = pulse::rate_proposal_candidates(chain_id, l2_height, readings);
+        const auto candidates = pulse::rate_proposal_candidates(l2_height, readings);
         std::set<eth::address> seen;
         for (const auto& [t, x] : rc.proposals(rd, rng() % 100)) {
-            const auto vote = rate_vote_event(chain_id, l2_height, t, x);
-            EXPECT_TRUE(pulse::rate_proposal_acceptable(vote, chain_id, l2_height, readings));
+            const auto vote = rate_vote_event(l2_height, t, x);
+            EXPECT_TRUE(pulse::rate_proposal_acceptable(vote, l2_height, readings));
             EXPECT_NE(std::find(candidates.begin(), candidates.end(), vote), candidates.end());
             EXPECT_TRUE(cryptonote::rate_vote_valid(t, x, rc.tokens));
             EXPECT_TRUE(seen.insert(t).second);
@@ -687,11 +682,7 @@ TEST(rate_votes, unlisted_end_to_end) {
         for (const auto& tx : txs) {
             eth::event::PoolRateVote vote;
             ASSERT_TRUE(eth::extract_event(tx, vote, nullptr));
-            ASSERT_TRUE(pulse::rate_proposal_acceptable(
-                    vote,
-                    cryptonote::get_config(cryptonote::network_type::FAKECHAIN).ETHEREUM_CHAIN_ID,
-                    b.l2_height,
-                    readings));
+            ASSERT_TRUE(pulse::rate_proposal_acceptable(vote, b.l2_height, readings));
             proposed.push_back(vote.token);
         }
         last = d.add(b, txs);
@@ -743,7 +734,7 @@ TEST(rate_votes, sesh_window_signing) {
             out{d.tokens, {0u, 0u}, {}, false};
     auto acceptable = [&](const cryptonote::rate_context& rc, const reading& rd, const uint128& x) {
         return pulse::rate_proposal_acceptable(
-                rate_vote_event(42, 1000, sesh, x), 42, 1000, rc.token_readings(rd));
+                rate_vote_event(1000, sesh, x), 1000, rc.token_readings(rd));
     };
     EXPECT_FALSE(acceptable(in, reading{{sesh, R}}, 0u));
     EXPECT_FALSE(acceptable(in, reading{{sesh, R}}, R));
@@ -767,7 +758,6 @@ TEST(rate_votes, sesh_window_boundaries) {
     const auto sesh = d.tokens[cryptonote::SESH_INDEX];
     const uint128 R{1'000'000'000'000u};
     const reading rd{{sesh, R}};
-    const auto chain_id = cryptonote::get_config(nettype).ETHEREUM_CHAIN_ID;
     std::vector<cryptonote::transaction> txs;
     for (uint64_t height : {end - 2, end - 1, end}) {
         SCOPED_TRACE("height HF23 + " + std::to_string(height - HF23_HEIGHT));
@@ -792,8 +782,7 @@ TEST(rate_votes, sesh_window_boundaries) {
         EXPECT_EQ(rc.sesh_window, window);
         EXPECT_EQ(
                 pulse::rate_proposal_acceptable(
-                        rate_vote_event(chain_id, b.l2_height, sesh, R),
-                        chain_id,
+                        rate_vote_event(b.l2_height, sesh, R),
                         b.l2_height,
                         rc.token_readings(rd)),
                 !window);

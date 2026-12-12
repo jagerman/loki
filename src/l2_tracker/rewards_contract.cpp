@@ -1,5 +1,6 @@
 #include "rewards_contract.h"
 
+#include <bls/bls381.h>
 #include <common/bigint.h>
 #include <common/formattable.h>
 #include <common/guts.h>
@@ -19,20 +20,28 @@ auto logcat = oxen::log::Cat("l2_tracker");
 
 enum class EventType {
     NewServiceNodeV2,
-    NewServiceNodeV3,
     ServiceNodeExitRequest,
     ServiceNodeExit,
     StakingRequirementUpdated,
+    NewServiceNodeV3,
+    ServiceNodeExitRequestV2,
+    ServiceNodeExitV2,
+    BLS381PubkeysLoaded,
+    BLS381Activated,
     Other
 };
 
 static constexpr std::string_view to_string(EventType type) {
     switch (type) {
         case EventType::NewServiceNodeV2: return "NewServiceNodeV2";
-        case EventType::NewServiceNodeV3: return "NewServiceNodeV3";
         case EventType::ServiceNodeExitRequest: return "ServiceNodeExitRequest";
         case EventType::ServiceNodeExit: return "ServiceNodeExit";
         case EventType::StakingRequirementUpdated: return "StakingRequirementUpdated";
+        case EventType::NewServiceNodeV3: return "NewServiceNodeV3";
+        case EventType::ServiceNodeExitRequestV2: return "ServiceNodeExitRequestV2";
+        case EventType::ServiceNodeExitV2: return "ServiceNodeExitV2";
+        case EventType::BLS381PubkeysLoaded: return "BLS381PubkeysLoaded";
+        case EventType::BLS381Activated: return "BLS381Activated";
         case EventType::Other: return "Other";
     }
     return "eth_event_type_ERROR";
@@ -42,17 +51,26 @@ EventType get_log_type(const ethyl::LogEntry& log) {
     if (log.topics.empty())
         throw std::runtime_error("No topics in log entry");
 
+    namespace event = eth::contract::event;
     auto event_sig = tools::make_from_hex_guts<crypto::hash>(log.topics[0]);
-    if (event_sig == eth::contract::event::ServiceNodeExitRequest)
+    if (event_sig == event::ServiceNodeExitRequest)
         return EventType::ServiceNodeExitRequest;
-    if (event_sig == eth::contract::event::ServiceNodeExit)
+    if (event_sig == event::ServiceNodeExit)
         return EventType::ServiceNodeExit;
-    if (event_sig == eth::contract::event::StakingRequirementUpdated)
+    if (event_sig == event::StakingRequirementUpdated)
         return EventType::StakingRequirementUpdated;
-    if (event_sig == eth::contract::event::NewServiceNodeV2)
+    if (event_sig == event::NewServiceNodeV2)
         return EventType::NewServiceNodeV2;
-    if (event_sig == eth::contract::event::NewServiceNodeV3)
+    if (event_sig == event::NewServiceNodeV3)
         return EventType::NewServiceNodeV3;
+    if (event_sig == event::ServiceNodeExitRequestV2)
+        return EventType::ServiceNodeExitRequestV2;
+    if (event_sig == event::ServiceNodeExitV2)
+        return EventType::ServiceNodeExitV2;
+    if (event_sig == event::BLS381PubkeysLoaded)
+        return EventType::BLS381PubkeysLoaded;
+    if (event_sig == event::BLS381Activated)
+        return EventType::BLS381Activated;
     return EventType::Other;
 }
 
@@ -67,47 +85,48 @@ using u256 = std::array<std::byte, 32>;
 using tools::skip;
 using tools::skip_t;
 
-static std::string log_more_contributors_than_allowed(
-        size_t num_contributors,
-        size_t max_contributors,
-        const bls_public_key& bls_pk,
-        std::optional<uint64_t> block_number,
-        std::optional<uint64_t> sn_index) {
-    std::string result;
+// The size of a word of ABI-encoded data, such as an integer, an address or an offset.
+constexpr size_t ABI_WORD = 32;
 
-    if (sn_index) {
-        result = "The number of contributors ({}) in the service node blob exceeded the available "
-                 "storage ({}) for service node ({}) w/ BLS public key {} at height {}"_format(
-                         num_contributors,
-                         max_contributors,
-                         *sn_index,
-                         bls_pk,
-                         block_number ? "{}"_format(*block_number) : "(latest)");
-    } else {
-        result = "The number of contributors ({}) in the service node blob exceeded the available "
-                 "storage ({}) for service node w/ BLS public key {} at height {}"_format(
-                         num_contributors,
-                         max_contributors,
-                         bls_pk,
-                         block_number ? "{}"_format(*block_number) : "(latest)");
+// The size of a BLS12-381 public key in ABI-encoded data: bytes32[3] holding the key's X || Y.
+constexpr size_t ABI_BLS381_PUBKEY = 3 * ABI_WORD;
+static_assert(sizeof(bls381::pubkey_coordinates) == ABI_BLS381_PUBKEY);
+
+// Returns the hex of a log's data with one 32-byte word per line, for logging.
+static std::string data_words(std::string_view hex) {
+    if (hex.starts_with("0x") || hex.starts_with("0X"))
+        hex.remove_prefix(2);
+    fmt::memory_buffer buffer{};
+    while (hex.size()) {
+        fmt::format_to(std::back_inserter(buffer), "  {}\n", tools::string_safe_substr(hex, 0, 64));
+        hex = tools::string_safe_substr(hex, 64, hex.size());
     }
-    return result;
+    return fmt::to_string(buffer);
 }
 
-static std::string log_registration_tx(
-        const event::NewServiceNodeBase& item, std::string_view name, std::string_view hex) {
+// Returns the key that a registration event registers the node with: its BN254 key for
+// NewServiceNodeV2, its BLS12-381 key for NewServiceNodeV3.
+static std::string registration_key(const event::NewServiceNodeV2& item) {
+    return "BLS Public Key:    {}"_format(item.bls_pubkey);
+}
+static std::string registration_key(const event::NewServiceNodeV3& item) {
+    return "BLS381 Public Key: {}"_format(item.bls381_pubkey);
+}
+
+template <typename Event>
+static std::string log_new_service_node_tx(const Event& item, std::string_view hex) {
     fmt::memory_buffer buffer{};
     fmt::format_to(
             std::back_inserter(buffer),
             "{} TX components were:\n"
             "- SN Public Key:     {}\n"
-            "- BLS Public Key:    {}\n"
+            "- {}\n"
             "- ED25519 Signature: {}\n"
             "- Fee:               {}\n"
             "- Contributor(s):    {}\n",
-            name,
+            Event::description,
             item.sn_pubkey,
-            item.bls_pubkey,
+            registration_key(item),
             item.ed_signature,
             item.fee,
             item.contributors.size());
@@ -123,190 +142,98 @@ static std::string log_registration_tx(
                 contributor.amount);
     }
 
-    fmt::format_to(std::back_inserter(buffer), "\nThe raw blob was (32 byte chunks/line):\n\n");
-    std::string_view it = hex;
-    if (it.starts_with("0x") || it.starts_with("0X"))
-        it.remove_prefix(2);
-
-    while (it.size()) {
-        std::string_view chunk = tools::string_safe_substr(it, 0, 64);  // Grab 32 byte chunk
-        fmt::format_to(std::back_inserter(buffer), "  {}\n", chunk);    // Output the chunk
-        it = tools::string_safe_substr(it, 64, it.size());              // Advance the it
-    }
-
-    std::string result = fmt::to_string(buffer);
-    return result;
+    fmt::format_to(
+            std::back_inserter(buffer),
+            "\nThe raw blob was (32 byte chunks/line):\n\n{}",
+            data_words(hex));
+    return fmt::to_string(buffer);
 }
 
 static std::string log_new_service_node_exit_request_tx(
         const event::ServiceNodeExitRequest& item, std::string_view hex) {
-    fmt::memory_buffer buffer{};
-    fmt::format_to(
-            std::back_inserter(buffer),
-            "New service exit request components were:\n"
-            "  - Chain ID:   {}\n"
-            "  - BLS Pubkey: {}\n"
-            "  - L2 Height:  {}\n",
-            item.chain_id,
-            item.bls_pubkey,
-            item.l2_height);
-
-    fmt::format_to(std::back_inserter(buffer), "\nThe raw blob was (32 byte chunks/line):\n\n");
-    std::string_view it = hex;
-    if (it.starts_with("0x") || it.starts_with("0X"))
-        it.remove_prefix(2);
-
-    while (it.size()) {
-        std::string_view chunk = tools::string_safe_substr(it, 0, 64);  // Grab 32 byte chunk
-        fmt::format_to(std::back_inserter(buffer), "  {}\n", chunk);    // Output the chunk
-        it = tools::string_safe_substr(it, 64, it.size());              // Advance the it
-    }
-
-    std::string result = fmt::to_string(buffer);
-    return result;
+    return "New service exit request components were:\n"
+           "  - Chain ID:   {}\n"
+           "  - BLS Pubkey: {}\n"
+           "  - L2 Height:  {}\n"
+           "\nThe raw blob was (32 byte chunks/line):\n\n{}"_format(
+                   item.chain_id, item.bls_pubkey, item.l2_height, data_words(hex));
 }
 
 static std::string log_new_service_node_exit_tx(
         const event::ServiceNodeExit& item, std::string_view hex) {
-    fmt::memory_buffer buffer{};
-    fmt::format_to(
-            std::back_inserter(buffer),
-            "New service exit components were:\n"
-            "  - Chain ID:          {}\n"
-            "  - BLS Pubkey:        {}\n"
-            "  - L2 Height:         {}\n"
-            "  - Returned Amount:   {}\n",
-            item.chain_id,
-            item.bls_pubkey,
-            item.l2_height,
-            item.returned_amount);
-
-    fmt::format_to(std::back_inserter(buffer), "\nThe raw blob was (32 byte chunks/line):\n\n");
-    std::string_view it = hex;
-    if (it.starts_with("0x") || it.starts_with("0X"))
-        it.remove_prefix(2);
-
-    while (it.size()) {
-        std::string_view chunk = tools::string_safe_substr(it, 0, 64);  // Grab 32 byte chunk
-        fmt::format_to(std::back_inserter(buffer), "  {}\n", chunk);    // Output the chunk
-        it = tools::string_safe_substr(it, 64, it.size());              // Advance the it
-    }
-
-    std::string result = fmt::to_string(buffer);
-    return result;
+    return "New service exit components were:\n"
+           "  - Chain ID:          {}\n"
+           "  - BLS Pubkey:        {}\n"
+           "  - L2 Height:         {}\n"
+           "  - Returned Amount:   {}\n"
+           "\nThe raw blob was (32 byte chunks/line):\n\n{}"_format(
+                   item.chain_id,
+                   item.bls_pubkey,
+                   item.l2_height,
+                   item.returned_amount,
+                   data_words(hex));
 }
 
-// Decodes a NewServiceNodeV2 or NewServiceNodeV3 log (`name`), which have the same fields, into
-// `item`.
-static void decode_registration(
-        event::NewServiceNodeBase& item,
-        std::string_view name,
+// Parses the fee and the contributors of a registration event (NewServiceNodeV2 or V3) into `item`,
+// whose keys and signature have already been parsed.  `fee256` is the fee word of the event's
+// ServiceNodeParams; `c_offset` and `c_len` are the offset of the contributors array and its
+// length, and `contrib_hex` is the data after them.  `head_size` is the size of the data that comes
+// before the contributors array, which is where the contract's (canonical) encoding puts it.
+// `registration_limits` says whether the fee and the number of contributors are limited (see
+// feature::CONTRACT_REGISTRATION_POLICY).
+template <typename Event>
+static void parse_registration_contributors(
+        Event& item,
+        const u256& fee256,
+        const u256& c_offset,
+        const u256& c_len,
+        std::string_view contrib_hex,
+        uint64_t head_size,
         const ethyl::LogEntry& log,
         bool registration_limits) {
-    // event NewServiceNodeV2(
-    //      uint64 indexed serviceNodeID,
-    //      address initiator,
-    //      { // struct ServiceNodeParams
-    //          BN256G1.G1Point pubkey,
-    //          uint256 serviceNodePubkey,
-    //          (uint256,uint256) serviceNodeSignature,
-    //          uint256 fee,
-    //      },
-    //      [ // Contributors contributors[]
-    //        {
-    //          { // struct Staker
-    //            address addr,
-    //            address beneficiary,
-    //          }
-    //          uint256 stakeAmount,
-    //        }
-    //      ]
-    //
-    // Note:
-    // - address is 32 bytes, the first 12 of which are padding
-    // - fee is between 0 and 10000, despite being packed into a gigantic 256-bit int.
-    // NewServiceNodeV3 has the same fields.
-
-    u256 fee256, c_offset, c_len;
-    std::string_view contrib_hex;
-    std::tie(
-            item.bls_pubkey,
-            item.sn_pubkey,
-            item.ed_signature,
-            fee256,
-            c_offset,
-            c_len,
-            contrib_hex) =
-            tools::split_hex_into<
-                    skip<12 + 20>,
-                    bls_public_key,
-                    crypto::public_key,
-                    crypto::ed25519_signature,
-                    u256,
-                    u256,
-                    u256,
-                    std::string_view>(log.data);
-
-    // NOTE: Decode fee and that it is within acceptable range
     item.fee = tools::decode_integer_be(fee256);
     if (registration_limits && item.fee > cryptonote::STAKING_FEE_BASIS)
         throw std::invalid_argument{"Invalid {} data: fee must be in [0, {}]"_format(
-                name, cryptonote::STAKING_FEE_BASIS)};
+                Event::description, cryptonote::STAKING_FEE_BASIS)};
 
-    // NOTE: Verify that the number of contributors in the blob is
-    // within maximum range
     uint64_t num_contributors = tools::decode_integer_be(c_len);
-    if (registration_limits && num_contributors > oxen::MAX_CONTRIBUTORS_HF19) {
-        throw std::invalid_argument("Invalid {} data: {}\n{}"_format(
-                name,
-                log_more_contributors_than_allowed(
+    if (registration_limits && num_contributors > oxen::MAX_CONTRIBUTORS_HF19)
+        throw std::invalid_argument(
+                "Invalid {} data: the number of contributors ({}) exceeds the maximum ({}) at "
+                "height {}\n{}"_format(
+                        Event::description,
                         num_contributors,
                         oxen::MAX_CONTRIBUTORS_HF19,
-                        item.bls_pubkey,
-                        log.blockNumber,
-                        /*index*/ std::optional<uint64_t>()),
-                log_registration_tx(item, name, log.data)));
-    }
+                        log.blockNumber ? "{}"_format(*log.blockNumber) : "(latest)",
+                        log_new_service_node_tx(item, log.data)));
 
-    // NOTE: Verify that there's atleast one contributor
-    if (num_contributors <= 0) {
+    if (num_contributors == 0)
         throw std::invalid_argument(
-                "Invalid {} data: There must be atleast one contributor, "
-                "received 0\n{}"
-                ""_format(name, log_registration_tx(item, name, log.data)));
-    }
+                "Invalid {} data: There must be at least one contributor, received 0\n{}"_format(
+                        Event::description, log_new_service_node_tx(item, log.data)));
     item.contributors.reserve(num_contributors);
 
-    // NOTE: Verify that the offset to the dynamic part of the
-    // contributors array is correct.
     const uint64_t c_offset_value = tools::decode_integer_be(c_offset);
-    const uint64_t expected_c_offset_value = 32 /*ID*/ + 32 /*recipient*/ + 64 /*BLS Key*/ +
-                                             32 /*SN Key*/ + 64 /*SN Sig*/ + 32 /*Fee*/;
-    if (c_offset_value != expected_c_offset_value) {
+    if (c_offset_value != head_size)
         throw std::invalid_argument(
-                "Invalid {} data: The offset to the contributor payload ({} "
-                "bytes) did not match the offset we derived {}\n{}"
-                ""_format(
-                        name,
+                "Invalid {} data: The offset to the contributor payload ({} bytes) did not match "
+                "the offset we derived {}\n{}"_format(
+                        Event::description,
                         c_offset_value,
-                        expected_c_offset_value,
-                        log_registration_tx(item, name, log.data)));
-    }
+                        head_size,
+                        log_new_service_node_tx(item, log.data)));
 
-    // NOTE: Verify the length of the contributor blob
     const size_t expected_contrib_hex_size =
             2 /*hex*/ * num_contributors * (/*address*/ 32 + /*beneficiary*/ 32 + /*amount*/ 32);
-    if (contrib_hex.size() != expected_contrib_hex_size) {
+    if (contrib_hex.size() != expected_contrib_hex_size)
         throw std::invalid_argument{
-                "Invalid {} data: The hex payload length ({}) derived for "
-                "{} contributors did not match the size we derived of {} hex characters\n"
-                "{}"_format(
-                        name,
+                "Invalid {} data: The hex payload length ({}) derived for {} contributors did not "
+                "match the size we derived of {} hex characters\n{}"_format(
+                        Event::description,
                         contrib_hex.size(),
                         num_contributors,
                         expected_contrib_hex_size,
-                        log_registration_tx(item, name, log.data))};
-    }
+                        log_new_service_node_tx(item, log.data))};
 
     // TODO: Validate the amount, can't be 0, should be min contribution. Is this done in
     // the SNL? Maybe.
@@ -323,7 +250,55 @@ static void decode_registration(
         amt = tools::decode_integer_be128(amt256);
     }
 
-    oxen::log::debug(logcat, "{}", log_registration_tx(item, name, log.data));
+    oxen::log::debug(logcat, "{}", log_new_service_node_tx(item, log.data));
+}
+
+// Parses the data of a BLS381PubkeysLoaded event, an ABI-encoded uint256[] of Ed25519 pubkeys and a
+// bytes32[3][] of BLS12-381 keys, requiring the canonical encoding that the contract emits: the two
+// offsets, then the first array's length and elements, then the second's.  Throws if the data is
+// not such an encoding, or if any of the keys is not a valid BLS12-381 public key.
+static std::vector<event::BLS381LoadedPubkey> parse_loaded_pubkeys(std::string_view hex) {
+    if (hex.starts_with("0x") || hex.starts_with("0X"))
+        hex.remove_prefix(2);
+
+    auto [ed_offset, bls_offset, ed_len, rest] =
+            tools::split_hex_into<u256, u256, u256, std::string_view>(hex);
+    const uint64_t count = tools::decode_integer_be(ed_len);
+    if (tools::decode_integer_be(ed_offset) != 2 * ABI_WORD)
+        throw std::invalid_argument{
+                "Invalid BLS381PubkeysLoaded data: unexpected offset of the "
+                "Ed25519 pubkeys"};
+    // A count too large for the data would also overflow the sizes computed from it.
+    if (count > rest.size() / (2 * (ABI_WORD + ABI_BLS381_PUBKEY)))
+        throw std::invalid_argument{
+                "Invalid BLS381PubkeysLoaded data: {} pubkeys do not fit in the data"_format(
+                        count)};
+    if (tools::decode_integer_be(bls_offset) != 3 * ABI_WORD + count * ABI_WORD)
+        throw std::invalid_argument{
+                "Invalid BLS381PubkeysLoaded data: unexpected offset of the "
+                "BLS12-381 pubkeys"};
+    if (rest.size() != 2 * (count * ABI_WORD + ABI_WORD + count * ABI_BLS381_PUBKEY))
+        throw std::invalid_argument{"Invalid BLS381PubkeysLoaded data: unexpected data size"};
+
+    auto ed_hex = rest.substr(0, 2 * count * ABI_WORD);
+    auto [bls_len, bls_hex] =
+            tools::split_hex_into<u256, std::string_view>(rest.substr(2 * count * ABI_WORD));
+    if (tools::decode_integer_be(bls_len) != count)
+        throw std::invalid_argument{
+                "Invalid BLS381PubkeysLoaded data: the arrays have different lengths"};
+
+    std::vector<event::BLS381LoadedPubkey> result;
+    result.reserve(count);
+    for (uint64_t i = 0; i < count; i++) {
+        auto& loaded = result.emplace_back();
+        bls381::pubkey_coordinates coords;
+        std::tie(loaded.sn_pubkey, ed_hex) =
+                tools::split_hex_into<crypto::public_key, std::string_view>(ed_hex);
+        std::tie(coords, bls_hex) =
+                tools::split_hex_into<bls381::pubkey_coordinates, std::string_view>(bls_hex);
+        loaded.bls381_pubkey = bls381::compress(coords);
+    }
+    return result;
 }
 
 event::StateChangeVariant get_log_event(
@@ -343,20 +318,113 @@ event::StateChangeVariant get_log_event(
     log::trace(logcat, "Parsing L2 log {} ({}) at height {}", event_type, log.topics[0], l2_height);
 
     switch (event_type) {
-        case EventType::NewServiceNodeV2:
-            decode_registration(
-                    result.emplace<event::NewServiceNodeV2>(chain_id, l2_height),
-                    "NewServiceNodeV2",
+        case EventType::NewServiceNodeV2: {
+            // event NewServiceNodeV2(
+            //      uint64 indexed serviceNodeID,
+            //      address initiator,
+            //      { // struct ServiceNodeParams
+            //          BN256G1.G1Point pubkey,
+            //          uint256 serviceNodePubkey,
+            //          (uint256,uint256) serviceNodeSignature,
+            //          uint256 fee,
+            //      },
+            //      [ // Contributors contributors[]
+            //        {
+            //          { // struct Staker
+            //            address addr,
+            //            address beneficiary,
+            //          }
+            //          uint256 stakeAmount,
+            //        }
+            //      ]
+            //
+            // Note:
+            // - address is 32 bytes, the first 12 of which are padding
+            // - fee is between 0 and 10000, despite being packed into a gigantic 256-bit int.
+
+            auto& item = result.emplace<event::NewServiceNodeV2>(chain_id, l2_height);
+
+            u256 fee256, c_offset, c_len;
+            std::string_view contrib_hex;
+            std::tie(
+                    item.bls_pubkey,
+                    item.sn_pubkey,
+                    item.ed_signature,
+                    fee256,
+                    c_offset,
+                    c_len,
+                    contrib_hex) =
+                    tools::split_hex_into<
+                            skip<12 + 20>,
+                            bls_public_key,
+                            crypto::public_key,
+                            crypto::ed25519_signature,
+                            u256,
+                            u256,
+                            u256,
+                            std::string_view>(log.data);
+
+            parse_registration_contributors(
+                    item,
+                    fee256,
+                    c_offset,
+                    c_len,
+                    contrib_hex,
+                    ABI_WORD /*initiator*/ + sizeof(bls_public_key) + ABI_WORD /*SN key*/ +
+                            2 * ABI_WORD /*SN sig*/ + ABI_WORD /*fee*/ +
+                            ABI_WORD /*contributors offset*/,
                     log,
                     registration_limits);
             break;
-        case EventType::NewServiceNodeV3:
-            decode_registration(
-                    result.emplace<event::NewServiceNodeV3>(chain_id, l2_height),
-                    "NewServiceNodeV3",
+        }
+
+        case EventType::NewServiceNodeV3: {
+            // event NewServiceNodeV3(
+            //      uint64 indexed serviceNodeID,
+            //      address initiator,
+            //      bytes32[3] pubkey,
+            //      ServiceNodeParams serviceNode,
+            //      Contributor[] contributors);
+            //
+            // The layout is that of NewServiceNodeV2, with the 96-byte BLS12-381 key X || Y in
+            // place of the 64-byte BN254 key.
+            auto& item = result.emplace<event::NewServiceNodeV3>(l2_height);
+
+            bls381::pubkey_coordinates coords;
+            u256 fee256, c_offset, c_len;
+            std::string_view contrib_hex;
+            std::tie(
+                    coords,
+                    item.sn_pubkey,
+                    item.ed_signature,
+                    fee256,
+                    c_offset,
+                    c_len,
+                    contrib_hex) =
+                    tools::split_hex_into<
+                            skip<12 + 20>,
+                            bls381::pubkey_coordinates,
+                            crypto::public_key,
+                            crypto::ed25519_signature,
+                            u256,
+                            u256,
+                            u256,
+                            std::string_view>(log.data);
+            item.bls381_pubkey = bls381::compress(coords);
+
+            parse_registration_contributors(
+                    item,
+                    fee256,
+                    c_offset,
+                    c_len,
+                    contrib_hex,
+                    ABI_WORD /*initiator*/ + ABI_BLS381_PUBKEY + ABI_WORD /*SN key*/ +
+                            2 * ABI_WORD /*SN sig*/ + ABI_WORD /*fee*/ +
+                            ABI_WORD /*contributors offset*/,
                     log,
                     registration_limits);
             break;
+        }
 
         case EventType::ServiceNodeExitRequest: {
             // event ServiceNodeRemovalRequest(
@@ -371,6 +439,21 @@ event::StateChangeVariant get_log_event(
                     tools::split_hex_into<skip<12 + 20>, bls_public_key>(log.data);
 
             oxen::log::debug(logcat, "{}", log_new_service_node_exit_request_tx(item, log.data));
+            break;
+        }
+        case EventType::ServiceNodeExitRequestV2: {
+            // event ServiceNodeExitRequestV2(
+            //      uint64 indexed serviceNodeID,
+            //      address initiator,
+            //      uint256 ed25519Pubkey,
+            //      bytes32[3] bls381Pubkey);
+            // The BLS12-381 key is there for observers of the contract that do not keep their own
+            // table of keys: oxend identifies the node by its Ed25519 pubkey.
+            auto& item = result.emplace<event::ServiceNodeExitRequestV2>(l2_height);
+            std::tie(item.sn_pubkey) = tools::
+                    split_hex_into<skip<ABI_WORD>, crypto::public_key, skip<ABI_BLS381_PUBKEY>>(
+                            log.data);
+            oxen::log::debug(logcat, "{} from L2 log data:\n{}", item, data_words(log.data));
             break;
         }
         case EventType::ServiceNodeExit: {
@@ -391,12 +474,45 @@ event::StateChangeVariant get_log_event(
             oxen::log::debug(logcat, "{}", log_new_service_node_exit_tx(item, log.data));
             break;
         }
+        case EventType::ServiceNodeExitV2: {
+            // event ServiceNodeExitV2(
+            //      uint64 indexed serviceNodeID,
+            //      address initiator,
+            //      uint256 returnedAmount,
+            //      uint256 ed25519Pubkey,
+            //      bytes32[3] bls381Pubkey);
+            // As with ServiceNodeExitRequestV2, the BLS12-381 key is not used.
+            auto& item = result.emplace<event::ServiceNodeExitV2>(l2_height);
+            u256 amt256;
+            std::tie(amt256, item.sn_pubkey) = tools::split_hex_into<
+                    skip<ABI_WORD>,
+                    u256,
+                    crypto::public_key,
+                    skip<ABI_BLS381_PUBKEY>>(log.data);
+            item.returned_amount = tools::decode_integer_be128(amt256);
+            oxen::log::debug(logcat, "{} from L2 log data:\n{}", item, data_words(log.data));
+            break;
+        }
         case EventType::StakingRequirementUpdated: {
             // event StakingRequirementUpdated(uint256 newRequirement);
 
             auto& item = result.emplace<event::StakingRequirementUpdated>(chain_id, l2_height);
             auto [amt256] = tools::split_hex_into<u256>(log.data);
             item.staking_requirement = tools::decode_integer_be(amt256);
+            break;
+        }
+        case EventType::BLS381PubkeysLoaded: {
+            // event BLS381PubkeysLoaded(uint256[] ed25519Pubkeys, bytes32[3][] bls381Pubkeys);
+            auto& item = result.emplace<event::BLS381PubkeysLoaded>(l2_height);
+            item.pubkeys = parse_loaded_pubkeys(log.data);
+            oxen::log::debug(logcat, "{} from L2 log data:\n{}", item, data_words(log.data));
+            break;
+        }
+        case EventType::BLS381Activated: {
+            // event BLS381Activated(uint256 totalNodes);
+            auto& item = result.emplace<event::BLS381Activated>(l2_height);
+            auto [total256] = tools::split_hex_into<u256>(log.data);
+            item.total_nodes = tools::decode_integer_be(total256);
             break;
         }
         case EventType::Other: break;
@@ -504,37 +620,81 @@ ServiceNodeIDs RewardsContract::parse_all_service_node_ids(std::string_view call
     return result;
 }
 
-void RewardsContract::get_non_signers(
-        std::unordered_set<bls_public_key> bls_public_keys,
-        std::function<void(std::optional<NonSigners>)> callback) {
+// Returns the length of the ABI-encoded dynamic array whose offset is `offset_word`, and the hex of
+// its elements, in the ABI-encoded call result `hex`.  Throws unless the result holds
+// `element_size` bytes for each element.
+static std::pair<uint64_t, std::string_view> abi_dynamic_array(
+        std::string_view hex, const u256& offset_word, size_t element_size) {
+    const uint64_t offset = tools::decode_integer_be(offset_word);
+    if (offset > hex.size() / 2)
+        throw std::invalid_argument{"array offset {} is past the end of the data"_format(offset)};
+    auto [len_word, elements] =
+            tools::split_hex_into<u256, std::string_view>(hex.substr(2 * offset));
+    const uint64_t len = tools::decode_integer_be(len_word);
+    if (len > elements.size() / (2 * element_size))
+        throw std::invalid_argument{"array of {} elements does not fit in the data"_format(len)};
+    return {len, elements.substr(0, 2 * len * element_size)};
+}
 
-    all_service_node_ids(
-            std::nullopt,
-            [callback = std::move(callback),
-             bls_pks = std::move(bls_public_keys)](std::optional<ServiceNodeIDs> snids) mutable {
-                if (!snids) {
-                    log::warning(logcat, "fetching all SN ids failed!");
-                    callback(std::nullopt);
-                    return;
+ServiceNodeIDsV2 RewardsContract::parse_all_service_node_ids_v2(std::string_view call_result_hex) {
+    if (call_result_hex.starts_with("0x") || call_result_hex.starts_with("0X"))
+        call_result_hex.remove_prefix(2);
+
+    // The result is (uint64[] ids, uint256[] ed25519Pubkeys, bytes32[3][] bls381Pubkeys).
+    [[maybe_unused]] auto [ids_offset, ed_offset, bls_offset, arrays] =
+            tools::split_hex_into<u256, u256, u256, std::string_view>(call_result_hex);
+    auto [num_ids, ids_hex] = abi_dynamic_array(call_result_hex, ids_offset, ABI_WORD);
+    auto [num_ed, ed_hex] = abi_dynamic_array(call_result_hex, ed_offset, ABI_WORD);
+    auto [num_bls, bls_hex] = abi_dynamic_array(call_result_hex, bls_offset, ABI_BLS381_PUBKEY);
+    if (num_ed != num_ids || num_bls != num_ids)
+        throw std::invalid_argument{
+                "The numbers of ids ({}), Ed25519 pubkeys ({}) and BLS12-381 pubkeys ({}) "
+                "returned do not match"_format(num_ids, num_ed, num_bls)};
+
+    ServiceNodeIDsV2 result;
+    result.reserve(num_ids);
+    for (uint64_t i = 0; i < num_ids; i++) {
+        u256 id;
+        auto& node = result.emplace_back();
+        bls381::pubkey_coordinates coords;
+        std::tie(id, ids_hex) = tools::split_hex_into<u256, std::string_view>(ids_hex);
+        std::tie(node.ed25519_pubkey, ed_hex) =
+                tools::split_hex_into<crypto::public_key, std::string_view>(ed_hex);
+        std::tie(coords, bls_hex) =
+                tools::split_hex_into<bls381::pubkey_coordinates, std::string_view>(bls_hex);
+        node.id = tools::decode_integer_be(id);
+        if (std::any_of(coords.begin(), coords.end(), [](uint8_t b) { return b != 0; }))
+            node.bls381_pubkey = bls381::compress(coords);
+    }
+    return result;
+}
+
+void RewardsContract::all_service_node_ids_v2(
+        std::optional<uint64_t> height,
+        std::function<void(std::optional<ServiceNodeIDsV2>, bool unsupported)> callback) {
+    provider.callReadFunctionAsync(
+            contract_address,
+            "0x{:x}"_format(contract::call::ServiceNodeRewards_allServiceNodeIDsV2),
+            [callback = std::move(callback)](ethyl::Provider::json_response response) {
+                if (auto* error = std::get_if<ethyl::Provider::JsonRpcError>(&response)) {
+                    bool reverted = error->is_execution_reverted();
+                    log::warning(logcat, "allServiceNodeIDsV2 request failed: {}", error->message);
+                    return callback(std::nullopt, reverted);
                 }
-                auto ns = std::make_optional<NonSigners>();
-                for (const auto& [id, pk] : *snids) {
-                    if (!bls_pks.erase(pk))
-                        ns->missing_ids.push_back(id);
+                auto* result = std::get_if<nlohmann::json>(&response);
+                if (!result || !result->is_string()) {
+                    log::warning(logcat, "No valid allServiceNodeIDsV2 response");
+                    return callback(std::nullopt, false);
                 }
-                ns->unwanted = std::move(bls_pks);
-
-                log::debug(
-                        logcat,
-                        "Found {} missing signers ({}), {} extra signers",
-                        ns->missing_ids.size(),
-                        fmt::join(ns->missing_ids, ","),
-                        ns->unwanted.size());
-                if (!ns->unwanted.empty())
-                    log::trace(logcat, "Extra signers:\n- {}", fmt::join(ns->unwanted, "\n- "));
-
-                callback(std::move(ns));
-            });
+                try {
+                    callback(parse_all_service_node_ids_v2(result->get<std::string_view>()), false);
+                } catch (const std::exception& e) {
+                    log::warning(
+                            logcat, "Failed to parse allServiceNodeIDsV2 response: {}", e.what());
+                    callback(std::nullopt, false);
+                }
+            },
+            height ? "0x{:x}"_format(*height) : "latest");
 }
 
 }  // namespace eth

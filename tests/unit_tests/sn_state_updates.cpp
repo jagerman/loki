@@ -34,12 +34,11 @@ sn_state_driver driver(size_t nodes = 30) {
 }
 
 // The first HF23 block converts every node's fee to the nearest basis points and carries every
-// currency's rate, SESH's and FOLD's both 0 (so paying nothing); the state, which holds no rates,
-// keeps its version.
+// currency's rate, SESH's and FOLD's both 0 (so paying nothing); the state before it, which a pop
+// or a reorg goes back to, keeps every node's fee in portions.
 TEST(sn_state_updates, fork_crossing) {
     auto d = driver();
     d.add_until(HF23_HEIGHT - 1);
-    const auto version = service_nodes::serialize_state(d.state)[0];
     // Pulse quorums are built from the stored blocks' entropy: 11 validators before HF23
     ASSERT_TRUE(d.state.quorums.pulse);
     EXPECT_EQ(d.state.quorums.pulse->validators.size(), 11);
@@ -49,6 +48,7 @@ TEST(sn_state_updates, fork_crossing) {
     for (size_t i = 0; i < d.nodes.size(); i++)
         portions[d.nodes[i]] = fee_of(i);
 
+    const auto before = d.state;
     auto b = d.next_block();
     EXPECT_EQ(b.l2_rates, (rates{0u, 0u}));
     auto result = d.add(b);
@@ -68,7 +68,32 @@ TEST(sn_state_updates, fork_crossing) {
             service_nodes::PULSE_QUORUM_NUM_VALIDATORS(
                     cryptonote::hf::hf23_fold, d.nodes.size()));
 
-    EXPECT_EQ(service_nodes::serialize_state(d.state)[0], version);
+    ASSERT_EQ(before.service_nodes_infos.size(), d.nodes.size());
+    for (const auto& [pk, info] : before.service_nodes_infos) {
+        ASSERT_TRUE(std::holds_alternative<fee_portions>(info->fee));
+        EXPECT_EQ(std::get<fee_portions>(info->fee).portions, portions.at(pk));
+        EXPECT_FALSE(info->staking_token);
+    }
+}
+
+// A state from before HF23, written by this version (at the newest record format) and loaded again,
+// still has every node's fee in portions, and serializes to the same bytes.
+TEST(sn_state_updates, pre_hf23_round_trip) {
+    auto d = driver();
+    d.add_until(HF23_HEIGHT - 1);
+
+    const auto blob = service_nodes::serialize_state(d.state);
+    service_nodes::service_node_list::state_t loaded{nullptr};
+    service_nodes::deserialize_state(blob, loaded);
+    ASSERT_EQ(loaded.service_nodes_infos.size(), d.nodes.size());
+    for (size_t i = 0; i < d.nodes.size(); i++) {
+        const auto& info = *loaded.service_nodes_infos.at(d.nodes[i]);
+        EXPECT_EQ(info.version, service_nodes::service_node_info::version_t::v9_fee_kind_staking_token_bls381);
+        ASSERT_TRUE(std::holds_alternative<fee_portions>(info.fee));
+        EXPECT_EQ(std::get<fee_portions>(info.fee).portions, fee_of(i));
+        EXPECT_FALSE(info.staking_token);
+    }
+    EXPECT_EQ(service_nodes::serialize_state(loaded), blob);
 }
 
 // With no pool rate votes yet, every HF23 block carries both rates at 0 and pays nothing from the
