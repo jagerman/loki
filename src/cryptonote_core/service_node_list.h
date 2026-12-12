@@ -948,6 +948,13 @@ class service_node_list {
         }
     }
 
+    /// Returns true if the pubkey belongs to a recently removed node.
+    bool is_recently_removed_node(const crypto::public_key& pk) const {
+        bool found = false;
+        if_recently_removed_node(pk, [&found](const recently_removed_node&) { found = true; });
+        return found;
+    }
+
     /// Iterates through `service_node_address`es (pubkeys, ip, port) of all current and expired
     /// (yet to be removed from smart contract) SNs with potentially reachable, known addresses (via
     /// a recently received valid proof), calling the given callback with the address info.  Service
