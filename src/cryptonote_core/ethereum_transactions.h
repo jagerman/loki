@@ -69,15 +69,11 @@ cryptonote::transaction make_event_tx(cryptonote::hf hf_version, const Event& ev
     return tx;
 }
 
-// Validates an L2 event transaction of type `txtype` under the rules of hard fork `hf_version` of
-// network `nettype`.  `block_height` is the height of the block that contains the transaction when
-// validating the transactions of a block, and nullopt when validating a transaction for the
-// mempool.  Returns false, setting `reason` if given, if the transaction is invalid.
+// Validates an L2 event transaction of type `txtype` under the rules of hard fork `hf_version`.
+// Returns false, setting `reason` if given, if the transaction is invalid.
 bool validate_event_tx(
         cryptonote::txtype txtype,
         cryptonote::hf hf_version,
-        cryptonote::network_type nettype,
-        std::optional<uint64_t> block_height,
         const cryptonote::transaction& tx,
         std::string* reason);
 

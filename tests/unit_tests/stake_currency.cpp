@@ -105,8 +105,8 @@ TEST(stake_currency, new_token_registration_txs_from_hf23) {
     const auto tx = eth::make_event_tx(HF23, reg);
     EXPECT_EQ(tx.type, cryptonote::txtype::ethereum_new_service_node_v3);
     std::string reason;
-    EXPECT_TRUE(eth::validate_event_tx(tx.type, HF23, NET, std::nullopt, tx, &reason)) << reason;
-    EXPECT_FALSE(eth::validate_event_tx(tx.type, HF22, NET, std::nullopt, tx, &reason));
+    EXPECT_TRUE(eth::validate_event_tx(tx.type, HF23, tx, &reason)) << reason;
+    EXPECT_FALSE(eth::validate_event_tx(tx.type, HF22, tx, &reason));
 
     auto event = eth::extract_event(tx);
     ASSERT_TRUE(std::holds_alternative<NewServiceNodeV3>(event));
