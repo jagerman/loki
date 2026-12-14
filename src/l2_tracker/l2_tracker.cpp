@@ -727,7 +727,7 @@ void L2Tracker::update_logs_internal() {
                                 hf_version < cryptonote::feature::STAKE_CURRENCIES) {
                                 log::warning(
                                         logcat,
-                                        "Ignoring a registration in the new token before HF{}: {}",
+                                        "Ignoring a BLS12-381 registration before HF{}: {}",
                                         static_cast<int>(cryptonote::feature::STAKE_CURRENCIES),
                                         std::get<event::NewServiceNodeV3>(tx).to_string());
                                 continue;

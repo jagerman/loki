@@ -17,12 +17,12 @@ namespace event {
     const crypto::hash StakingRequirementUpdated =
             crypto::keccak("StakingRequirementUpdated(uint256)"sv);
 
-    // A registration with a BLS12-381 key, staked in the new token.
+    // A registration with a BLS12-381 key, staked in the token that it names.
     //
     // TODO: check this signature against the contract that emits the event once it is written.
     const crypto::hash NewServiceNodeV3 = crypto::keccak(
-            "NewServiceNodeV3(uint64,address,bytes32[3],(uint256,uint256,uint256,uint16),((address,"
-            "address),uint256)[])"sv);
+            "NewServiceNodeV3(uint64,address,address,bytes32[3],(uint256,uint256,uint256,uint16),(("
+            "address,address),uint256)[])"sv);
 
     const crypto::hash ServiceNodeExitRequestV2 =
             crypto::keccak("ServiceNodeExitRequestV2(uint64,address,uint256,bytes32[3])"sv);

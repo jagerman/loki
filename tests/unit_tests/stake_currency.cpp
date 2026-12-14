@@ -1,5 +1,5 @@
-// Registrations staked in the new token (NewServiceNodeV3, from HF23, with a BLS12-381 key), and
-// the staking token each node's record carries from HF23.
+// Registrations with a BLS12-381 key (NewServiceNodeV3, from HF23), which name the token that they
+// are staked in, and the staking token each node's record carries from HF23.
 
 #include <gtest/gtest.h>
 #include <sodium/crypto_sign_ed25519.h>
@@ -34,8 +34,8 @@ eth::address token(std::string_view hex) {
     return tools::make_from_hex_guts<eth::address>(hex);
 }
 
-// A registration (with a BN254 key for V2, with a BLS12-381 key for V3) whose only contributor
-// stakes `amount`, properly signed by a new node key
+// A registration (with a BN254 key for V2, with a BLS12-381 key and staked in the new token for V3)
+// whose only contributor stakes `amount`, properly signed by a new node key
 template <typename Event>
 Event registration(const oxen::uint128& amount, uint8_t id) {
     Event reg;
@@ -49,6 +49,7 @@ Event registration(const oxen::uint128& amount, uint8_t id) {
     c.amount = amount;
     std::vector<uint8_t> msg;
     if constexpr (std::same_as<Event, NewServiceNodeV3>) {
+        reg.staking_token = token(cryptonote::get_config(NET).ETHEREUM_FOLD_TOKEN);
         std::array<uint8_t, 32> ikm{};
         ikm[0] = id;
         reg.bls381_pubkey = eth::bls381::get_pubkey(eth::bls381::keygen(ikm));
@@ -141,6 +142,42 @@ TEST(stake_currency, registration_records_its_staking_token) {
                 service_nodes::service_node_info::version_t::v9_fee_kind_staking_token_bls381);
         EXPECT_EQ(loaded.staking_token, info->staking_token);
         EXPECT_TRUE(loaded == *info);
+    }
+}
+
+// A V3 registration names the token that it is staked in, which may be SESH (for a node that the
+// contract lets stake SESH after its switch to BLS12-381 keys) or the new token
+TEST(stake_currency, bls381_registration_staked_in_sesh) {
+    const auto sesh = token(cryptonote::get_config(NET).ETHEREUM_SESH_TOKEN);
+    service_node_list::state_t state{nullptr};
+    state.bls381_active = true;
+    auto v3 = registration<NewServiceNodeV3>(25'000'000'000'000u, 3);
+    v3.staking_token = sesh;
+    ASSERT_TRUE(state.process_confirmed_event(v3, confirm(HF23)).success);
+    const auto& info = *state.service_nodes_infos.at(v3.sn_pubkey);
+    EXPECT_EQ(info.staking_token, sesh);
+    EXPECT_EQ(info.staking_requirement, 25'000'000'000'000u);
+}
+
+TEST(stake_currency, bls381_registration_staked_in_the_new_token) {
+    const auto new_token = token(cryptonote::get_config(NET).ETHEREUM_FOLD_TOKEN);
+    service_node_list::state_t state{nullptr};
+    state.bls381_active = true;
+    auto v3 = registration<NewServiceNodeV3>(1000u, 4);
+    v3.staking_token = new_token;
+    ASSERT_TRUE(state.process_confirmed_event(v3, confirm(HF23)).success);
+    EXPECT_EQ(state.service_nodes_infos.at(v3.sn_pubkey)->staking_token, new_token);
+}
+
+TEST(stake_currency, bls381_registration_in_another_token_ignored) {
+    service_node_list::state_t state{nullptr};
+    state.bls381_active = true;
+    auto v3 = registration<NewServiceNodeV3>(1000u, 6);
+    for (const auto& other :
+         {eth::address{}, token("0x6666666666666666666666666666666666666666")}) {
+        v3.staking_token = other;
+        EXPECT_FALSE(state.process_confirmed_event(v3, confirm(HF23)).success);
+        EXPECT_FALSE(state.service_nodes_infos.count(v3.sn_pubkey));
     }
 }
 

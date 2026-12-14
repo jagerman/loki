@@ -68,10 +68,12 @@ struct test_node {
         return sig;
     }
 
-    // Returns this node's BLS12-381 registration, with one contributor staking the whole
+    // Returns this node's BLS12-381 registration, with one contributor staking the whole SESH
     // requirement.
     eth::event::NewServiceNodeV3 registration_v3() const {
         eth::event::NewServiceNodeV3 reg{1000};
+        reg.staking_token = tools::make_from_hex_guts<eth::address>(
+                cryptonote::get_config(NETTYPE).ETHEREUM_SESH_TOKEN);
         reg.sn_pubkey = pubkey;
         reg.bls381_pubkey = bls381_pubkey;
         reg.ed_signature = sign(bls381_registration::make_ed25519_v2_message(

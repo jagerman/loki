@@ -283,7 +283,8 @@ struct GET_HEIGHT : PUBLIC, LEGACY, NO_ARGS {
 ///         (Ed25519), `fee` (in hundredths of a percent) and `contributors` (each with `address`,
 ///         `beneficiary` and `amount`, a "0x" quantity).
 ///       - `ethereum_new_service_node_v3`: as `ethereum_new_service_node_v2`, but with
-///         `bls381_pubkey` (the node's BLS12-381 pubkey) in place of `bls_pubkey`.
+///         `bls381_pubkey` (the node's BLS12-381 pubkey) in place of `bls_pubkey`, and with
+///         `staking_token`, the address of the token that the node is staked in.
 ///       - `ethereum_service_node_exit_request`: `bls_pubkey`.
 ///       - `ethereum_service_node_exit_request_v2`: `service_node_pubkey`.
 ///       - `ethereum_service_node_exit`: `bls_pubkey`, `returned_amount` (a "0x" quantity).
@@ -3081,8 +3082,8 @@ struct GET_SN_STATE_CHANGES : RPC_COMMAND {
 /// - `latest_height` -- the latest L2 height retrieved
 /// - `synced_height` -- the L2 height up to which L2 events have been processed.
 /// - `registrations` -- recently observed L2 registration events, staked in SESH
-/// - `registrations_v3` -- recently observed L2 registration events staked in the new token (from
-///   HF23)
+/// - `registrations_v3` -- recently observed L2 registration events with a BLS12-381 key, staked in
+///   SESH or the new token (from HF23)
 /// - `unlocks` -- recently observed L2 unlock events
 /// - `exits` -- recently observed L2 exit events (both regular and liquidations)
 /// - `req_changes` -- recently objected L2 staking requirement changes.  This is typically empty,

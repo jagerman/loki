@@ -863,6 +863,7 @@ namespace {
         void operator()(const eth::event::NewServiceNodeV3& x) {
             set("type", l2_event_type(x));
             set("l2_height", x.l2_height);
+            set("staking_token", "{}"_format(x.staking_token));
             set("bls381_pubkey", x.bls381_pubkey);
             set("service_node_pubkey", x.sn_pubkey);
             set("signature", x.ed_signature);
@@ -3679,11 +3680,7 @@ void core_rpc_server::add_event_details(
     json_binary_proxy entry_bin{
             entry, pending.is_bt() ? json_binary_proxy::fmt::bt : json_binary_proxy::fmt::hex};
     entry_bin["bls381_pubkey"] = newsn.bls381_pubkey;
-    add_registration_details(
-            pending,
-            std::move(entry),
-            newsn,
-            tools::make_from_hex_guts<eth::address>(get_config(nettype()).ETHEREUM_FOLD_TOKEN));
+    add_registration_details(pending, std::move(entry), newsn, newsn.staking_token);
 }
 template <typename Registration>
 void core_rpc_server::add_registration_details(

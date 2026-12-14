@@ -317,8 +317,8 @@ namespace feature {
     // Every reward currency's rate in every block header (l2_rates), from which the reward split
     // pays each currency
     constexpr auto CURRENCY_RATES = hf::hf23_fold;
-    // Registrations staked in the new token (NewServiceNodeV3), and every service node's stake
-    // currency recorded by its token address
+    // Registrations that name the token that they are staked in (NewServiceNodeV3), and every
+    // service node's stake currency recorded by its token address
     constexpr auto STAKE_CURRENCIES = hf::hf23_fold;
     // A claim of rewards is signed as every currency's balance (the contract's
     // updateRewardsBalances), no longer as a single SESH amount (updateRewardsBalance)

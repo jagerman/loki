@@ -217,7 +217,7 @@ TEST(stake_amounts, decoder_refuses_amounts_from_2_128) {
 TEST(stake_amounts, new_token_registration_topic) {
     EXPECT_EQ(
             topic(eth::contract::event::NewServiceNodeV3),
-            "0x8ffbcf71ba46cf8a28f18f8c427fcfddf49c3d5e9e90bf8bf6e6112364d98b69");
+            "0x29f4aa5949b28e56f06af241306f9656730dacf01d0466688ef21c01fa81d792");
 }
 
 // A deregistered node staked in an 18-decimal token: its exit returns every contribution in full

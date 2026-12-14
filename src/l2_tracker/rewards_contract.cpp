@@ -104,13 +104,14 @@ static std::string data_words(std::string_view hex) {
     return fmt::to_string(buffer);
 }
 
-// Returns the key that a registration event registers the node with: its BN254 key for
-// NewServiceNodeV2, its BLS12-381 key for NewServiceNodeV3.
-static std::string registration_key(const event::NewServiceNodeV2& item) {
+// Returns the log lines of the fields that differ between the registration events: the BN254 key
+// of a NewServiceNodeV2, and the BLS12-381 key and the staking token of a NewServiceNodeV3.
+static std::string registration_lines(const event::NewServiceNodeV2& item) {
     return "BLS Public Key:    {}"_format(item.bls_pubkey);
 }
-static std::string registration_key(const event::NewServiceNodeV3& item) {
-    return "BLS381 Public Key: {}"_format(item.bls381_pubkey);
+static std::string registration_lines(const event::NewServiceNodeV3& item) {
+    return "BLS381 Public Key: {}\n- Staking Token:     {}"_format(
+            item.bls381_pubkey, item.staking_token);
 }
 
 template <typename Event>
@@ -126,7 +127,7 @@ static std::string log_new_service_node_tx(const Event& item, std::string_view h
             "- Contributor(s):    {}\n",
             Event::description,
             item.sn_pubkey,
-            registration_key(item),
+            registration_lines(item),
             item.ed_signature,
             item.fee,
             item.contributors.size());
@@ -382,18 +383,20 @@ event::StateChangeVariant get_log_event(
             // event NewServiceNodeV3(
             //      uint64 indexed serviceNodeID,
             //      address initiator,
+            //      address token,
             //      bytes32[3] pubkey,
             //      ServiceNodeParams serviceNode,
             //      Contributor[] contributors);
             //
-            // The layout is that of NewServiceNodeV2, with the 96-byte BLS12-381 key X || Y in
-            // place of the 64-byte BN254 key.
+            // The layout is that of NewServiceNodeV2, with the staking token after the initiator
+            // and the 96-byte BLS12-381 key X || Y in place of the 64-byte BN254 key.
             auto& item = result.emplace<event::NewServiceNodeV3>(l2_height);
 
             bls381::pubkey_coordinates coords;
             u256 fee256, c_offset, c_len;
             std::string_view contrib_hex;
             std::tie(
+                    item.staking_token,
                     coords,
                     item.sn_pubkey,
                     item.ed_signature,
@@ -403,6 +406,8 @@ event::StateChangeVariant get_log_event(
                     contrib_hex) =
                     tools::split_hex_into<
                             skip<12 + 20>,
+                            skip<12>,
+                            eth::address,
                             bls381::pubkey_coordinates,
                             crypto::public_key,
                             crypto::ed25519_signature,
@@ -418,8 +423,8 @@ event::StateChangeVariant get_log_event(
                     c_offset,
                     c_len,
                     contrib_hex,
-                    ABI_WORD /*initiator*/ + ABI_BLS381_PUBKEY + ABI_WORD /*SN key*/ +
-                            2 * ABI_WORD /*SN sig*/ + ABI_WORD /*fee*/ +
+                    ABI_WORD /*initiator*/ + ABI_WORD /*token*/ + ABI_BLS381_PUBKEY +
+                            ABI_WORD /*SN key*/ + 2 * ABI_WORD /*SN sig*/ + ABI_WORD /*fee*/ +
                             ABI_WORD /*contributors offset*/,
                     log,
                     registration_limits);

@@ -59,6 +59,8 @@ eth::address repeated_address(uint8_t byte) {
     return a;
 }
 
+const auto STAKING_TOKEN = repeated_address(0x66);
+
 template <typename Contributor>
 std::vector<Contributor> make_contributors() {
     std::vector<Contributor> result(2);
@@ -139,6 +141,7 @@ TEST(l2_events, legacy_encodings) {
 
 TEST(l2_events, bls381_encodings) {
     eth::event::NewServiceNodeV3 reg{L2_HEIGHT};
+    reg.staking_token = STAKING_TOKEN;
     reg.sn_pubkey = SN_PUBKEY;
     reg.bls381_pubkey = BLS381_PUBKEY_A;
     reg.ed_signature = SIGNATURE;
@@ -147,6 +150,7 @@ TEST(l2_events, bls381_encodings) {
     check_encoding(
             reg,
             "81f8948c2f"
+            "6666666666666666666666666666666666666666"
             "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf"
             "a491d1b0ecd9bb917989f0e74f0dea0422eac4a873e5e2644f368dffb9a6e20f"
             "d6e10c1b77654d067c0618f6e5a7f79a"
@@ -213,13 +217,14 @@ namespace {
 // The event signatures (topic 0) and data of rewards contract logs below were produced with the
 // Python eth_abi and eth_utils packages, encoding the arguments of each event as it is declared in
 // eth-sn-contracts' ServiceNodeRewards.sol (the indexed service node ID is a topic, and so is not
-// in the data).  The initiator is 0x4444...44, and the keys, signature and contributors are those
-// used above.
+// in the data).  The initiator is 0x4444...44, the staking token 0x6666...66, and the keys,
+// signature and contributors are those used above.
 
 // NewServiceNodeV3
-constexpr auto NEWSERVICENODEV3_TOPIC = "8ffbcf71ba46cf8a28f18f8c427fcfddf49c3d5e9e90bf8bf6e6112364d98b69"sv;
+constexpr auto NEWSERVICENODEV3_TOPIC = "29f4aa5949b28e56f06af241306f9656730dacf01d0466688ef21c01fa81d792"sv;
 constexpr auto NEWSERVICENODEV3_DATA =
         "0000000000000000000000004444444444444444444444444444444444444444"
+        "0000000000000000000000006666666666666666666666666666666666666666"
         "0491d1b0ecd9bb917989f0e74f0dea0422eac4a873e5e2644f368dffb9a6e20f"
         "d6e10c1b77654d067c0618f6e5a7f79a17cd7061575d3e8034fcea62adaa1a3b"
         "c38dca4b50e4c5c01d04dd78037c9cee914e17944ea99e7ad84278e5d49f36c4"
@@ -227,7 +232,7 @@ constexpr auto NEWSERVICENODEV3_DATA =
         "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf"
         "e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
         "00000000000000000000000000000000000000000000000000000000000004d2"
-        "0000000000000000000000000000000000000000000000000000000000000120"
+        "0000000000000000000000000000000000000000000000000000000000000140"
         "0000000000000000000000000000000000000000000000000000000000000002"
         "0000000000000000000000001111111111111111111111111111111111111111"
         "0000000000000000000000001111111111111111111111111111111111111111"
@@ -300,6 +305,7 @@ TEST(l2_events, parse_bls381_logs) {
         auto* reg = std::get_if<eth::event::NewServiceNodeV3>(&ev);
         ASSERT_TRUE(reg);
         eth::event::NewServiceNodeV3 expected{LOG_HEIGHT};
+        expected.staking_token = STAKING_TOKEN;
         expected.sn_pubkey = SN_PUBKEY;
         expected.bls381_pubkey = BLS381_PUBKEY_A;
         expected.ed_signature = SIGNATURE;
@@ -372,7 +378,7 @@ TEST(l2_events, parse_bls381_logs_128_bit_amounts) {
     const oxen::uint128 expected = oxen::uint128{1u} << 100;
 
     std::string reg_data{NEWSERVICENODEV3_DATA};
-    reg_data.replace(12 * WORD, WORD, amount);
+    reg_data.replace(13 * WORD, WORD, amount);
     auto ev = eth::get_log_event(CHAIN_ID, make_log(NEWSERVICENODEV3_TOPIC, reg_data), HF_BLS381);
     auto* reg = std::get_if<eth::event::NewServiceNodeV3>(&ev);
     ASSERT_TRUE(reg);
@@ -388,10 +394,10 @@ TEST(l2_events, parse_bls381_logs_128_bit_amounts) {
 }
 
 TEST(l2_events, parse_bls381_logs_rejects_invalid_keys) {
-    // The registration's key X (word 2) with the last byte of Y (word 4) changed is not on the
-    // curve.
+    // The registration's key X || Y (words 2-4, after the initiator and the token) with its last
+    // byte changed is not on the curve.
     std::string bad_reg{NEWSERVICENODEV3_DATA};
-    bad_reg[4 * 64 - 1] = bad_reg[4 * 64 - 1] == '0' ? '1' : '0';
+    bad_reg[5 * 64 - 1] = bad_reg[5 * 64 - 1] == '0' ? '1' : '0';
     EXPECT_THROW(
             eth::get_log_event(CHAIN_ID, make_log(NEWSERVICENODEV3_TOPIC, bad_reg), HF_BLS381),
             std::invalid_argument);

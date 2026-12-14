@@ -161,9 +161,10 @@ struct extra_printer {
         for (const auto& contributor : x.contributors)
             contributors.push_back("{{address: {}, beneficiary: {}, amount: {}}}"_format(
                     contributor.address, contributor.beneficiary, print_money(contributor.amount)));
-        return "New Ethereum Service Node v3: L2 @{}, SN: {}, BLS12-381 pub: {}, fee: {}, "
-               "contributors: [{}], signature: {}"_format(
+        return "New Ethereum Service Node v3: L2 @{}, staking token: {}, SN: {}, "
+               "BLS12-381 pub: {}, fee: {}, contributors: [{}], signature: {}"_format(
                        x.l2_height,
+                       x.staking_token,
                        x.sn_pubkey,
                        x.bls381_pubkey,
                        x.fee,

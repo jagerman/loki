@@ -2343,7 +2343,7 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
     if (confirm.hf_version < feature::STAKE_CURRENCIES) {
         log::error(
                 logcat,
-                "Registration in the new token for {} before HF{} ignored",
+                "BLS12-381 service node registration for {} before HF{} ignored",
                 new_sn.sn_pubkey,
                 static_cast<int>(feature::STAKE_CURRENCIES));
         return {};
@@ -2354,6 +2354,20 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
                 "BLS12-381 service node registration from ethereum for {} ignored: the switch of "
                 "the rewards contract to BLS12-381 keys has not been confirmed",
                 new_sn.sn_pubkey);
+        return {};
+    }
+    // The contract decides whether a node may be staked in SESH, so that is not checked here; oxend
+    // only requires that the token is SESH or the new token.
+    const auto& netconf = get_config(confirm.nettype);
+    const auto sesh = tools::make_from_hex_guts<eth::address>(netconf.ETHEREUM_SESH_TOKEN);
+    const auto new_token = tools::make_from_hex_guts<eth::address>(netconf.ETHEREUM_FOLD_TOKEN);
+    if (new_sn.staking_token != sesh && new_sn.staking_token != new_token) {
+        log::warning(
+                logcat,
+                "BLS12-381 service node registration from ethereum for {} ignored: it is staked in "
+                "{}, which is not a staking token",
+                new_sn.sn_pubkey,
+                new_sn.staking_token);
         return {};
     }
     if (std::any_of(service_nodes_infos.begin(), service_nodes_infos.end(), [&](const auto& p) {
@@ -2368,10 +2382,7 @@ service_node_list::state_t::confirm_result service_node_list::state_t::process_c
         return {};
     }
     return confirm_registration(
-            eth_reg_v3_details(confirm.hf_version, new_sn),
-            tools::make_from_hex_guts<eth::address>(
-                    get_config(confirm.nettype).ETHEREUM_FOLD_TOKEN),
-            confirm);
+            eth_reg_v3_details(confirm.hf_version, new_sn), new_sn.staking_token, confirm);
 }
 
 service_node_list::state_t::confirm_result service_node_list::state_t::confirm_registration(

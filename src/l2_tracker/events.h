@@ -247,11 +247,13 @@ struct ContributorV3 : Contributor {
     }
 };
 
-// A registration of a node with a BLS12-381 key, staked in the new token, which the contract emits
-// (as NewServiceNodeV3) in place of NewServiceNodeV2 once it has switched to BLS12-381; only valid
-// from HF23 (feature::STAKE_CURRENCIES).  The Ed25519 signature is of the message that
-// bls381_registration::make_ed25519_v2_message builds from the node's pubkey and BLS12-381 key.
+// A registration of a node with a BLS12-381 key, staked in the token that it names (SESH or the new
+// token), which the contract emits (as NewServiceNodeV3) in place of NewServiceNodeV2 once it has
+// switched to BLS12-381; only valid from HF23 (feature::STAKE_CURRENCIES).  The Ed25519 signature
+// is of the message that bls381_registration::make_ed25519_v2_message builds from the node's pubkey
+// and BLS12-381 key.
 struct NewServiceNodeV3 : L2StateChange {
+    eth::address staking_token = crypto::null<eth::address>;
     crypto::public_key sn_pubkey = crypto::null<crypto::public_key>;
     bls381_public_key bls381_pubkey = crypto::null<bls381_public_key>;
     crypto::ed25519_signature ed_signature = crypto::null<crypto::ed25519_signature>;
@@ -261,7 +263,8 @@ struct NewServiceNodeV3 : L2StateChange {
     explicit NewServiceNodeV3(uint64_t l2_height = 0) : L2StateChange{l2_height} {}
 
     std::string to_string() const {
-        return "{} [sn_pubkey={}, bls381_pubkey={}]"_format(description, sn_pubkey, bls381_pubkey);
+        return "{} [sn_pubkey={}, bls381_pubkey={}, staking_token={}]"_format(
+                description, sn_pubkey, bls381_pubkey, staking_token);
     }
 
     std::strong_ordering operator<=>(const NewServiceNodeV3& o) const = default;
@@ -269,6 +272,7 @@ struct NewServiceNodeV3 : L2StateChange {
     template <class Archive>
     void serialize_object(Archive& ar) {
         field_varint(ar, "l2_height", l2_height);
+        field(ar, "staking_token", staking_token);
         field(ar, "service_node_pubkey", sn_pubkey);
         field(ar, "bls381_pubkey", bls381_pubkey);
         field(ar, "signature", ed_signature);
