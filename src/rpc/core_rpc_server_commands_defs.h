@@ -2740,9 +2740,10 @@ struct BLS_EXIT_LIQUIDATION_LIST : PUBLIC {
 /// Sends a request out for all nodes to sign a BLS signature of the rewards that an address is
 /// allowed to withdraw.  This signs the *lifetime earnings* of that address, not the payable
 /// amount: the smart contract takes care of tracking how much has already been paid, and paying out
-/// the difference.  For a height from HF23 it signs the address's lifetime balance in every reward
-/// currency where it isn't 0, for the contract's `updateRewardsBalances`; for an earlier height,
-/// its single SESH amount, for `updateRewardsBalance`.
+/// the difference.  It signs the address's lifetime SESH amount, for the BN254 contract's
+/// `updateRewardsBalance`, at every hard fork; an address's balances in other currencies are only
+/// claimable through `bls381_rewards_request` once the contract has switched to BLS12-381.  An
+/// address with no SESH to claim (including one with only the new token) is refused.
 ///
 /// Inputs:
 ///
@@ -2765,15 +2766,8 @@ struct BLS_EXIT_LIQUIDATION_LIST : PUBLIC {
 ///
 /// - `status` -- generic RPC error code; "OK" means the request was successful.
 /// - `address` -- The requested address
-/// - `balances` -- From HF23: the lifetime balances that the address can submit to the smart
-///   contract, one per currency where it isn't 0, in the order the contract takes them (ascending
-///   by token address).  Each is a dict of `token` (the currency's token address) and `amount`
-///   (in atomic units, as a "0x"-prefixed hex string); the signed message ends with each one's
-///   token and amount as 20 and 32 bytes.  (The claimed amount allowed in each will be its amount
-///   minus any previously claimed amounts.)
-/// - `amount` -- Before HF23 (in place of `balances`): the lifetime SESH amount that the address
-///   can submit to the smart contract (the claimed amount allowed will be this minus any
-///   previously claimed amounts).
+/// - `amount` -- the lifetime SESH amount that the address can submit to the smart contract (the
+///   claimed amount allowed will be this minus any previously claimed amounts).
 /// - `height` -- The oxen blockchain height that the rewards have been calculated for
 /// - `msg_to_sign` -- The message that has been signed by the network
 /// - `signature` -- BLS signature of the message, aggregated from the nodes that signed it
@@ -2820,9 +2814,9 @@ struct BLS_REWARDS_REQUEST : PUBLIC {
 ///
 /// - `status` -- generic RPC error code; "OK" means the request was successful.
 /// - `address` -- the address whose rewards were signed.
-/// - `balances` -- the lifetime balances of the address, as `bls_rewards_request` gives them from
-///   HF23: one per currency where it isn't 0, ascending by token address, each a dict of `token`
-///   and `amount` (in atomic units, as a "0x"-prefixed hex string).
+/// - `balances` -- the lifetime balances of the address: one per currency where it isn't 0,
+///   ascending by token address, each a dict of `token` (the currency's token address) and
+///   `amount` (in atomic units, as a "0x"-prefixed hex string).
 /// - `height` -- the block height of the rewards.
 /// - `message` -- the bytes that the nodes signed: the L2 chain ID (32 bytes, big-endian), the
 ///   rewards contract address (20 bytes), the address (20 bytes), then each balance's token (20

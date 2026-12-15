@@ -9,11 +9,14 @@
 #include <string_view>
 #include <vector>
 
+#include "../rewards_db_test.h"
 #include "bls/bls381.h"
 #include "bls/bls381_signing.h"
 #include "bls/bls_aggregator.h"
 #include "common/guts.h"
+#include "cryptonote_basic/hardfork.h"
 #include "cryptonote_core/bls381_registration.h"
+#include "fakechain_forks.h"
 #include "oxend_bls381_localdev_fixture.h"
 #include "rpc/core_rpc_server.h"
 
@@ -62,12 +65,14 @@ struct mock_node {
 };
 
 // The network of service nodes that the aggregator asks, with each node answering at once (from
-// within request()) as a real node would: by signing with the node's own code
-// (sign_rewards_balances_reply/sign_exit_reply) the values in the request, with the balances
-// `reward_balances` for every rewards request.
+// within request()) as a real node would: by signing with the node's own code (sign_reward_reply,
+// sign_rewards_balances_reply or sign_exit_reply) the values in the request on `nettype`, with the
+// amount `reward_amount` or the balances `reward_balances` for every rewards request.
 template <eth::bls_scheme S>
 struct mock_network : eth::signer_network {
+    network_type nettype = NETTYPE;
     std::vector<mock_node> nodes;
+    uint64_t reward_amount = 0;
     std::vector<cryptonote::claim_balance> reward_balances;
     std::vector<crypto::public_key> asked;
     service_node_keys other_keys = make_keys(0x99, true);
@@ -109,11 +114,15 @@ struct mock_network : eth::signer_network {
 
         oxenc::bt_dict_consumer d{body};
         std::string data;
-        if (endpoint == "{}.get_rewards_balances"_format(S::omq_category)) {
+        if (endpoint == "{}.get_rewards"_format(S::omq_category) ||
+            endpoint == "{}.get_rewards_balances"_format(S::omq_category)) {
             auto addr = tools::make_from_guts<eth::address>(d.require<std::string_view>("address"));
             auto height = d.require<uint64_t>("height");
-            data = eth::sign_rewards_balances_reply<S>(
-                    keys, NETTYPE, addr, reward_balances, height);
+            if constexpr (eth::signs_single_rewards<S>)
+                data = eth::sign_reward_reply<S>(keys, nettype, addr, reward_amount, height);
+            else
+                data = eth::sign_rewards_balances_reply<S>(
+                        keys, nettype, addr, reward_balances, height);
         } else {
             auto subject = tools::make_from_guts<typename S::exit_subject>(
                     d.require<std::string_view>(S::exit_subject_field));
@@ -121,41 +130,58 @@ struct mock_network : eth::signer_network {
             auto type = endpoint == "{}.get_liquidation"_format(S::omq_category)
                               ? bls_exit_type::liquidate
                               : bls_exit_type::normal;
-            data = eth::sign_exit_reply<S>(keys, NETTYPE, type, subject, timestamp);
+            data = eth::sign_exit_reply<S>(keys, nettype, type, subject, timestamp);
         }
         reply(true, {"200"s, std::move(data)});
     }
 };
 
-// Asks `net` to sign a reward balance of `amount` in TOKEN to `addr`, as
-// bls_aggregator::request_rewards does, and returns the result and the number of nodes asked.
+// Asks `net` to sign `claim`, as bls_aggregator::request_rewards does, with each node finding the
+// claim's amount or balances as its own, and returns the result and the number of nodes asked.
 template <eth::bls_scheme S>
-std::pair<std::shared_ptr<eth::rewards_response<S>>, size_t> request_rewards(
-        mock_network<S>& net, const eth::address& addr, uint64_t amount) {
-    net.reward_balances = {{TOKEN, amount}};
-    auto request = std::make_shared<eth::rewards_response<S>>();
-    request->addr = addr;
-    request->balances = net.reward_balances;
-    request->height = 1234;
-    request->message = S::rewards_balances_message(NETTYPE, addr, request->balances);
+std::pair<std::shared_ptr<eth::rewards_response<S>>, size_t> request_claim(
+        mock_network<S>& net, const eth::rewards_response<S>& claim) {
+    net.reward_amount = claim.amount;
+    net.reward_balances = claim.balances;
+    auto request = std::make_shared<eth::rewards_response<S>>(claim);
     oxenc::bt_dict_producer d;
-    d.append("address", tools::view_guts(addr));
-    d.append("height", request->height);
+    d.append("address", tools::view_guts(claim.addr));
+    d.append("height", claim.height);
 
     std::shared_ptr<eth::rewards_response<S>> result;
     size_t asked = 0;
     eth::request_signatures<eth::rewards_response<S>>(
             net,
-            "{}.get_rewards_balances"_format(S::omq_category),
+            "{}.{}"_format(
+                    S::omq_category,
+                    eth::signs_single_rewards<S> ? "get_rewards" : "get_rewards_balances"),
             std::move(d).str(),
             request,
-            S::reward_domain(NETTYPE),
+            S::reward_domain(net.nettype),
             eth::parse_reward_reply<S>,
             [&](std::shared_ptr<eth::rewards_response<S>> r, size_t n) {
                 result = std::move(r);
                 asked = n;
             });
     return {result, asked};
+}
+
+// Asks `net` to sign a claim of `amount` to `addr`: of that SESH amount in BN254, of a balance of
+// `amount` in TOKEN in BLS12-381.
+template <eth::bls_scheme S>
+std::pair<std::shared_ptr<eth::rewards_response<S>>, size_t> request_rewards(
+        mock_network<S>& net, const eth::address& addr, uint64_t amount) {
+    eth::rewards_response<S> claim;
+    claim.addr = addr;
+    claim.height = 1234;
+    if constexpr (eth::signs_single_rewards<S>) {
+        claim.amount = amount;
+        claim.message = S::reward_message(net.nettype, addr, amount);
+    } else {
+        claim.balances = {{TOKEN, amount}};
+        claim.message = S::rewards_balances_message(net.nettype, addr, claim.balances);
+    }
+    return request_claim(net, claim);
 }
 
 // Asks `net` to sign the exit or liquidation of `subject`, as bls_aggregator::request_exit does.
@@ -495,4 +521,103 @@ TEST_F(bls_aggregation, rpc_signature_fields) {
             bt_response["signature"].get<std::string>(),
             tools::view_guts(eth::bls381::uncompress(sig.signature)));
     EXPECT_EQ(bt_response["message"].get<std::string>().size(), result->message.size());
+}
+
+// Rewards at heights on both sides of HF23 (HF22 from height 1, HF23 from height 4) of an address
+// `a` with SESH and, from height 5, the new token, and of an address with only the new token.
+class bls_rewards_claims : public bls_aggregation {
+  protected:
+    static constexpr auto NET = network_type::FAKECHAIN;
+    test::fakechain_forks forks{
+            {{cryptonote::hf::hf7, 0, 0, 0},
+             {cryptonote::hf::hf22_eth_fixup, 0, 1, 0},
+             {cryptonote::hf::hf23_fold, 0, 4, 0}}};
+    test::RewardsDBTest rewards{NET, ":memory:"};
+    const eth::address sesh =
+            tools::make_from_hex_guts<eth::address>(cryptonote::get_config(NET).ETHEREUM_SESH_TOKEN);
+    const eth::address new_token =
+            tools::make_from_hex_guts<eth::address>(cryptonote::get_config(NET).ETHEREUM_FOLD_TOKEN);
+    const oxen::uint128 e18 = 1'000'000'000'000'000'000u;
+    const eth::address a =
+            tools::make_from_hex_guts<eth::address>("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"sv);
+    const eth::address new_token_only =
+            tools::make_from_hex_guts<eth::address>("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"sv);
+
+    void SetUp() override {
+        bls_aggregation::SetUp();
+        // Block 1: `a` earns 70 SESH and has a SESH stake of 30 returned.
+        cryptonote::block_payments payments;
+        payments[a].amount = cryptonote::reward_money::from_coin(70);
+        rewards.add_sn_rewards(cryptonote::hf::hf22_eth_fixup, payments);
+        rewards.add_stake_returns({{{a, cryptonote::SESH_INDEX}, {.amount = 30u}}});
+        rewards.publish_block();
+        // Blocks 2 to 4 (the first of HF23) change nothing.
+        for (int i = 0; i < 3; i++)
+            rewards.publish_block();
+        // Block 5: stakes of the new token are returned to both.
+        rewards.add_stake_returns(
+                {{{a, cryptonote::FOLD_INDEX}, {.amount = e18 * 2u}},
+                 {{new_token_only, cryptonote::FOLD_INDEX}, {.amount = e18 * 5u}}});
+        rewards.publish_block();
+        ASSERT_EQ(rewards.height, 5u);
+        ASSERT_EQ(cryptonote::get_network_version(NET, 3), cryptonote::hf::hf22_eth_fixup);
+        ASSERT_EQ(cryptonote::get_network_version(NET, 4), cryptonote::hf::hf23_fold);
+    }
+};
+
+// A BN254 claim is of the single lifetime SESH amount at every height, in the message that the
+// rewards contract's updateRewardsBalance checks: the hash of the reward tag for FAKECHAIN's (which
+// are mainnet's) chain id and rewards contract (see BLS.reward_message), the recipient, and the
+// amount as a 32-byte big-endian integer.  Across HF23 an address with no activity claims the same.
+TEST_F(bls_rewards_claims, bn254_claims_sesh_amount_at_every_hard_fork) {
+    const auto expected =
+            "8ef21a6f151a224f0b101c51e6e587b27d26c1f4c16e72874221f0102fa68ae7"
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            "0000000000000000000000000000000000000000000000000000000000000064"s;
+    for (uint64_t height : {3, 4, 5}) {
+        auto claim = eth::rewards_claim<bn254_scheme>(rewards, NET, a, height);
+        EXPECT_EQ(claim.amount, 100u) << "at height " << height;
+        EXPECT_TRUE(claim.balances.empty()) << "at height " << height;
+        EXPECT_EQ(hex(claim.message), expected) << "at height " << height;
+    }
+
+    const std::vector<service_node_keys> keys{
+            make_keys(1, true), make_keys(2, true), make_keys(3, true)};
+    mock_network<bn254_scheme> net;
+    net.nettype = NET;
+    for (const auto& k : keys)
+        net.add(k);
+    auto [result, asked] =
+            request_claim(net, eth::rewards_claim<bn254_scheme>(rewards, NET, a, 5));
+    EXPECT_EQ(result->signatures.size(), 3);
+    std::vector<uint8_t> expected_bytes;
+    oxenc::from_hex(expected.begin(), expected.end(), std::back_inserter(expected_bytes));
+    EXPECT_TRUE(eth::verify(NET, result->signature, result->aggregate_pubkey, expected_bytes));
+}
+
+// An address with only the new token has no SESH to claim, which BN254 refuses as it does any
+// address with a SESH amount of 0.
+TEST_F(bls_rewards_claims, bn254_refuses_new_token_only) {
+    EXPECT_THROW(
+            eth::rewards_claim<bn254_scheme>(rewards, NET, new_token_only, 5),
+            std::invalid_argument);
+}
+
+// A BLS12-381 claim is of every currency's balance, at any height.
+TEST_F(bls_rewards_claims, bls381_claims_balances) {
+    ASSERT_TRUE(std::ranges::lexicographical_compare(new_token.data_, sesh.data_));
+    for (auto [addr, height, balances] :
+         {std::tuple{a, uint64_t{3}, std::vector<cryptonote::claim_balance>{{sesh, 100u}}},
+          std::tuple{
+                  a,
+                  uint64_t{5},
+                  std::vector<cryptonote::claim_balance>{{new_token, e18 * 2u}, {sesh, 100u}}},
+          std::tuple{
+                  new_token_only,
+                  uint64_t{5},
+                  std::vector<cryptonote::claim_balance>{{new_token, e18 * 5u}}}}) {
+        auto claim = eth::rewards_claim<bls381_scheme>(rewards, NET, addr, height);
+        EXPECT_EQ(claim.balances, balances) << "at height " << height;
+        EXPECT_EQ(claim.message, bls381_signing::rewards_message(NET, addr, balances));
+    }
 }

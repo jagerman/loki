@@ -30,6 +30,9 @@
 namespace oxenmq {
 class Message;
 }
+namespace cryptonote {
+class RewardsDB;
+}
 
 namespace eth {
 
@@ -75,21 +78,12 @@ struct bn254_scheme {
 
     static domain reward_domain(cryptonote::network_type nettype) { return {nettype}; }
     static domain exit_domain(cryptonote::network_type nettype, bls_exit_type) { return {nettype}; }
-    // Whether a claim of the rewards at `height` is of every currency's balance (from
-    // feature::MULTI_CURRENCY_CLAIMS), rather than of a single SESH amount (reward_message).
-    static bool balances_claim(cryptonote::network_type nettype, uint64_t height);
     // The message of a claim of a single SESH amount, as the rewards contract's
     // updateRewardsBalance checks it: the hash of the reward tag, then the recipient, then the
-    // amount as a 32-byte big-endian integer.
+    // amount as a 32-byte big-endian integer.  This is the only claim that a BN254 contract takes,
+    // so a BN254 claim is of the SESH amount alone at every hard fork.
     static std::vector<uint8_t> reward_message(
             cryptonote::network_type nettype, const address& recipient, uint64_t amount);
-    // The message of a claim of `balances` (ascending by token address), as the rewards contract's
-    // updateRewardsBalances checks it: the hash of the rewards tag, then the recipient, then each
-    // balance's token (20 bytes) and amount (32 bytes, big-endian).
-    static std::vector<uint8_t> rewards_balances_message(
-            cryptonote::network_type nettype,
-            const address& recipient,
-            std::span<const cryptonote::claim_balance> balances);
     static std::vector<uint8_t> exit_message(
             cryptonote::network_type nettype,
             bls_exit_type type,
@@ -138,8 +132,7 @@ struct bls381_scheme {
         return {type == bls_exit_type::liquidate ? bls381_signing::LIQUIDATE_DST
                                                  : bls381_signing::EXIT_DST};
     }
-    // A BLS12-381 claim is always of every currency's balance.
-    static bool balances_claim(cryptonote::network_type, uint64_t) { return true; }
+    // A BLS12-381 claim is of every currency's balance.
     static std::vector<uint8_t> rewards_balances_message(
             cryptonote::network_type nettype,
             const address& recipient,
@@ -181,12 +174,19 @@ struct bls381_scheme {
 template <typename S>
 concept bls_scheme = std::same_as<S, bn254_scheme> || std::same_as<S, bls381_scheme>;
 
-// True for a scheme that also signs a claim of a single SESH amount (S::reward_message), which is
-// the form of a claim before feature::MULTI_CURRENCY_CLAIMS.
+// True for a scheme whose rewards claim is of a single SESH amount (S::reward_message): BN254's.
 template <typename S>
 concept signs_single_rewards = bls_scheme<S> && requires(const address& a) {
     S::reward_message(cryptonote::network_type::MAINNET, a, uint64_t{});
 };
+
+// True for a scheme whose rewards claim is of every currency's balance
+// (S::rewards_balances_message): BLS12-381's.
+template <typename S>
+concept signs_rewards_balances =
+        bls_scheme<S> && requires(const address& a, std::span<const cryptonote::claim_balance> b) {
+            S::rewards_balances_message(cryptonote::network_type::MAINNET, a, b);
+        };
 
 // A message signed by service nodes, with their signatures and the aggregate of them.
 template <bls_scheme S>
@@ -213,14 +213,15 @@ template <bls_scheme S>
 struct rewards_response : aggregate_signed<S> {
     address addr;
     uint64_t height;
-    // The balances signed, ascending by token address, for a claim of every currency's balance
-    // (see S::balances_claim); empty for a claim of a single SESH amount, which is `amount`.
+    // The balances signed, ascending by token address, in a scheme that signs balances
+    // (signs_rewards_balances); empty in a scheme that signs a single SESH amount, which is
+    // `amount`.
     std::vector<cryptonote::claim_balance> balances;
     uint64_t amount = 0;
 
     std::string to_string() const {
         std::string claimed;
-        if (balances.empty())
+        if constexpr (signs_single_rewards<S>)
             claimed = "amount {}"_format(amount);
         else {
             claimed = "balances";
@@ -354,7 +355,7 @@ std::string sign_reward_reply(
 // Returns a node's reply to a rewards balances signature request: the request's address, the
 // balances (see append_balances) and height, and its signature of `S::rewards_balances_message` of
 // them.
-template <bls_scheme S>
+template <signs_rewards_balances S>
 std::string sign_rewards_balances_reply(
         const service_nodes::service_node_keys& keys,
         cryptonote::network_type nettype,
@@ -390,9 +391,9 @@ std::string sign_exit_reply(
     return std::move(d).str();
 }
 
-// Returns the signature in a node's reply to `request`, a reward signature request (of balances if
-// `request.balances` is not empty, of a single amount otherwise), after checking that the reply is
-// for that request.  Throws std::runtime_error saying what is wrong otherwise.
+// Returns the signature in a node's reply to `request`, a reward signature request (of a single
+// amount or of balances, as scheme S signs it), after checking that the reply is for that request.
+// Throws std::runtime_error saying what is wrong otherwise.
 template <bls_scheme S>
 typename S::signature parse_reward_reply(
         const rewards_response<S>& request, std::string_view body) {
@@ -400,7 +401,7 @@ typename S::signature parse_reward_reply(
     auto addr = tools::make_from_guts<address>(d.require<std::string_view>("address"));
     uint64_t amount = 0;
     std::vector<cryptonote::claim_balance> balances;
-    if (request.balances.empty())
+    if constexpr (signs_single_rewards<S>)
         amount = d.require<uint64_t>("amount");
     else
         balances = consume_balances(d);
@@ -479,23 +480,34 @@ template <bls_scheme S>
 contract_signature<S> match_contract(
         const aggregate_signed<S>& signed_, std::span<const contract_node<S>> contract);
 
+// Returns the claim of `addr`'s lifetime rewards at `height`, from `rewards`, that scheme S's nodes
+// are asked to sign: its address, height, what it claims and the message.  Throws
+// std::invalid_argument if `addr` is zero, if the rewards at `height` are not available, or if
+// there is nothing to claim.
+template <bls_scheme S>
+rewards_response<S> rewards_claim(
+        const cryptonote::RewardsDB& rewards,
+        cryptonote::network_type nettype,
+        const address& addr,
+        uint64_t height);
+
 class bls_aggregator {
   public:
     explicit bls_aggregator(cryptonote::core& core);
     ~bls_aggregator();
 
     // Request the service node network to sign the lifetime rewards of the given Ethereum
-    // `address` at `height`, if by consensus they agree on them: from HF23 its balance in every
-    // currency where it isn't 0, before HF23 its single SESH amount.  Once all requests finish,
-    // this node (the aggregator) will aggregate the signatures into the response and pass it to
-    // `callback`.
+    // `address` at `height`, if by consensus they agree on them: its single SESH amount, at every
+    // hard fork.  Once all requests finish, this node (the aggregator) will aggregate the
+    // signatures into the response and pass it to `callback`.
     //
     // This function is asychronous: it returns immediately, calling `callback` once the final
     // aggregate response is available.
     //
     // This function throws an `invalid_argument` exception if `address` is zero, if there is
-    // nothing to claim, if reward data is not available at `height`, or if the rewards contract
-    // has switched to BLS12-381 (in which case BN254 signatures are of no use).
+    // no SESH to claim (as for an address with only the new token), if reward data is not
+    // available at `height`, or if the rewards contract has switched to BLS12-381 (in which case
+    // BN254 signatures are of no use).
     void rewards_request(
             const address& addr,
             uint64_t height,
@@ -543,7 +555,7 @@ class bls_aggregator {
     // The OxenMQ request handlers, through which nodes ask this node to sign.
     template <signs_single_rewards S>
     void get_rewards(oxenmq::Message& m) const;
-    template <bls_scheme S>
+    template <signs_rewards_balances S>
     void get_rewards_balances(oxenmq::Message& m) const;
     template <bls_scheme S>
     void get_exit(oxenmq::Message& m, bls_exit_type type) const;

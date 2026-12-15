@@ -320,9 +320,6 @@ namespace feature {
     // Registrations that name the token that they are staked in (NewServiceNodeV3), and every
     // service node's stake currency recorded by its token address
     constexpr auto STAKE_CURRENCIES = hf::hf23_fold;
-    // A claim of rewards is signed as every currency's balance (the contract's
-    // updateRewardsBalances), no longer as a single SESH amount (updateRewardsBalance)
-    constexpr auto MULTI_CURRENCY_CLAIMS = hf::hf23_fold;
     // Uptime proofs always carry the service node's BLS12-381 pubkey together with Ed25519 and
     // BLS12-381 signatures inside the proof dict.  From this hard fork those inner signatures are
     // required and are the only signatures on a proof: the separate Ed25519 signature of the proof

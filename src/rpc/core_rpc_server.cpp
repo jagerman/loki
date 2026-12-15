@@ -2895,12 +2895,12 @@ static void require_l2_provider(cryptonote::core& core) {
                 "provider"};
 }
 
-// Sets the address, the balances (or, for a claim of a single SESH amount, the amount) and the
-// height of a rewards signature RPC's response.
+// Sets the address, the amount (BN254) or balances (BLS12-381) and the height of a rewards
+// signature RPC's response.
 template <eth::bls_scheme S>
 static void set_reward_fields(json& response, const eth::rewards_response<S>& rewards) {
     response["address"] = "{}"_format(rewards.addr);
-    if (rewards.balances.empty())
+    if constexpr (eth::signs_single_rewards<S>)
         response["amount"] = rewards.amount;
     else {
         auto& balances = response["balances"] = json::array();

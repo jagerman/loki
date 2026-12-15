@@ -190,29 +190,6 @@ std::vector<cryptonote::claim_balance> consume_balances(oxenc::bt_dict_consumer&
     return balances;
 }
 
-bool bn254_scheme::balances_claim(cryptonote::network_type nettype, uint64_t height) {
-    return cryptonote::get_network_version(nettype, height) >=
-           cryptonote::feature::MULTI_CURRENCY_CLAIMS;
-}
-
-std::vector<uint8_t> bn254_scheme::rewards_balances_message(
-        cryptonote::network_type nettype,
-        const address& recipient,
-        std::span<const cryptonote::claim_balance> balances) {
-    const auto tag = build_tag_hash(tag::REWARDS, nettype);
-    std::vector<uint8_t> result;
-    result.reserve(tag.size() + recipient.size() + balances.size() * (sizeof(address) + 32));
-    result.insert(result.end(), tag.begin(), tag.end());
-    result.insert(result.end(), recipient.begin(), recipient.end());
-    for (const auto& b : balances) {
-        result.insert(result.end(), b.token.begin(), b.token.end());
-        const auto amount_be = tools::encode_integer_be<32>(b.amount.hi(), b.amount.lo());
-        const auto* p = reinterpret_cast<const uint8_t*>(amount_be.data());
-        result.insert(result.end(), p, p + amount_be.size());
-    }
-    return result;
-}
-
 std::vector<uint8_t> bn254_scheme::reward_message(
         cryptonote::network_type nettype, const address& recipient, uint64_t amount) {
     // We sign H(H(rewardTag || chainid || contract) || recipientAddress || recipientAmount), where
@@ -246,10 +223,11 @@ bls_aggregator::bls_aggregator(cryptonote::core& _core) :
         if constexpr (signs_single_rewards<S>)
             category.add_request_command(
                     std::string(OMQ_REWARDS_ENDPOINT), [this](auto& m) { get_rewards<S>(m); });
+        else
+            category.add_request_command(
+                    std::string(OMQ_REWARDS_BALANCES_ENDPOINT),
+                    [this](auto& m) { get_rewards_balances<S>(m); });
         category.add_request_command(
-                        std::string(OMQ_REWARDS_BALANCES_ENDPOINT),
-                        [this](auto& m) { get_rewards_balances<S>(m); })
-                .add_request_command(
                         std::string(OMQ_EXIT_ENDPOINT),
                         [this](auto& m) { get_exit<S>(m, bls_exit_type::normal); })
                 .add_request_command(std::string(OMQ_LIQUIDATE_ENDPOINT), [this](auto& m) {
@@ -362,14 +340,6 @@ void bls_aggregator::get_rewards(oxenmq::Message& m) const {
     if (!request)
         return;
     const auto& [eth_addr, height] = *request;
-    if (S::balances_claim(core.get_nettype(), height)) {
-        m.send_reply(
-                "400",
-                "Bad request: from HF{} rewards are signed by {}"_format(
-                        static_cast<int>(cryptonote::feature::MULTI_CURRENCY_CLAIMS),
-                        endpoint<S>(OMQ_REWARDS_BALANCES_ENDPOINT)));
-        return;
-    }
 
     auto maybe_wallet_info = core.blockchain.rewards_db().get_accrued_rewards(eth_addr, height);
     if (!maybe_wallet_info) {
@@ -387,7 +357,7 @@ void bls_aggregator::get_rewards(oxenmq::Message& m) const {
                     height));
 }
 
-template <bls_scheme S>
+template <signs_rewards_balances S>
 void bls_aggregator::get_rewards_balances(oxenmq::Message& m) const {
     oxen::log::trace(logcat, "Received omq {} rewards balances signature request", S::name);
     if (refuse_scheme<S>(core, m))
@@ -397,13 +367,6 @@ void bls_aggregator::get_rewards_balances(oxenmq::Message& m) const {
     if (!request)
         return;
     const auto& [eth_addr, height] = *request;
-    if (!S::balances_claim(core.get_nettype(), height)) {
-        m.send_reply(
-                "400",
-                "Bad request: rewards are signed as balances from HF{}"_format(
-                        static_cast<int>(cryptonote::feature::MULTI_CURRENCY_CLAIMS)));
-        return;
-    }
 
     auto balances = core.blockchain.rewards_db().claim_balances(eth_addr, height);
     if (!balances) {
@@ -451,22 +414,36 @@ void bls_aggregator::get_exit(oxenmq::Message& m, bls_exit_type type) const {
 }
 
 template <bls_scheme S>
-void bls_aggregator::request_rewards(
+rewards_response<S> rewards_claim(
+        const cryptonote::RewardsDB& rewards,
+        cryptonote::network_type nettype,
         const address& addr,
-        uint64_t height,
-        std::function<void(std::shared_ptr<const rewards_response<S>>)> callback) {
-    ZoneScoped;
+        uint64_t height) {
     if (!addr)
         throw std::invalid_argument(
                 "A rewards request for the zero address is invalid. Request rejected.");
 
-    const auto nettype = core.get_nettype();
-    auto result = std::make_shared<rewards_response<S>>();
-    result->addr = addr;
-    result->height = height;
-    const bool balances_claim = S::balances_claim(nettype, height);
-    if (balances_claim) {
-        auto balances = core.blockchain.rewards_db().claim_balances(addr, height);
+    rewards_response<S> result;
+    result.addr = addr;
+    result.height = height;
+    if constexpr (signs_single_rewards<S>) {
+        // A wallet_info is of SESH alone, so its amount (the returned stakes and rewards in SESH)
+        // is the lifetime SESH amount that the old contract tracks, and the SESH balance that a
+        // BLS12-381 claim lists.
+        auto maybe_wallet_info = rewards.get_accrued_rewards(addr, height);
+        if (!maybe_wallet_info)
+            throw std::invalid_argument(
+                    "Aggregating a rewards request for '{}' at height {} is invalid because "
+                    "reward data is not available for that height. Request rejected."_format(
+                            addr, height));
+        result.amount = maybe_wallet_info->amount.to_coin();
+        if (result.amount == 0)
+            throw std::invalid_argument(
+                    "Aggregating a rewards request for '{}' for 0 SESH at height {} is invalid "
+                    "because no rewards are available. Request rejected."_format(addr, height));
+        result.message = S::reward_message(nettype, addr, result.amount);
+    } else {
+        auto balances = rewards.claim_balances(addr, height);
         if (!balances)
             throw std::invalid_argument(
                     "Aggregating a rewards request for '{}' at height {} is invalid because "
@@ -476,25 +453,25 @@ void bls_aggregator::request_rewards(
             throw std::invalid_argument(
                     "Aggregating a rewards request for '{}' at height {} is invalid because it "
                     "has nothing to claim. Request rejected."_format(addr, height));
-        result->balances = std::move(*balances);
-        result->message = S::rewards_balances_message(nettype, addr, result->balances);
-    } else {
-        if constexpr (signs_single_rewards<S>) {
-            auto maybe_wallet_info = core.blockchain.rewards_db().get_accrued_rewards(addr, height);
-            if (!maybe_wallet_info)
-                throw std::invalid_argument(
-                        "Aggregating a rewards request for '{}' at height {} is invalid because "
-                        "reward data is not available for that height. Request rejected."_format(
-                                addr, height));
-            result->amount = maybe_wallet_info->amount.to_coin();
-            if (result->amount == 0)
-                throw std::invalid_argument(
-                        "Aggregating a rewards request for '{}' for 0 SESH at height {} is invalid "
-                        "because no rewards are available. Request rejected."_format(addr, height));
-            result->message = S::reward_message(nettype, addr, result->amount);
-        } else
-            throw std::logic_error{"Internal error: {} only signs balances"_format(S::name)};
+        result.balances = std::move(*balances);
+        result.message = S::rewards_balances_message(nettype, addr, result.balances);
     }
+    return result;
+}
+
+template rewards_response<bn254_scheme> rewards_claim(
+        const cryptonote::RewardsDB&, cryptonote::network_type, const address&, uint64_t);
+template rewards_response<bls381_scheme> rewards_claim(
+        const cryptonote::RewardsDB&, cryptonote::network_type, const address&, uint64_t);
+
+template <bls_scheme S>
+void bls_aggregator::request_rewards(
+        const address& addr,
+        uint64_t height,
+        std::function<void(std::shared_ptr<const rewards_response<S>>)> callback) {
+    ZoneScoped;
+    auto result = std::make_shared<rewards_response<S>>(
+            rewards_claim<S>(core.blockchain.rewards_db(), core.get_nettype(), addr, height));
 
     oxen::log::trace(
             logcat, "Initiating {} rewards request for {} at height {}", S::name, addr, height);
@@ -524,7 +501,8 @@ void bls_aggregator::request_rewards(
 
     request_signatures<rewards_response<S>>(
             *network,
-            endpoint<S>(balances_claim ? OMQ_REWARDS_BALANCES_ENDPOINT : OMQ_REWARDS_ENDPOINT),
+            endpoint<S>(
+                    signs_single_rewards<S> ? OMQ_REWARDS_ENDPOINT : OMQ_REWARDS_BALANCES_ENDPOINT),
             std::move(d).str(),
             std::move(result),
             S::reward_domain(core.get_nettype()),
