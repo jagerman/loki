@@ -59,6 +59,7 @@
 #include "cryptonote_basic/hardfork.h"
 #include "cryptonote_config.h"
 #include "cryptonote_core/service_node_rules.h"
+#include "daemon/claim_rewards_format.h"
 #include "daemon/sn_entry_format.h"
 #include "net/address.h"
 #include "networks.h"
@@ -2193,19 +2194,24 @@ bool rpc_command_executor::flush_cache(bool bad_txs, bool bad_blocks) {
 bool rpc_command_executor::claim_rewards(std::string_view address) {
     if (address.starts_with("0x"))
         address.remove_prefix(2);
-    auto maybe_withdrawal_response = try_running(
-            [this, address] { return invoke<BLS_REWARDS_REQUEST>(json{{"address", address}}); },
-            "Failed to get withdrawal rewards");
-    if (!maybe_withdrawal_response)
+    auto maybe_info =
+            try_running([this] { return invoke<GET_INFO>(); }, "Failed to retrieve node info");
+    if (!maybe_info)
         return false;
-    auto& withdrawal_response = *maybe_withdrawal_response;
+    const bool bls381 = maybe_info->at("bls381_active").get<bool>();
 
-    tools::msg_writer(
-            "Address: {}\nAmount: {}\nHeight: {}\nSignature: {}\n",
-            withdrawal_response["address"].get<std::string_view>(),
-            withdrawal_response["amount"].get<uint64_t>(),
-            withdrawal_response["height"].get<uint64_t>(),
-            withdrawal_response["signature"].get<std::string_view>());
+    auto claim = try_running(
+            [this, address, bls381] {
+                json params{{"address", address}};
+                return bls381 ? format_bls381_rewards_claim(
+                                        invoke<BLS381_REWARDS_REQUEST>(std::move(params)))
+                              : format_bn254_rewards_claim(
+                                        invoke<BLS_REWARDS_REQUEST>(std::move(params)));
+            },
+            "Failed to get withdrawal rewards");
+    if (!claim)
+        return false;
+    tools::msg_writer("{}", *claim);
     return true;
 }
 

@@ -280,7 +280,11 @@ or "default" to return the limit to its default value.)");
             "claim_rewards",
             [this](const auto& x) { return m_parser.claim_rewards(x); },
             "claim_rewards ETH_ADDRESS",
-            "Generates a network reward signature that allows claiming of SESH rewards");
+            "Asks the network to sign the lifetime rewards of ETH_ADDRESS, and prints every "
+            "argument of the rewards contract call that updates its rewards balance with that "
+            "signature, for making the call by hand: updateRewardsBalance (of its SESH amount) "
+            "while the contract uses BN254 signatures, updateRewardsBalances (of its balance in "
+            "every currency) once this node has confirmed the contract's switch to BLS12-381.");
     m_command_lookup.set_handler(
             "test_trigger_uptime_proof",
             [this](const auto&) {

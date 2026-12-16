@@ -45,6 +45,7 @@ add_executable(unit_tests
   bls_aggregation.cpp
   bulletproofs.cpp
   chacha.cpp
+  claim_rewards_format.cpp
   checkpoints.cpp
   command_line.cpp
   crypto.cpp

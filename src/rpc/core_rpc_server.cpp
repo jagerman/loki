@@ -266,6 +266,7 @@ void core_rpc_server::invoke(GET_INFO& info, rpc_context context) {
     info.response["history_start"] = db.history_start();
 
     info.response["hard_fork"] = m_core.blockchain.get_network_version();
+    info.response["bls381_active"] = m_core.service_node_list.bls381_active();
 
     bool next_block_is_pulse = false;
     if (auto t = pulse::get_round_timings(bs, height, top_block.timestamp)) {

@@ -534,6 +534,8 @@ struct MINING_STATUS : LEGACY, NO_ARGS {
 /// - `l2_tracker_height` -- The current L2 height known by this node's L2 tracker.  Omitted if this
 ///   node does not have an L2 tracker.
 /// - `target_height` -- The height of the next block in the chain.
+/// - `bls381_active` -- true once this node has confirmed the rewards contract's switch to
+///   BLS12-381 signatures.
 /// - `history` -- How many of the most recent blocks this node keeps in full (their bodies and
 ///   transactions, and the service node state and checkpoints of their heights), as set with
 ///   `--history`; 0 if it keeps all of them.
