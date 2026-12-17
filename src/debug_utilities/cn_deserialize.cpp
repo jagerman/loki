@@ -30,6 +30,7 @@
 #include <oxenc/hex.h>
 
 #include "common/command_line.h"
+#include "common/uint128_format.h"
 #include "cryptonote_basic/cryptonote_basic.h"
 #include "cryptonote_basic/tx_extra.h"
 #include "cryptonote_core/blockchain.h"
@@ -192,6 +193,10 @@ struct extra_printer {
     std::string operator()(const eth::event::BLS381Activated& x) {
         return "Ethereum BLS12-381 Activated: L2 @{}, total nodes: {}"_format(
                 x.l2_height, x.total_nodes);
+    }
+    std::string operator()(const eth::event::PoolRateVote& x) {
+        return "Ethereum Pool Rate Vote: L2 @{}, token: {}, rate: {}"_format(
+                x.l2_height, x.token, x.rate);
     }
 };
 
