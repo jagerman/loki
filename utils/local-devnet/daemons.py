@@ -176,6 +176,7 @@ class DaemonKeys:
         self.x25519_pubkey = None
         self.ed25519_pubkey = None
         self.bls_pubkey = None
+        self.bls381_pubkey = None
 
 class Daemon(RPCDaemon):
     base_args = ('--dev-allow-local-ips', '--fixed-difficulty=1', '--localdev', '--non-interactive')
@@ -300,6 +301,7 @@ class Daemon(RPCDaemon):
             self.keys.x25519_pubkey  = json["service_node_x25519_pubkey"]
             self.keys.ed25519_pubkey = json["service_node_ed25519_pubkey"]
             self.keys.bls_pubkey     = json["service_node_bls_pubkey"]
+            self.keys.bls381_pubkey  = json["service_node_bls381_pubkey"]
         return self.keys
 
     def sn_status(self):
@@ -322,6 +324,12 @@ class Daemon(RPCDaemon):
 
     def get_exit_liquidation_request(self, ed25519_pubkey, liquidate=False):
         return self.json_rpc("bls_exit_liquidation_request", {"pubkey": ed25519_pubkey, "liquidate": liquidate}, timeout=1000).json()
+
+    def get_bls381_rewards(self, address: eth_typing.evm.ChecksumAddress) -> dict:
+        return self.json_rpc("bls381_rewards_request", {"address": address}, timeout=1000).json()
+
+    def get_bls381_exit_request(self, ed25519_pubkey, liquidate=False):
+        return self.json_rpc("bls381_exit_request", {"pubkey": ed25519_pubkey, "liquidate": liquidate}, timeout=1000).json()
 
     def get_accrued_rewards(self, addresses: list[eth_typing.evm.ChecksumAddress], token=None) -> list[AccruedRewards]:
         """The accrued rewards of `addresses`.  An ETH address's entry has its values by token; its

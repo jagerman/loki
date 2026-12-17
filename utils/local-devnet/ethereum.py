@@ -97,6 +97,13 @@ class ReservedContributor:
         self.addr   = addr
         self.amount = amount
 
+def bytes32_words(hex_str: str, count: int) -> list[bytes]:
+    """Cuts `hex_str` into `count` consecutive 32-byte words: a 96-byte BLS12-381 pubkey (X || Y)
+    becomes the contracts' bytes32[3], and a 192-byte BLS12-381 signature their bytes32[6]."""
+    data = bytes.fromhex(hex_str[2:] if hex_str.startswith('0x') else hex_str)
+    assert len(data) == 32 * count, "expected {} bytes, not {}".format(32 * count, len(data))
+    return [data[i:i + 32] for i in range(0, len(data), 32)]
+
 class ContractSeedServiceNode:
     def __init__(self, bls_pubkey_hex, ed25519_pubkey):
         assert len(bls_pubkey_hex) == 128, "BLS pubkey must be 128 hex characters consisting of a 64 byte X & Y component"
@@ -318,6 +325,24 @@ def send_tx(label: str, account: EthLocalAccount, fn, gas: int = 3000000) -> Hex
         raise AssertionError("{} TX {} reverted, using {} of {} gas".format(label, tx_hash.hex(), receipt["gasUsed"], gas))
     return tx_hash
 
+def send_calldata(label: str, account: EthLocalAccount, to: EthChecksumAddress, data: str, gas: int = 3000000,
+                  wait: bool = True) -> HexBytes:
+    """Signs and sends a transaction from `account` calling `to` with the already encoded `data`
+    (such as an owner's transaction printed by the contracts' deploy-implementations.js)."""
+    tx: EthTxParams = {**basic_build_tx_params(account, gas=gas), 'to': web3_client.to_checksum_address(to), 'data': data,
+                       'chainId': web3_client.eth.chain_id, 'gasPrice': web3_client.eth.gas_price}
+    return submit_unsigned_tx(label, account, tx, wait=wait)
+
+def revert_selector(fn, sender: EthChecksumAddress) -> str:
+    """The 4-byte selector (as 0x hex) of the error that calling `fn` from `sender` reverts with, or
+    None if the call succeeds."""
+    try:
+        fn.call({'from': sender})
+    except web3.exceptions.ContractLogicError as e:
+        data = e.data if isinstance(e.data, str) else ''
+        return data[:10]
+    return None
+
 def tx_succeeded(tx_hash) -> bool:
     return web3_client.eth.get_transaction_receipt(tx_hash)["status"] == 1
 
@@ -349,19 +374,6 @@ class SNRewardsContract:
         'and re-update the ABI if necessary and any auxiliary contracts if the ABI has changed or '
         'that the wallets are _not_ being reused.')
         assert self.foundation_pool_address.lower() == '0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0'.lower(), (f'{address_check_err_msg}\n\nAddress was: {self.foundation_pool_address}')
-
-        # Increase the signature expiry to 10hrs. We don't have a mechanism to fake time
-        # advancement in the Oxen layer. In the liquidate test, a signature produced by the network
-        # is only valid for 10 minutes by default this increases it to 10 hrs.
-        #
-        # The reason for this is that when we try and execute a liquidation, we need to advance the
-        # blockchain by at least 2 hours because there's a minimum time before a liquidation can be
-        # executed on a node.
-        #
-        # If we advance the blockchain by 2 hours, then a signature with a 10 min expiry, will
-        # expire immediately blocking us from testing the functionality. So we set it to 10 hours,
-        # arbitrarily high to ensure we never hit that scenario.
-        self.setSignatureExpiry(60*60*10)
 
     def use_abi(self, sn_rewards_json: dict, reward_rate_pool_json: dict):
         """Talks to the same contracts through the given ABIs (after the proxies are upgraded)."""
@@ -414,21 +426,6 @@ class SNRewardsContract:
         tx_hash = submit_unsigned_tx("Add BLS public key", sender, unsent_tx)
         return tx_hash
 
-    def addBLSPublicKeyNewToken(self,
-                                sender:       EthLocalAccount,
-                                key:          BLSPubkey,
-                                sig:          BLSSignatureParams,
-                                params:       ServiceNodeParams,
-                                contributors: list[ContractServiceNodeContributor]):
-        """A registration staked in the new token (the upgraded contract's)."""
-        unsent_tx = self.contract.functions.addBLSPublicKeyNewToken(
-            (key.X, key.Y),
-            (sig.sigs0, sig.sigs1, sig.sigs2, sig.sigs3),
-            (params.serviceNodePubkey, params.serviceNodeSignature1, params.serviceNodeSignature2, params.fee),
-            [((c.staker.addr, c.staker.beneficiary), c.stakedAmount) for c in contributors]
-        ).build_transaction(basic_build_tx_params(sender))
-        return submit_unsigned_tx("Add BLS public key (new token)", sender, unsent_tx)
-
     def initiateExitBLSPublicKey(self, serviceNodeID: int, sender: EthLocalAccount = None):
         """Requests a node's exit, from one of its contributors (account 0 if not given)."""
         sender = sender or self.hardhat_account0
@@ -436,12 +433,19 @@ class SNRewardsContract:
         tx_hash   = submit_unsigned_tx("Exit BLS public key", sender, unsent_tx)
         return tx_hash
 
+    # The upgraded contract overloads the signed exit and liquidation with BLS12-381 forms, so the
+    # BN254 forms are called by their full signatures.
+    BN254_EXIT = 'exitBLSPublicKeyWithSignature((uint256,uint256),uint256,(uint256,uint256,uint256,uint256),uint64[])'
+    BN254_LIQUIDATE = 'liquidateBLSPublicKeyWithSignature((uint256,uint256),uint256,(uint256,uint256,uint256,uint256),uint64[])'
+    BLS381_EXIT = 'exitBLSPublicKeyWithSignature(uint256,uint256,bytes32[6],uint64[])'
+    BLS381_LIQUIDATE = 'liquidateBLSPublicKeyWithSignature(uint256,uint256,bytes32[6],uint64[])'
+
     def exitBLSPublicKeyWithSignature(self,
                                       key:       BLSPubkey,
                                       timestamp: int,
                                       sig:       BLSSignatureParams,
                                       ids:       list[int]):
-        unsent_tx = self.contract.functions.exitBLSPublicKeyWithSignature(
+        unsent_tx = self.contract.get_function_by_signature(self.BN254_EXIT)(
             (key.X, key.Y),
             timestamp,
             (sig.sigs0, sig.sigs1, sig.sigs2, sig.sigs3),
@@ -460,7 +464,7 @@ class SNRewardsContract:
                                            timestamp: int,
                                            sig:       BLSSignatureParams,
                                            ids:       list[int]):
-        unsent_tx = self.contract.functions.liquidateBLSPublicKeyWithSignature(
+        unsent_tx = self.contract.get_function_by_signature(self.BN254_LIQUIDATE)(
             (key.X, key.Y),
             timestamp,
             (sig.sigs0, sig.sigs1, sig.sigs2, sig.sigs3),
@@ -468,6 +472,23 @@ class SNRewardsContract:
         ).build_transaction(basic_build_tx_params(self.hardhat_account0))
         tx_hash = submit_unsigned_tx("Liquidate BLS public key w/ signature", self.hardhat_account0, unsent_tx)
         return tx_hash
+
+    def bls381_exit_call(self, liquidate: bool, ed25519_pubkey: str, timestamp: int, signature: str, ids: list[int]):
+        """The BLS12-381 signed exit (or liquidation) of the node with the Ed25519 pubkey (hex)
+        `ed25519_pubkey`, with the network's 192-byte `signature` (hex), as a contract function call."""
+        return self.contract.get_function_by_signature(self.BLS381_LIQUIDATE if liquidate else self.BLS381_EXIT)(
+            int(ed25519_pubkey, 16), timestamp, bytes32_words(signature, 6), ids)
+
+    def exitWithBLS381Signature(self, **request):
+        """Submits a BLS12-381 signed exit; `request` is bls381_exit_call's arguments but `liquidate`."""
+        unsent_tx = self.bls381_exit_call(False, **request).build_transaction(basic_build_tx_params(self.hardhat_account0))
+        return submit_unsigned_tx("Exit w/ BLS12-381 signature", self.hardhat_account0, unsent_tx)
+
+    def liquidateWithBLS381Signature(self, **request):
+        """Submits a BLS12-381 signed liquidation; `request` is bls381_exit_call's arguments but
+        `liquidate`."""
+        unsent_tx = self.bls381_exit_call(True, **request).build_transaction(basic_build_tx_params(self.hardhat_account0))
+        return submit_unsigned_tx("Liquidate w/ BLS12-381 signature", self.hardhat_account0, unsent_tx)
 
     def seedPublicKeyList(self, seed_nodes):
         contract_seed_nodes = []
@@ -529,18 +550,17 @@ class SNRewardsContract:
         return tx_hash
 
 
-    def updateRewardsBalances(self,
-                              recipientAddress: EthChecksumAddress,
-                              balances:         bytes,
-                              blsSignature:     BLSSignatureParams,
-                              ids:              list[int]):
-        """The upgraded contract's per-currency update: `balances` is each currency's token address
-        and lifetime balance (20 and 32 bytes), ascending by token address."""
+    def updateRewardsBalances(self, rewards_request: dict):
+        """The upgraded contract's per-currency update, signed with BLS12-381, from the result of a
+        bls381_rewards_request: its balances are each currency's token address and lifetime balance
+        (20 and 32 bytes), concatenated in the order oxend lists them."""
+        balances = b''.join(bytes.fromhex(b['token'][2:]) + int(b['amount'], 16).to_bytes(32, 'big')
+                            for b in rewards_request['balances'])
         unsent_tx = self.contract.functions.updateRewardsBalances(
-            recipientAddress,
+            web3_client.to_checksum_address(rewards_request['address']),
             balances,
-            (blsSignature.sigs0, blsSignature.sigs1, blsSignature.sigs2, blsSignature.sigs3),
-            ids
+            bytes32_words(rewards_request['signature'], 6),
+            rewards_request['non_signer_indices']
         ).build_transaction(basic_build_tx_params(self.hardhat_account0))
         return submit_unsigned_tx("Update rewards balances", self.hardhat_account0, unsent_tx)
 
@@ -558,12 +578,12 @@ class SNRewardsContract:
         """The upgraded contract's (rewards, claimed) of `address` in `token`."""
         return self.contract.functions.recipientBalances(web3_client.to_checksum_address(address), web3_client.to_checksum_address(token)).call()
 
-    def newToken(self):
-        return self.contract.functions.newToken().call()
+    def foldToken(self):
+        return self.contract.functions.foldToken().call()
 
-    def setNewTokenStakingRequirement(self, requirement: int):
-        return send_tx("Set new token staking requirement", self.hardhat_account0,
-                       self.contract.functions.setNewTokenStakingRequirement(requirement))
+    def setFoldStakingRequirement(self, requirement: int):
+        return send_tx("Set FOLD staking requirement", self.hardhat_account0,
+                       self.contract.functions.setFoldStakingRequirement(requirement))
 
     def setClaimThreshold(self, token: EthChecksumAddress, limit: int):
         """The most of `token` claimable per claim cycle (the upgraded contract's)."""
@@ -590,6 +610,10 @@ class SNRewardsContract:
         # (rewardRate() is SESH's)
         return self.foundation_pool_contract.get_function_by_signature('rewardRate(address)')(web3_client.to_checksum_address(token)).call()
 
+    def seshPoolRewardRate(self):
+        """The pool's current per-block reward of SESH, which the pool before the upgrade has too."""
+        return self.foundation_pool_contract.get_function_by_signature('rewardRate()')().call()
+
     def version(self):
         return self.contract.functions.VERSION().call()
 
@@ -602,6 +626,20 @@ class SNRewardsContract:
             keys.add(hex(service_node[3][0])[2:].zfill(64) + hex(service_node[3][1])[2:].zfill(64))
             service_node_id = service_node[0]
         return keys
+
+    def ed25519_keys(self):
+        """The Ed25519 pubkeys (hex) of every node in the contract."""
+        keys = set()
+        service_node_id = self.contract.functions.serviceNodes(0).call()[0]
+        while service_node_id != 0:
+            service_node = self.contract.functions.serviceNodes(service_node_id).call()
+            keys.add('{:064x}'.format(service_node[9]))
+            service_node_id = service_node[0]
+        return keys
+
+    def serviceNodeIDByEd25519(self, ed25519_pubkey: str):
+        """The contract ID of the node with the Ed25519 pubkey (hex) `ed25519_pubkey`."""
+        return self.contract.functions.ed25519ToServiceNodeID(int(ed25519_pubkey, 16)).call()
 
     def setSignatureExpiry(self, duration_s: int):
         unsent_tx = self.contract.functions.setSignatureExpiry(duration_s).build_transaction(basic_build_tx_params(account=self.hardhat_account0))
