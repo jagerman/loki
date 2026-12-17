@@ -478,7 +478,7 @@ class SNRewardsContract:
                     'Y': int(item.bls_pubkey[64:128], 16),
                 },
                 'addedTimestamp': int(time.time()),
-                'ed25519Pubkey': int(item.ed25519_pubkey[:32], 16),
+                'ed25519Pubkey': int(item.ed25519_pubkey, 16),
                 'contributors': [],
             }
 
