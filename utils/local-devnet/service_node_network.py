@@ -1116,7 +1116,8 @@ class SNNetwork:
             if hf23 is not None and not no_pool_rates:
                 try:
                     self.pool_rates(hf23=hf23, upgraded_contracts_dir=pathlib.Path(upgraded_contracts_dir),
-                                    hf23_height=hf23_height, beneficiary=beneficiary, transition_addr=transition_addr)
+                                    hf23_height=hf23_height, beneficiary=beneficiary, transition_addr=transition_addr,
+                                    sesh_watch=sesh_watch)
                 except Exception:
                     self.check("the pool rate checks ran to the end", False, traceback.format_exc())
             if sesh_watch is not None:
@@ -1171,7 +1172,9 @@ class SNNetwork:
         """Checks, for the blocks from HF23 to now, before and after SESH's pool rate was set to 0 on
         the contract (self.sesh_disabled_at): no SESH pool rate vote and no transaction for one in any
         node's pool (in the blocks watch_sesh_pool caught), and SESH at 0 in every header and at 0
-        pool reward and payout in every block."""
+        pool reward and payout in every block.  Does nothing if the watch is already closed."""
+        if watch['stop'].is_set():
+            return
         watch['stop'].set()
         node, sesh, seen = self.sns[0], watch['sesh'], watch['seen']
         end = node.height() - 1
@@ -1872,7 +1875,7 @@ class SNNetwork:
         threading.Thread(target=run, daemon=True).start()
         return stop
 
-    def pool_rates(self, **kwargs):
+    def pool_rates(self, *, sesh_watch, **kwargs):
         """After HF23, on the upgraded contracts: FOLD and new tokens in the pool, step following, jump
         votes, a 0-rating, two votes at once, a failing vote, the payment threshold, stranded carry,
         conservation, a claim of several tokens, and agreement between the nodes."""
@@ -1880,26 +1883,31 @@ class SNNetwork:
         stop_ticker = self.start_l2_ticker()
         try:
             ctx = self.pool_rates_checks(**kwargs)
-            self.later_stages(4, stop_ticker=stop_ticker, ctx=ctx, **kwargs)
+            self.later_stages(4, stop_ticker=stop_ticker, sesh_watch=sesh_watch, ctx=ctx, **kwargs)
         finally:
             stop_ticker.set()
 
-    def later_stages(self, first, *, stop_ticker, **kwargs):
+    def later_stages(self, first, *, stop_ticker, sesh_watch, **kwargs):
         """Runs the stages after the pool rate checks from stage `first` on (4: stakes and exits in the
         new token, 5: storage modes and resilience), or, when saving, saves the network once stage
-        `self.save_after` is done and stops there."""
+        `self.save_after` is done and stops there.  Closes `sesh_watch` (if not None) before it saves
+        or once the stages are done, while the nodes it asks are up."""
         for stage, what, run in ((4, "new-token stake and exit", self.stakes_and_exits),
                                  (5, "storage mode and resilience", self.resilience)):
             if stage < first:
                 continue
             if self.save_state is not None and self.save_after == stage - 1:
                 stop_ticker.set()
+                if sesh_watch is not None:
+                    self.close_sesh_watch(sesh_watch)
                 self.save_network(stage=stage - 1, **kwargs)
                 return
             try:
                 run(**kwargs)
             except Exception:
                 self.check("the {} checks ran to the end".format(what), False, traceback.format_exc())
+        if sesh_watch is not None:
+            self.close_sesh_watch(sesh_watch)
 
     def save_network(self, *, stage, ctx, upgraded_contracts_dir, hf23_height, transition_addr, **_):
         """Saves the network as stage `stage` left it, if every check so far passed, for
@@ -1979,10 +1987,9 @@ class SNNetwork:
                 sesh_watch = self.watch_sesh_pool(saved['height'] + 1)
                 if self.sn_contract.poolRewardRate(ctx['sesh']) == 0:
                     self.sesh_disabled_at = saved['height']
-                self.later_stages(stage + 1, stop_ticker=stop_ticker, ctx=ctx, hf23=None, upgraded_contracts_dir=upgraded_contracts_dir,
-                                  hf23_height=saved['hf23_height'], beneficiary=self.sn_contract.hardhat_account1,
-                                  transition_addr=saved['transition_addr'])
-                self.close_sesh_watch(sesh_watch)
+                self.later_stages(stage + 1, stop_ticker=stop_ticker, sesh_watch=sesh_watch, ctx=ctx, hf23=None,
+                                  upgraded_contracts_dir=upgraded_contracts_dir, hf23_height=saved['hf23_height'],
+                                  beneficiary=self.sn_contract.hardhat_account1, transition_addr=saved['transition_addr'])
             finally:
                 stop_ticker.set()
         finally:
