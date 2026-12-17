@@ -43,7 +43,7 @@ service_nodes::service_node_info sample_info(bool basis_points) {
         info.staking_token.data_[0] = 0x5e;
     } else
         info.fee = service_nodes::fee_portions{cryptonote::old::STAKING_PORTIONS / 10};
-    info.operator_ethereum_address = c.ethereum_address;
+    info.operator_ethereum_address = info.contributors[0].ethereum_address;
     return info;
 }
 
