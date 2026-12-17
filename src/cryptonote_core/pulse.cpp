@@ -6,7 +6,6 @@
 #include "common/formattable.h"
 #include "common/lock.h"
 #include "common/random.h"
-#include "common/tracy_shim.h"
 #include "common/uint128_format.h"
 #include "cryptonote_basic/cryptonote_basic.h"
 #include "cryptonote_basic/hardfork.h"
@@ -1408,7 +1407,6 @@ namespace {
     }
 
     round_state pulse_impl::wait_for_next_block() {
-        ZoneScoped;
         //
         // NOTE: If the top hash we have stored is the same as the top block's hash then we've
         // already attempted Pulse with the current state of the blockchain and encountered a
@@ -1684,7 +1682,6 @@ namespace {
     }
 
     round_state pulse_impl::send_and_wait_for_handshakes() {
-        ZoneScoped;
         //
         // NOTE: Send
         //
@@ -1748,7 +1745,6 @@ namespace {
     }
 
     round_state pulse_impl::wait_for_handshake_bitsets() {
-        ZoneScoped;
         handle_messages_received_early_for(transient.wait_for_handshake_bitsets.stage);
         pulse_wait_stage const& stage = transient.wait_for_handshake_bitsets.stage;
 
@@ -1845,7 +1841,6 @@ namespace {
     }
 
     round_state pulse_impl::send_block_template() {
-        ZoneScoped;
         assert(round.participant == sn_type::producer);
         auto& key = core.get_service_keys();
         std::vector<service_nodes::service_node_pubkey_info> list_state =
@@ -2060,7 +2055,6 @@ namespace {
     }
 
     round_state pulse_impl::wait_for_block_template() {
-        ZoneScoped;
         handle_messages_received_early_for(transient.wait_for_block_template.stage);
         const auto& stage = transient.wait_for_block_template.stage;
 
@@ -2271,7 +2265,6 @@ namespace {
     }
 
     round_state pulse_impl::send_and_wait_for_random_value_hashes() {
-        ZoneScoped;
         assert(round.participant == sn_type::validator);
 
         //
@@ -2323,7 +2316,6 @@ namespace {
     }
 
     round_state pulse_impl::send_and_wait_for_random_value() {
-        ZoneScoped;
         //
         // NOTE: Send, and kick off the stage timer
         //
@@ -2448,7 +2440,6 @@ namespace {
     }
 
     round_state pulse_impl::send_and_wait_for_block_signatures() {
-        ZoneScoped;
         assert(round.participant == sn_type::validator);
 
         //
@@ -2572,7 +2563,6 @@ namespace {
 
         auto last_state = round_state::null_state;
         do {
-            ZoneScoped;
             last_state = state;
             switch (state) {
                 case round_state::null_state: state = round_state::wait_for_next_block; break;

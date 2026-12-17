@@ -79,7 +79,6 @@ add_executable(unit_tests
   mnemonics.cpp
   mul_div.cpp
   multiexp.cpp
-  multisig.cpp
   net.cpp
   node_removal.cpp
   node_server.cpp

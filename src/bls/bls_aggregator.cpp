@@ -4,7 +4,6 @@
 #include <common/bigint.h>
 #include <common/guts.h>
 #include <common/string_util.h>
-#include <common/tracy_shim.h>
 #include <crypto/crypto.h>
 #include <cryptonote_core/cryptonote_core.h>
 #include <l2_tracker/contracts.h>
@@ -469,7 +468,6 @@ void bls_aggregator::request_rewards(
         const address& addr,
         uint64_t height,
         std::function<void(std::shared_ptr<const rewards_response<S>>)> callback) {
-    ZoneScoped;
     auto result = std::make_shared<rewards_response<S>>(
             rewards_claim<S>(core.blockchain.rewards_db(), core.get_nettype(), addr, height));
 
@@ -525,7 +523,6 @@ void bls_aggregator::request_exit(
         bls_exit_type type,
         std::string_view describe,
         std::function<void(std::shared_ptr<const exit_response<S>>)> callback) {
-    ZoneScoped;
     // NOTE: Serve the response from our cache if it's a repeated request
     auto& cache = caches<S>();
     {
