@@ -131,7 +131,10 @@ const service_node_info& add_node(
     info->registration_height = state.height - 1000;
     info->staking_requirement = oxen::SESH_STAKING_REQUIREMENT_TESTNET;
     info->total_contributed = info->total_reserved = oxen::SESH_STAKING_REQUIREMENT_TESTNET;
-    info->bls_public_key = sequence<eth::bls_public_key>(pubkey[0]);
+    // The BN254 key repeats the node's whole pubkey, so that it differs from every other node's and
+    // from the sequence() keys that tests register nodes with.
+    for (size_t i = 0; i < sizeof(info->bls_public_key); i++)
+        info->bls_public_key.data()[i] = pubkey.data()[i % sizeof(pubkey)];
     info->bls381_public_key = bls381_pubkey;
     auto& c = info->contributors.emplace_back();
     c.amount = c.reserved = oxen::SESH_STAKING_REQUIREMENT_TESTNET;
