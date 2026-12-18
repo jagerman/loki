@@ -1934,7 +1934,7 @@ class SNNetwork:
                         [(int(pk, 16), seed) for pk, seed in seeds.items()]))
             got = {pk: tuple(rewards.functions.grandfathered(int(pk, 16)).call()) for pk in seeds}
             self.check("the grandfather list is seeded with the nodes that left after the cutoff, each for its operator's "
-                       "beneficiary until 21 days after its exit", got == seeds and window == 21 * 86400,
+                       "beneficiary until 45 days after its exit", got == seeds and window == 45 * 86400,
                        "{} seeds: {}".format(len(seeds), {pk[:8]: v for pk, v in got.items()}))
 
             self.sn_contract.unpause()
